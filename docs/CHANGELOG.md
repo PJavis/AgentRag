@@ -8,6 +8,47 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 > CI green on GitHub Actions; `master` is the agentrag/VITAL line (the old `pam` project
 > retired to tag `archive/pam-master`).
 
+## 🧹 Audit and clean-up, and a second chat flow (2026-12-23)
+84 findings; what was fixed is in the commit messages of that day. About 15,000 lines fewer.
+
+**When you update a running installation**
+1. Rebuild both images; the web app needs its new image. The API container brings the
+   database up to date when it starts. A database that the API once created by itself needs
+   one `alembic stamp` first: `docs/DEPLOY-RUNBOOK.md`, section 3.
+2. If the API stops and names `data/model_overrides.json`: that file held models picked in the
+   old settings page. Copy the lines it prints to `.env`, then delete the file. Models and keys
+   are set in `.env` only; the settings page shows what runs.
+3. `uv run python scripts/ops/purge_orphan_segments.py`, then with `--apply`: removes the
+   passages of replaced document versions, which were still found and cited.
+4. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google
+   accounts only; for the others: `make admin EMAIL=...`.
+5. Postgres, Elasticsearch and Valkey listen on this machine only.
+6. Rename a document once more if it was renamed before: search knew only its first name.
+   Documents of the same name could share pictures, and page numbers could be one page off;
+   delete and ingest those again.
+7. New values in `.env.example` do not reach an existing `.env`. Worth copying:
+   `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
+
+**New**
+- `AGENT_BACKEND=pipeline`: one model call reads the question while the first search runs, one
+  scoring pass, then an answer that streams as it is written. Off by default: speed was measured
+  with stand-in models only and answer quality not at all. Compare before switching:
+  `scripts/eval/compare_backends.py`.
+- The interface in Vietnamese, picked by the language of the browser.
+
+**What answers got wrong before**
+- In a notebook with more than 30 sources, chat searched only those the page had loaded.
+- A passage that only shared words with the question could push out the best one, and
+  questions that the documents do not cover were not recognised.
+- After a changed file was ingested again, the old version was still found and cited.
+- A passage that ran over a page break was cited at its second page.
+
+**Gone, because nothing used it or it only pretended to work:** podcasts, model and key
+management in the web app, note tick boxes, multi-hop and semantic-cache settings, the
+`make test-fast` target (use `make test`).
+
+**Checks on GitHub:** all tests, lint and types must pass; images are published only after that.
+
 ## 🔴 Critical regression fixes (the live system was broken before these)
 The `e4eb895` "checkpoint" commit shipped two breakages; unit tests masked both (mocked retrieval).
 - **`bootstrap_search(intent=)`** — deleted the `intent` param but left 5 call sites → every

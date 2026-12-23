@@ -33,49 +33,22 @@ describe('Locale Parity', () => {
   )
 })
 
-describe('Unused Key Detection', () => {
-  it(
-    'all en-US leaf keys should be referenced in source files',
-    () => {
-      const srcDir = path.resolve(__dirname, '../../..')
-      const localesDir = path.resolve(__dirname)
+it('shows every text somewhere', () => {
+  const src = path.resolve(__dirname, '../..')
+  const source = (fs.readdirSync(src, { recursive: true }) as string[])
+    .filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith(path.join('lib', 'locales')))
+    .map(f => fs.readFileSync(path.join(src, f), 'utf-8'))
+    .join('\n')
 
-      const files = fs.readdirSync(srcDir, { recursive: true }) as string[]
-      const sourceFiles = files.filter(f => {
-        const full = path.join(srcDir, f)
-        if (full.startsWith(localesDir)) return false
-        if (f.endsWith('.test.ts') || f.endsWith('.test.tsx')) return false
-        return f.endsWith('.ts') || f.endsWith('.tsx')
-      })
-
-      // Normalize optional chaining (t?.common?.key → t.common.key)
-      // so that keys like "common.errorDetails" match "common?.errorDetails"
-      const corpus = sourceFiles
-        .map(f => fs.readFileSync(path.join(srcDir, f), 'utf-8'))
-        .join('\n')
-        .replace(/\?\./g, '.')
-
-      // A key is "referenced" if its full dotted path OR a meaningful ancestor
-      // (section.subsection or deeper) appears in source — covers objects fetched
-      // whole, e.g. t('sources.ingestStages', { returnObjects: true }) then indexed
-      // by stage. We stop at depth 2 so a bare top-level section ('common') can't
-      // mark everything used.
-      const isReferenced = (key: string): boolean => {
-        const parts = key.split('.')
-        for (let i = parts.length; i >= 2; i--) {
-          if (corpus.includes(parts.slice(0, i).join('.'))) return true
-        }
-        return false
-      }
-
-      const leafKeys = getKeys(enUS)
-      const unused = leafKeys.filter(key => !isReferenced(key))
-
-      expect(
-        unused,
-        `Found ${unused.length} unused i18n key(s):\n${unused.join('\n')}`,
-      ).toEqual([])
-    },
-    30_000,
+  // t('a.b.c'), t(`a.b.${x}`) or enUS.a.b, which ErrorBoundary reads as t?.a?.b.
+  const named = new Set(
+    [...source.matchAll(/(?:['"`]|\bt\??\.)([a-zA-Z_]\w*(?:\??\.\w+)+)/g)].map(m => m[1].replaceAll('?.', '.')),
   )
+  // A named group shows all of its texts; a whole section does not count.
+  const isNamed = (key: string) => {
+    const parts = key.split('.')
+    return parts.some((_, i) => i > 0 && named.has(parts.slice(0, i + 1).join('.')))
+  }
+
+  expect(getKeys(enUS).filter(key => !isNamed(key))).toEqual([])
 })

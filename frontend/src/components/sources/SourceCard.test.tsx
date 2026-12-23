@@ -28,3 +28,9 @@ it('does not show an upload as finished while it is being read', async () => {
   // It asks again until the upload is done.
   await vi.waitFor(() => expect(status.mock.calls.length).toBeGreaterThan(1), { timeout: 4000 })
 })
+
+it('names the type of a source, not the button that adds one', () => {
+  status.mockResolvedValue({ status: 'completed', message: '' })
+  show('completed')
+  expect(screen.getByText('sources.type.text')).toBeInTheDocument()
+})

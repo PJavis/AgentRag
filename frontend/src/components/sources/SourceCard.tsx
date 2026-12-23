@@ -274,7 +274,7 @@ export function SourceCard({
             {/* Title */}
             <div className={cn('mb-1.5', !isCompleted && 'mb-1')}>
               <h4
-                className="text-sm font-medium leading-tight line-clamp-2 break-all"
+                className="text-sm font-medium leading-tight line-clamp-2 wrap-anywhere"
                 title={title}
               >
                 {title}
@@ -293,7 +293,7 @@ export function SourceCard({
               {/* Source type badge */}
               <Badge variant="secondary" className="text-xs flex items-center gap-1">
                 <SourceTypeIcon className="h-3 w-3" />
-                {sourceType === 'link' ? t('sources.addUrl') : sourceType === 'upload' ? t('sources.uploadFile') : t('sources.enterText')}
+                {t(`sources.type.${sourceType === 'upload' ? 'file' : sourceType}`)}
               </Badge>
 
               {isCompleted && source.insights_count > 0 && (

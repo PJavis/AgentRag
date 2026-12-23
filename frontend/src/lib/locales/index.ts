@@ -24,8 +24,6 @@ export const resources = {
   'es-ES': { translation: esES },
 } as const;
 
-export type TranslationKeys = typeof enUS;
-
 export type LanguageCode = keyof typeof resources;
 
 export type Language = {

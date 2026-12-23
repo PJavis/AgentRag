@@ -117,10 +117,6 @@ export interface UpdateSourceRequest {
   content?: string
 }
 
-export interface APIError {
-  detail: string
-}
-
 // Source Chat Types
 // Base session interface with common fields
 export interface BaseChatSession {
@@ -195,14 +191,6 @@ export interface SendMessageRequest {
   message: string
   model_override?: string
   verbosity?: 'concise' | 'detailed'
-}
-
-export interface SourceChatStreamEvent {
-  type: 'user_message' | 'ai_message' | 'context_indicators' | 'complete' | 'error'
-  content?: string
-  data?: unknown
-  message?: string
-  timestamp?: string
 }
 
 // Notebook Chat Types
@@ -325,4 +313,3 @@ export interface SendNotebookChatMessageRequest {
   domain_filter?: DomainFilterValue | null
   verbosity?: 'concise' | 'detailed' | null
 }
-

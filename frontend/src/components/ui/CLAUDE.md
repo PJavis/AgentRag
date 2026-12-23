@@ -7,8 +7,8 @@ Radix UI-based accessible component library with CVA styling, composed building 
 - **Primitives** (`button.tsx`, `dialog.tsx`, `select.tsx`, `dropdown-menu.tsx`): Radix UI wrappers with Tailwind styling
 - **Composite components** (`checkbox-list.tsx`, `wizard-container.tsx`, `command.tsx`): Multi-part patterns combining primitives
 - **Form components** (`input.tsx`, `textarea.tsx`, `label.tsx`, `form-section.tsx`): Input handling with accessibility
-- **Feedback** (`alert.tsx`, `alert-dialog.tsx`, `sonner.tsx`, `progress.tsx`): User notifications and status
-- **Layout** (`card.tsx`, `accordion.tsx`, `tabs.tsx`, `scroll-area.tsx`): Structural wrappers
+- **Feedback** (`alert-dialog.tsx`, `sonner.tsx`): User notifications and status
+- **Layout** (`card.tsx`, `tabs.tsx`, `scroll-area.tsx`): Structural wrappers
 - **Utilities** (`badge.tsx`, `separator.tsx`, `tooltip.tsx`, `popover.tsx`, `collapsible.tsx`): Small focused components
 
 ## Important Patterns

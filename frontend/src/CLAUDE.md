@@ -46,9 +46,9 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 - **Pattern**: All requests go through `apiClient`; auth token auto-added from localStorage
 
 #### `lib/hooks/` — React Query + Custom Logic
-- **Query hooks**: `useNotebookSources`, `useSources`, `useSource` — TanStack Query wrappers with cache keys
-- **Mutation hooks**: `useCreateSource`, `useUpdateSource`, `useDeleteSource` — mutations with toast feedback + cache invalidation
-- **Complex hooks**: `useNotebookChat`, `useSourceChat` — session management, message streaming, context building
+- **Query hooks**: `useNotebookSources`, `useSources` — TanStack Query wrappers with cache keys
+- **Mutation hooks**: `useCreateSource`, `useDeleteSource` — mutations with toast feedback + cache invalidation
+- **Complex hooks**: `useNotebookChat`, `useSourceChat` — session management, message streaming
 - **SSE streaming**: `useAsk` — parses newline-delimited JSON from backend for multi-stage workflows
 - **Pattern**: Hooks return `{ data, isLoading, error, refetch }` + action functions; cache invalidation on mutations
 
@@ -85,8 +85,8 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 7. **Cache invalidation** on other source/note mutations ensures stale UI refreshes
 
 ### Example: File Upload with Source Creation
-1. **Component** (`SourceDialog`) renders form with file picker
-2. **Hook** (`useFileUpload`):
+1. **Component** (`AddSourceDialog`) renders form with file picker
+2. **Hook** (`useCreateSource`):
    - Converts file to FormData (JSON fields stringified)
    - Calls `sourcesApi.create()` with FormData
    - API client interceptor deletes Content-Type header (lets browser set multipart boundary)
@@ -133,7 +133,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 **Root layout** (`app/layout.tsx`) wraps app with (outermost → innermost):
 1. `ErrorBoundary` — React error boundary (catches all render errors)
-2. `ThemeProvider` — next-themes for light/dark mode
+2. `ThemeProvider` — light/dark mode from `theme-store`
 3. `QueryProvider` — TanStack Query client
 4. `I18nProvider` — i18next initialization and language loading overlay
 5. `ConnectionGuard` — checks backend connectivity on startup

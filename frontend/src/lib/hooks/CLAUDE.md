@@ -4,9 +4,9 @@ React hooks for API data fetching, state management, and complex workflows (chat
 
 ## Key Components
 
-- **Query hooks** (`useNotebookSources`, `useSource`, `useSources`): TanStack Query wrappers for source data with infinite scroll and refetch strategies
-- **Mutation hooks** (`useCreateSource`, `useUpdateSource`, `useDeleteSource`, `useFileUpload`, `useRetrySource`): Server mutations with toast notifications and cache invalidation
-- **Chat hooks** (`useNotebookChat`, `useSourceChat`): Complex session management, context building, and message streaming
+- **Query hooks** (`useNotebookSources`, `useSources`): TanStack Query wrappers for source data with infinite scroll and refetch strategies
+- **Mutation hooks** (`useCreateSource`, `useDeleteSource`, `useRetrySource`): Server mutations with toast notifications and cache invalidation
+- **Chat hooks** (`useNotebookChat`, `useSourceChat`): Complex session management and message streaming
 - **Streaming hooks** (`useAsk`): SSE parsing for multi-stage Ask workflows (strategy → answers → final answer)
 - **Model hooks** (`useModels`, `useModelDefaults`): the models in use, read only; `useTransformations`: the saved prompts
 - **Utility hooks** (`useMediaQuery`, `useToast`, `useNavigation`, `useAuth`): UI state and auth checking
@@ -48,7 +48,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **Pagination cursor**: `useNotebookSources` uses offset-based pagination; `nextOffset` calculated from page size
 - **Status polling race**: `useSourceStatus` may refetch stale data before server catches up; retry logic has 3-attempt limit
 - **Keyboard trap in dialogs**: Some hooks manage modal state; ensure Dialog/Modal components handle escape key properly
-- **Form data handling**: `useFileUpload` and source creation convert JSON fields to strings in FormData
+- **Form data handling**: source creation converts JSON fields to strings in FormData
 - **useTranslation**: Thin wrapper preserving `setLanguage` with language change events for `LanguageLoadingOverlay`
 
 ## Testing Patterns

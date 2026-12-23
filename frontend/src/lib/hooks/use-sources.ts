@@ -5,13 +5,7 @@ import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import {
-  CreateSourceRequest,
-  UpdateSourceRequest,
-  SourceResponse,
-  SourceStatusResponse,
-  SourceListResponse
-} from '@/lib/types/api'
+import { CreateSourceRequest, SourceResponse, SourceStatusResponse, SourceListResponse } from '@/lib/types/api'
 
 const NOTEBOOK_SOURCES_PAGE_SIZE = 30
 
@@ -76,16 +70,6 @@ export function useNotebookSources(notebookId: string) {
   }
 }
 
-export function useSource(id: string) {
-  return useQuery({
-    queryKey: QUERY_KEYS.source(id),
-    queryFn: () => sourcesApi.get(id),
-    enabled: !!id,
-    staleTime: 30 * 1000, // 30 seconds - shorter stale time for more responsive updates
-    refetchOnWindowFocus: true, // Refetch when user comes back to the tab
-  })
-}
-
 export function useCreateSource() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
@@ -146,33 +130,6 @@ export function useCreateSource() {
   })
 }
 
-export function useUpdateSource() {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const { t } = useTranslation()
-
-  return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateSourceRequest }) =>
-      sourcesApi.update(id, data),
-    onSuccess: (_, { id }) => {
-      // Invalidate ALL sources queries (both general and notebook-specific)
-      queryClient.invalidateQueries({ queryKey: ['sources'] })
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(id) })
-      toast({
-        title: t('common.success'),
-        description: t('sources.sourceUpdatedSuccess'),
-      })
-    },
-    onError: (error: unknown) => {
-      toast({
-        title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToUpdateSource')),
-        variant: 'destructive',
-      })
-    },
-  })
-}
-
 export function useDeleteSource() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
@@ -194,37 +151,6 @@ export function useDeleteSource() {
       toast({
         title: t('common.error'),
         description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToDeleteSource')),
-        variant: 'destructive',
-      })
-    },
-  })
-}
-
-export function useFileUpload() {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const { t } = useTranslation()
-
-  return useMutation({
-    mutationFn: ({ file, notebookId }: { file: File; notebookId: string }) =>
-      sourcesApi.upload(file, notebookId),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sources(variables.notebookId)
-      })
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sourcesInfinite(variables.notebookId),
-        refetchType: 'active'
-      })
-      toast({
-        title: t('common.success'),
-        description: t('sources.fileUploadedSuccess'),
-      })
-    },
-    onError: (error: unknown) => {
-      toast({
-        title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToUploadFile')),
         variant: 'destructive',
       })
     },

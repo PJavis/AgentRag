@@ -44,8 +44,6 @@ export const activityApi = {
     (await apiClient.get<ActivitySummary>('/activity/summary')).data,
   events: async (params: EventsParams): Promise<EventsPage> =>
     (await apiClient.get<EventsPage>('/activity/events', { params })).data,
-  event: async (id: string): Promise<ActivityEvent> =>
-    (await apiClient.get<ActivityEvent>(`/activity/events/${id}`)).data,
   adminSummary: async (userId?: string): Promise<ActivitySummary> =>
     (await apiClient.get<ActivitySummary>('/admin/activity/summary', {
       params: userId ? { user_id: userId } : {},
@@ -57,14 +55,6 @@ export const activityApi = {
   ingestProgress: async (includeDone = false, limit = 30): Promise<IngestProgressPage> =>
     (await apiClient.get<IngestProgressPage>('/activity/ingest-progress', {
       params: { include_done: includeDone, limit },
-    })).data,
-  adminIngestProgress: async (userId?: string, includeDone = false, limit = 50): Promise<IngestProgressPage> =>
-    (await apiClient.get<IngestProgressPage>('/admin/activity/ingest-progress', {
-      params: {
-        ...(userId ? { user_id: userId } : {}),
-        include_done: includeDone,
-        limit,
-      },
     })).data,
 }
 

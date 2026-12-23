@@ -203,8 +203,10 @@ async def list_sources(
         else:
             q = select(Document)
 
-        order_col = Document.created_at if sort_by == "created" else Document.updated_at
-        q = q.order_by(order_col.desc() if sort_order == "desc" else order_col.asc())
+        # updated_at is empty until the first change; the id keeps pages apart when
+        # several sources carry the same moment.
+        order_col = Document.created_at if sort_by == "created" else func.coalesce(Document.updated_at, Document.created_at)
+        q = q.order_by(order_col.desc() if sort_order == "desc" else order_col.asc(), Document.id)
         q = q.offset(offset).limit(limit)
         docs = (await session.execute(q)).scalars().all()
 

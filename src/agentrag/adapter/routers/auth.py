@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 from src.agentrag.adapter import auth_service as auth_svc
 from src.agentrag.adapter.rate_limit import login_attempt_allowed

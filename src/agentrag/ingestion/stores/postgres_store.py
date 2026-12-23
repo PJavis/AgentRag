@@ -2,7 +2,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError
 from src.agentrag.database.models import Document, Segment, Project
-from src.agentrag.database import AsyncSessionLocal  # tạo sau nếu chưa có
 from typing import List, Dict
 import uuid
 

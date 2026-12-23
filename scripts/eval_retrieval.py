@@ -28,7 +28,6 @@ import json
 import logging
 import random
 import sys
-from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -128,7 +127,7 @@ def main(args: argparse.Namespace) -> int:
         print(f"PROMOTE: yes (recall@10 +{deltas['recall@10']:.3f} ≥ {args.gate_recall},"
               f" mrr@10 +{deltas['mrr@10']:.3f} ≥ {args.gate_mrr})")
         return 0
-    print(f"PROMOTE: no")
+    print("PROMOTE: no")
     if not ok_recall:
         print(f"  recall@10 gate failed: +{deltas['recall@10']:.3f} < {args.gate_recall}")
     if not ok_mrr:

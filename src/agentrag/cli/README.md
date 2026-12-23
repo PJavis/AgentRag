@@ -15,17 +15,16 @@ CLI tương tác kiểu Claude CLI, xây bằng **Typer + Rich**. Cung cấp m�
 ## Public interface
 Module được dùng như một **entrypoint**, không phải import qua `ServiceContainer`.
 
-- `app.main()` — gọi `cli_app()`. Đây là target của console script `agentrag` (xem `pyproject.toml [project.scripts] agentrag = "agentrag.cli.app:main"`) và của file root `cli.py` (`from src.agentrag.cli.app import main`).
+- `app.main()` — gọi `cli_app()`. Đây là target của file root `cli.py` (`from src.agentrag.cli.app import main`).
 - `app.cli_app: typer.Typer` — Typer app với 2 nhánh: command `chat` và sub-app `conversations`.
-- `chat.chat(new, title, document, conversation_id)` — hàm command cho `agentrag chat` (xem options bên dưới).
+- `chat.chat(new, title, document, conversation_id)` — hàm command cho `python cli.py chat` (xem options bên dưới).
 - `conversations.app: typer.Typer` — sub-app, gắn vào `cli_app` với tên `conversations`.
 - `state.get_active_conversation() -> tuple[str|None, str|None]`, `state.set_active_conversation(conversation_id, title)`, `state.clear_active_conversation()` — dùng nội bộ bởi cả `chat.py` và `conversations.py`.
 
 Cách chạy:
 ```bash
-python cli.py chat                 # qua file root cli.py
-agentrag chat                      # nếu đã cài package (console script)
-agentrag conversations list
+python cli.py chat
+python cli.py conversations list
 ```
 
 ## Data flow
@@ -35,7 +34,7 @@ agentrag conversations list
 4. `chat_stream` yield các dòng SSE; `_stream_turn` parse bằng `_parse_sse` và render trong một `rich.live.Live` block với `Spinner`.
 5. Sau khi xong: render answer (`rich.markdown.Markdown`), citations table, và nếu có thì in `SQL: ...` / `path: ...`; cuối cùng lưu assistant message kèm citations.
 
-Upstream caller: người dùng / file root `cli.py` / console script.
+Upstream caller: người dùng / file root `cli.py`.
 Downstream deps: `agent.factory.get_agent_service`, `chat.history.ConversationStore`, `config.settings`.
 
 ### SSE events mà `_stream_turn` xử lý

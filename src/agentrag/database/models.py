@@ -1,9 +1,8 @@
-from sqlalchemy import Column, Integer, String, UUID, DateTime, func, ForeignKey, Enum, JSON, Boolean, Text, Index, text
+from sqlalchemy import Column, Integer, String, DateTime, func, ForeignKey, JSON, Boolean, Text, Index, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import relationship
 from .base import Base
 import uuid
-from enum import Enum as PyEnum
 
 
 class User(Base):

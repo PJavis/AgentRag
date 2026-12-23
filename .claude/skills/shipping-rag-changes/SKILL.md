@@ -36,7 +36,6 @@ one, name the artefact that would differ if it were lying, and look at it.
 - [ ] New setting that changes parsing → in the ingest cache key.
 - [ ] New setting that can silently pick the wrong model/endpoint → rule in `config_validation.py` + test + mutation check.
 - [ ] Editing `src/` with the stack running → `docker compose up -d api worker` (bind-mounted `./src` gives partial reloads; plain `restart` does not re-read `env_file`).
-- [ ] New tests go outside `tests/ingestion` and `tests/ontology` — CI ignores those two.
 
 ## Before you report a result
 

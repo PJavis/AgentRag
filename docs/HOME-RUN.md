@@ -64,7 +64,7 @@ docker compose up -d langfuse langfuse-db       # UI at http://localhost:3002 (a
 
 ## 2. Verify it works
 
-1. `make test-fast` → green backend gate.
+1. `make test` → green backend gate.
 2. **Chat works** (regression fixes): in-corpus question → answer with `[n]` citations, no `TypeError` in `make logs`.
 3. **Abstain safety**: ask an out-of-corpus question (a made-up drug, e.g. *"Thuốc Zxylopraxin-9 dùng để làm gì?"*) → it refuses ("Tài liệu hiện có không có thông tin…") and cites nothing. If it answers confidently, your rerank backend is wrong (§0).
 4. **Account deletion** (right-to-delete): as an authenticated user, `DELETE /on/api/chat/account` wipes all your data (documents/segments/conversations/messages/feedback/events). Refuses anonymous/legacy with 403.

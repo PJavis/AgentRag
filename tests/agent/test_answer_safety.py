@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 
-import pytest
 
 from src.agentrag.agent import graph_service as gs
 from src.agentrag.agent.context import ContextAssembler

@@ -12,5 +12,12 @@ AsyncSessionLocal = async_sessionmaker(
 )
 
 # Export Base và models
-from .base import Base
-from .models import Project, Document, Segment, SyncLog, Conversation, ChatMessage
+from .base import Base  # noqa: F401
+from .models import (  # noqa: F401
+    ChatMessage,
+    Conversation,
+    Document,
+    Project,
+    Segment,
+    SyncLog,
+)

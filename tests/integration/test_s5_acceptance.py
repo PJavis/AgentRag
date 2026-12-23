@@ -10,15 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from src.agentrag.adapter.app import adapter
 from src.agentrag.agent.tools import AgentTools
-from src.agentrag.config import settings
-from src.agentrag.orchestration.domain_router import DomainRoute
 from src.agentrag.retrieval.context import get_domain_filter, set_domain_filter
 
 

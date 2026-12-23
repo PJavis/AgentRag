@@ -1,5 +1,4 @@
 """0b — retrieval-only rank probe. Tests pin the pure parts, not the outcome."""
-import math
 
 from scripts.eval.table_probe_retrieval_ab import (
     bm25_scores,

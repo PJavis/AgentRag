@@ -127,7 +127,7 @@ as a `user_feedback` score on the turn's trace. See `docs/ops/langfuse-observabi
 ## 7. Verify a deploy works
 
 1. `make health` → all infra + providers reachable.
-2. `make test-fast` → green backend gate.
+2. `make test` → green backend gate.
 3. **Chat works**: ask an in-corpus question → answer with `[n]` citations.
 4. **Safety fires**: ask an out-of-corpus question (a made-up drug) → the system refuses
    ("Tài liệu hiện có không có thông tin…") and cites nothing. If it answers confidently,

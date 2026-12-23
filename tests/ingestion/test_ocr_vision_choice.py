@@ -66,7 +66,7 @@ def test_empty_vision_output_never_replaces_real_ocr_text(tmp_path, monkeypatch)
 
 def test_vision_is_not_consulted_when_tesseract_already_clears_the_trigger(tmp_path, monkeypatch):
     """The trigger still means what it says: don't pay for vision needlessly."""
-    with patch("src.agentrag.ingestion.parsers.pdf_parser._ocr_via_vision_llm") as vision:
+    with patch("src.agentrag.ingestion.parsers.pdf_parser._ocr_via_vision_llm"):
         page = _run(tmp_path, monkeypatch, ocr_text="a" * 1000, vision_text="b" * 5000)
         assert page["source"] == "ocr"
     # _run patches the symbol itself, so assert via the threshold semantics:

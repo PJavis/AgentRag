@@ -73,7 +73,7 @@ make dev            # api + worker + frontend (Ctrl+C dừng tất cả)
 | http://localhost:8000/admin | Admin reasoning panel |
 
 Day-to-day: `make up-bg` (chạy nền) · `make logs` · `make stop`.
-Verify: `make health` · `make test-fast`. Toàn bộ target: `make help`.
+Verify: `make health` · `make test`. Toàn bộ target: `make help`.
 Chi tiết cài đặt / production / `.env` / troubleshooting → [`docs/README-full.md`](./docs/README-full.md).
 
 ## Cấu trúc thư mục

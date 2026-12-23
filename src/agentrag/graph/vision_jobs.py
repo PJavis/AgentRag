@@ -20,7 +20,7 @@ from sqlalchemy import select
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Document, Segment
+from src.agentrag.database.models import Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore

@@ -251,7 +251,6 @@ from src.agentrag.config import settings
 from src.agentrag.services import (
     ContextAssemblyService,
     KnowledgeService,
-    LLMGateway,
     SecurityService,
 )
 

@@ -1,9 +1,8 @@
 """Admin reasoning panel — LangGraph-style agent trace viewer."""
 from __future__ import annotations
 
-import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from src.agentrag.adapter.auth import is_admin

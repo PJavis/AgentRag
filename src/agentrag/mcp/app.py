@@ -16,7 +16,6 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from src.agentrag.services.knowledge_service import KnowledgeService
-from src.agentrag.services.llm_gateway import LLMGateway
 from src.agentrag.services.security_service import SecurityService
 
 

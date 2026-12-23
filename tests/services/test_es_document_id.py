@@ -51,7 +51,7 @@ async def test_delete_by_id_also_takes_this_titles_legacy_segments(store, monkey
 
 async def test_shared_title_deletes_only_by_id(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    out = await store.delete_document("report", document_id="D1", group_id="G1", title_shared=True)
+    await store.delete_document("report", document_id="D1", group_id="G1", title_shared=True)
     assert store.client.deletes["seg"] == {
         "bool": {"should": [{"term": {"document_id": "D1"}}], "minimum_should_match": 1}
     }

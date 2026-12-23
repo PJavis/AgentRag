@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterNote, adapter_notebook_sources

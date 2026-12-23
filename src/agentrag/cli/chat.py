@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
@@ -22,6 +21,10 @@ from src.agentrag.cli.state import (
     set_active_conversation,
 )
 from src.agentrag.config import settings
+
+if TYPE_CHECKING:
+    from src.agentrag.agent.graph_service import GraphAgentService
+    from src.agentrag.agent.pipeline import PipelineAgentService
 
 console = Console()
 err_console = Console(stderr=True, style="red")
@@ -61,7 +64,7 @@ def _print_citations(citations: list[dict]) -> None:
 
 
 async def _stream_turn(
-    agent: AgentService,
+    agent: GraphAgentService | PipelineAgentService,
     question: str,
     document_title: str | None,
     history: list[dict],

@@ -12,7 +12,6 @@ import unicodedata
 from typing import Any
 
 from sqlalchemy import String, cast, func, select
-from sqlalchemy.dialects.postgresql import JSONB
 
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.ontology.models import OntologyTerm

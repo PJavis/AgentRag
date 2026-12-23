@@ -189,7 +189,7 @@ make dev                  # api + worker + frontend foreground (Ctrl+C all)
 
 ```bash
 make health                                          # /config/validate + /on/api/auth/status
-make test-fast                                       # tests độc lập với Postgres
+make test                                            # test nào thiếu Postgres/Tesseract thì tự bỏ qua
 curl http://localhost:8000/on/api/ontology/systems   # S5 — 15 medical systems
 curl http://localhost:8000/on/api/metrics/cost       # S1 — ledger
 ```
@@ -270,7 +270,6 @@ VISION_BASE_URL=http://127.0.0.1:11434/v1/
 |---|---|
 | `make health` | Probe `/config/validate` + `/on/api/auth/status` |
 | `make test` | `pytest -q` (full — cần Postgres + ES) |
-| `make test-fast` | `pytest` minus `tests/ontology` + `tests/ingestion` (no Postgres) |
 | `make cost-reset` | **S1** — clear in-memory LLM cost ledger |
 | `make dashboard-open` | **S1** — open `/cost` dashboard in browser |
 | `make clean` | Xoá `.cache`, `__pycache__`, `.next` |
@@ -1486,7 +1485,7 @@ Nếu cả `AUTH_ENABLED=false` và `OPEN_NOTEBOOK_PASSWORD` được set, middl
 ## 19. Benchmark & Kiểm thử
 
 ```bash
-make test-fast                                   # unit + integration tests
+make test                                        # unit + integration tests
 uv run python scripts/eval/run_benchmark.py --help   # answer quality, needs the live stack
 uv run python scripts/eval/oracle_probe.py --help    # which stage loses the gold passage
 ```

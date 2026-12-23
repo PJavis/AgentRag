@@ -1,6 +1,6 @@
 from src.agentrag.eval.correctness_judge import (
     clamp01, parse_nuggets, aggregate_nugget_labels, ensemble,
-    NuggetScore, EnsembleScore,
+    NuggetScore,
 )
 
 

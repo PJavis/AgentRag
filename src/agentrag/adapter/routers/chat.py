@@ -1275,8 +1275,7 @@ async def chat_with_image(
     a question about it. Image is saved under data/images/chat-uploads/,
     then VisionService describes it AND the answer LLM receives the actual
     bytes (via multimodal). Result persists to the conversation."""
-    import logging, os as _os, time as _time, uuid as _uuid
-    from pathlib import Path as _Path
+    import logging, uuid as _uuid
     _log = logging.getLogger(__name__)
 
     if not image.content_type or not image.content_type.startswith("image/"):
@@ -1299,11 +1298,6 @@ async def chat_with_image(
     save_path = upload_dir / fname
     save_path.write_bytes(raw)
     rel_url = f"/images/chat-uploads/{session_id}/{fname}"
-    public_url = (
-        settings.PUBLIC_BASE_URL.rstrip("/") + rel_url
-        if getattr(settings, "PUBLIC_BASE_URL", None)
-        else rel_url
-    )
 
     # Persist user turn with image marker so UI can render thumbnail.
     user_content = message.strip() or "[Hỏi về hình đã đính kèm]"

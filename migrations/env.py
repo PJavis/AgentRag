@@ -1,16 +1,13 @@
 # migrations/env.py
 import sys
-import os
 from pathlib import Path
 
 # Thêm thư mục gốc dự án vào sys.path
 project_root = Path(__file__).resolve().parents[1]  # lên 1 cấp từ migrations/
 sys.path.insert(0, str(project_root))
 
-import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy import pool
 
 from alembic import context
@@ -20,7 +17,7 @@ config = context.config
 
 # Setup logging từ alembic.ini
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Every module with tables has to be imported here: a table that Base does not know
 # looks deleted to `alembic revision --autogenerate`, which then writes a DROP TABLE.

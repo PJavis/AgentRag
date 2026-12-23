@@ -36,7 +36,6 @@
 #
 # TESTS
 #   make test               full pytest suite (needs Postgres + ES up)
-#   make test-fast          unit-ish suite — skips infra-dependent tests
 #
 # All commands assume this repo's root as cwd.
 
@@ -54,6 +53,10 @@ FRONTEND_PORT ?= 3000
 UVICORN_HOST ?= 0.0.0.0
 UVICORN_RELOAD ?= --reload
 UVICORN_WORKERS ?= 1
+
+# The code is imported as src.agentrag, from the repo root. Without this, scripts
+# started by a target (mine-pairs, mine-sft, …) do not find it.
+export PYTHONPATH := .
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 
@@ -190,7 +193,7 @@ migrate:
 # Idempotent. Safe to re-run; upserts by (canonical_norm, source).
 .PHONY: seed-ontology
 seed-ontology: backfill-tags-prepare
-	PYTHONPATH=. uv run python scripts/seed_ontology.py \
+	uv run python scripts/seed_ontology.py \
 	  --yaml data/ontology/custom_terms.yaml \
 	  $$([ -f data/ontology/icd10_vn.csv ] && echo "--icd10 data/ontology/icd10_vn.csv")
 	$(MAKE) -s backfill-tags
@@ -201,11 +204,11 @@ backfill-tags-prepare:
 
 .PHONY: backfill-tags
 backfill-tags:
-	PYTHONPATH=. uv run python scripts/backfill_tags.py
+	uv run python scripts/backfill_tags.py
 
 .PHONY: backfill-tags-dry
 backfill-tags-dry:
-	PYTHONPATH=. uv run python scripts/backfill_tags.py --dry-run
+	uv run python scripts/backfill_tags.py --dry-run
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 
@@ -383,17 +386,6 @@ admin:
 test-db:
 	docker compose exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '"'"'$${POSTGRES_DB}_test'"'"'" | grep -q 1 || createdb -U "$$POSTGRES_USER" "$${POSTGRES_DB}_test"'
 	POSTGRES_DB="$$(docker compose exec -T postgres printenv POSTGRES_DB | tr -d '\r')_test" uv run alembic upgrade head
-
-# Skips ontology/* + ingestion/* (need Postgres). Use after `make install`
-# but before docker stack is fully wired.
-.PHONY: test-fast
-test-fast:
-	uv run pytest -q --ignore=tests/ontology --ignore=tests/ingestion
-	# tests/ingestion is skipped wholesale above because a few of its tests need
-	# ontology data. These have no infra dependency and gate the table-probe
-	# arm-B safety check, so they run as their own invocation — an --ignore'd
-	# directory cannot be re-included within the same pytest command.
-	uv run pytest -q tests/ingestion/test_table_quality.py
 
 # ── S1: Cost dashboard helpers ────────────────────────────────────────────────
 .PHONY: cost-reset

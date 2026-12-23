@@ -12,7 +12,7 @@ from openai import RateLimitError
 from sqlalchemy import select
 
 from src.agentrag.chat.history import ConversationStore
-from src.agentrag.chat.turns import load_history, record_turn_memory
+from src.agentrag.chat.turns import load_history, record_turn_memory, save_streamed_turn
 from src.agentrag.services import document_service
 from src.agentrag.common.langfuse_client import init_langfuse, langfuse_flush
 from src.agentrag.common.phoenix_client import init_phoenix
@@ -422,45 +422,17 @@ async def chat_stream(payload: dict = Body(...)):
     agent = get_agent_service()
 
     stream_cid = conversation["conversation_id"]
-
-    async def event_generator():
-        collected_tokens: list[str] = []
-        stream_done = False
-        stream_error = False
-        async for chunk in agent.chat_stream(
-            question=question,
-            document_title=document_title,
-            chat_history=history,
-            conversation_id=stream_cid,
-        ):
-            if chunk.startswith("event: error"):
-                stream_error = True
-            elif chunk.startswith("event: done"):
-                stream_done = True
-            if chunk.startswith("event: token"):
-                import json as _json
-                data_line = chunk.split("data: ", 1)[-1].strip()
-                try:
-                    token = _json.loads(data_line).get("text", "")
-                    collected_tokens.append(token)
-                except Exception:
-                    pass
-            yield chunk
-
-        full_answer = "".join(collected_tokens)
-        if full_answer:
-            await store.append_message(
-                conversation_id=stream_cid,
-                role="assistant",
-                content=full_answer,
-                extra_metadata={"document_title": document_title},
-            )
-            await record_turn_memory(
-                stream_cid, question, full_answer, failed=stream_error or not stream_done
-            )
+    frames = agent.chat_stream(
+        question=question,
+        document_title=document_title,
+        chat_history=history,
+        conversation_id=stream_cid,
+    )
 
     return StreamingResponse(
-        event_generator(),
+        save_streamed_turn(
+            frames, store, stream_cid, question, metadata={"document_title": document_title}
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

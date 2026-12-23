@@ -28,6 +28,7 @@ CASES = {
     "api, capture on": ("api", True),
     "worker": ("worker", False),
     "unmasked client exists": ("unmasked client exists", False),
+    "streamed turns": ("streamed turns", False),
 }
 TEXTS = ("QUESTION_TEXT", "PASSAGE_TEXT", "ANSWER_TEXT")
 
@@ -50,6 +51,37 @@ if process == "api":
 elif process == "unmasked client exists":
     from langfuse.utils.langfuse_singleton import LangfuseSingleton
     LangfuseSingleton().get(public_key="pk-lf-test", secret_key="sk-lf-test", host=base)
+elif process == "streamed turns":
+    import json
+    from src.agentrag.agent import graph_service, pipeline
+    L.init_langfuse()
+
+    class Graph:
+        async def ainvoke(self, initial):
+            return {"answer": await ask(initial["question"])}
+
+    class Pipeline(pipeline.PipelineAgentService):
+        async def _find(self, *_a):
+            return pipeline.SearchPlan("q"), [{"tool_name": "t", "tool_input": {}, "tool_output": {}}], []
+        async def _write(self, *_a):
+            return await ask("QUESTION_TEXT")
+
+    async def one(*_a):
+        return [{"content_hash": "h", "excerpt": "PASSAGE_TEXT"}]
+
+    async def no_database(_citations):
+        pass
+
+    async def last_frame(service):
+        return [f async for f in service.chat_stream(question="QUESTION_TEXT")][-1]
+
+    graph_service._GRAPH = Graph()
+    straight = Pipeline()
+    straight._assembler.select = one
+    pipeline._attach_source_ids = no_database
+    for service in (graph_service.GraphAgentService(), straight):
+        done = json.loads(asyncio.run(last_frame(service)).split("data: ", 1)[1])
+        print("TRACE", done["langfuse_trace_id"])
 assert asyncio.run(ask("QUESTION_TEXT")) == "ANSWER_TEXT"
 L.langfuse_flush()
 """
@@ -58,7 +90,7 @@ L.langfuse_flush()
 def _run(case: str) -> dict[str, str]:
     """Run one case and return what each trace store received, as text."""
     process, capture = CASES[case]
-    received = {"langfuse": "", "phoenix": ""}
+    received = {"langfuse": "", "phoenix": "", "printed": ""}
 
     class _Fake(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -105,6 +137,7 @@ def _run(case: str) -> dict[str, str]:
     finally:
         server.shutdown()
     assert done.returncode == 0, done.stderr[-2000:]
+    received["printed"] = done.stdout
     return received
 
 
@@ -138,3 +171,14 @@ def test_capture_on_sends_the_text(sent):
 
 def test_llm_calls_are_not_traced_when_redaction_is_impossible(sent):
     assert _leaked(sent["unmasked client exists"]["langfuse"]) == []
+
+
+def test_a_streamed_turn_has_a_trace_that_a_rating_can_find(sent):
+    """The web chat streams every turn; without this no thumbs rating has a target."""
+    ids = [line.split()[1] for line in sent["streamed turns"]["printed"].splitlines() if line.startswith("TRACE")]
+    assert len(ids) == len(set(ids)) == 2  # the graph and the pipeline
+    wire = sent["streamed turns"]["langfuse"]
+    for trace_id in ids:
+        # The trace itself, and the model call inside it.
+        assert wire.count(trace_id) >= 2, trace_id
+    assert _leaked(wire) == []

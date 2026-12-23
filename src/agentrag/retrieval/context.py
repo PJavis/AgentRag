@@ -57,8 +57,10 @@ def current_retrieval_filters() -> dict[str, Any] | None:
     other notebooks' documents into every scoped answer."""
     df = get_domain_filter() or {}
     out: dict[str, Any] = {}
-    if df.get("system"):
-        out["systems"] = [df["system"]]
+    # "system": the one picked in the UI. "systems": the router's candidates.
+    systems = df.get("systems") or ([df["system"]] if df.get("system") else [])
+    if systems:
+        out["systems"] = list(systems)
     if df.get("specialties"):
         out["specialties"] = list(df["specialties"])
     scope = get_document_scope()

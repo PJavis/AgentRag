@@ -109,13 +109,14 @@ CHAT = "src.agentrag.adapter.routers.chat"
 
 
 @pytest.mark.parametrize(
-    "module,func",
-    [("main", "chat"), ("main", "chat_stream"), (CHAT, "execute_chat"),
-     (CHAT, "execute_chat_stream"), (CHAT, "send_message")],
+    "module,func,saves_with",
+    [("main", "chat", "record_turn_memory"), ("main", "chat_stream", "save_streamed_turn"),
+     (CHAT, "execute_chat", "record_turn_memory"), (CHAT, "execute_chat_stream", "save_streamed_turn"),
+     (CHAT, "send_message", "record_turn_memory")],
 )
-def test_turn_routes_record_memory_and_window_history(module, func):
+def test_turn_routes_record_memory_and_window_history(module, func, saves_with):
     calls = _calls(module, func)
-    assert "record_turn_memory" in calls
+    assert saves_with in calls
     assert "load_history" in calls
     assert "enqueue_job" not in calls  # no private copy of the enqueue
 
@@ -129,14 +130,6 @@ def test_regenerate_history_excludes_question_and_is_windowed():
     src = inspect.getsource(importlib.import_module(CHAT).regenerate_chat)
     assert "msgs[:user_idx][-settings.CHAT_HISTORY_WINDOW:]" in src
     assert "msgs[:user_idx + 1]" not in src
-
-
-@pytest.mark.parametrize("module,func", [("main", "chat_stream"), (CHAT, "execute_chat_stream")])
-def test_streams_do_not_record_partial_answers(module, func):
-    # agent.chat_stream reports failures as an `error` frame instead of raising;
-    # a turn without a clean `done` must not become long-term memory.
-    src = inspect.getsource(getattr(importlib.import_module(module), func))
-    assert "failed=stream_error or not stream_done" in src
 
 
 def test_execute_chat_treats_error_path_as_failed():

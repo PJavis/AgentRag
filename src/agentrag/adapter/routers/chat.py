@@ -4,8 +4,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
-import time
 import uuid
 
 from cachetools import TTLCache
@@ -31,10 +31,17 @@ from src.agentrag.adapter.models import (
 )
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.chat.history import ConversationStore, chat_upload_dir
-from src.agentrag.chat.turns import attach_follow_ups, load_history, record_turn_memory
+from src.agentrag.chat.turns import (
+    attach_follow_ups,
+    load_history,
+    record_turn_memory,
+    save_streamed_turn,
+)
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Conversation, Document, Segment
+from src.agentrag.database.models import Document, Segment
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -383,6 +390,31 @@ async def delete_session(session_id: str):
     return {"message": "Session deleted"}
 
 
+async def _turn_domain_filter(picked: dict | None, question: str) -> dict | None:
+    """The medical field a turn searches in: the one picked in the UI, else the
+    router's guess.
+
+    The guess is a hard filter. When the router is unsure it names several
+    systems and all of them are searched; taking only the first hid the answer
+    whenever that one was wrong. The pipeline flow does not guess: every search
+    it makes is scored against the question anyway."""
+    from src.agentrag.config import settings as _settings
+
+    if picked:
+        return picked
+    if not _settings.DOMAIN_FILTER_ENABLED or _settings.AGENT_BACKEND == "pipeline":
+        return None
+    from src.agentrag.services.container import get_container
+
+    try:
+        route = await get_container().domain_router.classify(question)
+    except Exception:
+        logger.exception("domain_router.classify failed")
+        return None
+    guess = {"systems": route.systems, "specialties": route.specialties}
+    return {field: values for field, values in guess.items() if values} or None
+
+
 @notebook_router.post("/execute")
 async def execute_chat(body: ExecuteChatRequest, request: Request):
     import logging
@@ -423,24 +455,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat: append_message(user) failed")
 
-    # S5: auto domain detection when caller didn't pick a domain manually.
-    # Reasoning plane drives routing — call DomainRouter then forward picks
-    # to the retriever via domain_filter. UI override still wins.
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(body.message)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("execute_chat: domain_router.classify failed")
-                effective_domain_filter = None
+    effective_domain_filter = await _turn_domain_filter(body.domain_filter, body.message)
 
     # Detailed / summary intent ("tóm tắt chi tiết", "explain", "tổng quan", …)
     # → force the agent's DETAILED answer path. It returns multi-section markdown
@@ -635,20 +650,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
 
     # (Summary-intent multi-doc routing is handled in the SummaryService block below.)
 
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(user_question)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("regenerate: domain_router.classify failed")
+    effective_domain_filter = await _turn_domain_filter(body.domain_filter, user_question)
 
     # Detailed / summary intent → force the agent's DETAILED answer path (same as
     # execute_chat). Returns multi-section markdown with [n] citations + follow-ups,
@@ -802,20 +804,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         pass
 
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(body.message)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("execute_chat_stream: domain_router.classify failed")
+    effective_domain_filter = await _turn_domain_filter(body.domain_filter, body.message)
 
     # Detailed / summary intent → force the agent's detailed streaming answer
     # (multi-section markdown + [n] citations + follow-ups). Previously this
@@ -890,82 +879,18 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # notebook) means nothing, not everything.
             set_document_scope(turn_scope)
             agent = get_agent_service()
-            collected: list[str] = []
-            stream_done = False
-            stream_error = False
-            stream_citations: list[dict] = []
-            stream_tool_trace: list[dict] = []
-            stream_timings: dict = {}
-            async for chunk in agent.chat_stream(
+            frames = agent.chat_stream(
                 question=body.message,
                 document_title=document_title,
                 chat_history=history,
                 conversation_id=body.session_id,
                 model_override=_picked_model(body.model_override),
                 verbosity=forced_verbosity,
+            )
+            async for frame in save_streamed_turn(
+                frames, store, body.session_id, body.message, suggest=True
             ):
-                if "event: token" in chunk:
-                    try:
-                        data_line = chunk.split("data: ", 1)[-1].strip()
-                        token = _json.loads(data_line).get("text", "")
-                        if token:
-                            collected.append(token)
-                    except Exception:
-                        pass
-                elif "event: error" in chunk:
-                    # agent.chat_stream reports failures as an error frame
-                    # instead of raising: what was collected is a partial answer.
-                    stream_error = True
-                elif "event: done" in chunk:
-                    stream_done = True
-                    # Capture citations from the terminal done frame so we can
-                    # persist them on the message (the UI reads citations +
-                    # follow-ups from the refetched session, not the SSE stream).
-                    try:
-                        data_line = chunk.split("data: ", 1)[-1].strip()
-                        _done = _json.loads(data_line)
-                        if isinstance(_done.get("citations"), list):
-                            stream_citations = _done["citations"]
-                        if isinstance(_done.get("tool_trace"), list):
-                            stream_tool_trace = _done["tool_trace"]
-                        if isinstance(_done.get("timings_ms"), dict):
-                            stream_timings = _done["timings_ms"]
-                    except Exception:
-                        pass
-                yield chunk
-            full_answer = "".join(collected)
-            if full_answer:
-                # Follow-up suggestions (best-effort) so the chips survive the
-                # post-stream refetch, matching the non-streaming execute path.
-                follow_ups: list[str] = []
-                try:
-                    from src.agentrag.agent.followups import generate_followups
-                    from src.agentrag.services.container import get_container
-                    follow_ups = await generate_followups(
-                        question=body.message,
-                        answer=full_answer,
-                        citations=stream_citations,
-                        llm_gateway=get_container().llm,
-                    )
-                except Exception:
-                    _log.exception("execute_chat_stream: generate_followups failed")
-                try:
-                    await store.append_message(
-                        body.session_id, role="assistant", content=full_answer,
-                        citations=stream_citations,
-                        tool_trace=stream_tool_trace,
-                        timings_ms=stream_timings,
-                        extra_metadata={
-                            "reasoning_path": "semantic",
-                            "follow_ups": follow_ups,
-                        },
-                    )
-                except Exception:
-                    _log.exception("execute_chat_stream: append assistant failed")
-                await record_turn_memory(
-                    body.session_id, body.message, full_answer,
-                    failed=stream_error or not stream_done,
-                )
+                yield frame
         except Exception as exc:
             _log.exception("execute_chat_stream: error")
             yield _sse("error", {"detail": f"{type(exc).__name__}: {str(exc)[:200]}"})

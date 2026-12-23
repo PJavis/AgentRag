@@ -505,6 +505,15 @@ def _build_graph():
 _GRAPH = _build_graph()
 
 
+@observe_chat_turn
+async def _run_streamed(initial: ChatState) -> dict[str, Any]:
+    """One streamed turn as one trace. The generator itself cannot carry the
+    trace: its body runs in pieces, between the reader's requests."""
+    update_turn_trace(name=initial["question"][:80], session_id=initial.get("conversation_id"))
+    state = await _GRAPH.ainvoke(initial)
+    return {**state, "langfuse_trace_id": current_trace_id()}
+
+
 class GraphAgentService:
     """Drop-in replacement for AgentService with LangGraph orchestrator (v2 nodes)."""
 
@@ -671,7 +680,7 @@ class GraphAgentService:
             # bound the whole turn.
             try:
                 state = await asyncio.wait_for(
-                    _GRAPH.ainvoke(initial), timeout=settings.AGENT_TOTAL_TIMEOUT_S
+                    _run_streamed(initial), timeout=settings.AGENT_TOTAL_TIMEOUT_S
                 )
             except asyncio.TimeoutError:
                 logging.getLogger(__name__).warning(
@@ -697,6 +706,7 @@ class GraphAgentService:
                     for s in (state.get("tool_trace") or [])
                 ],
                 "timings_ms": state.get("timings_ms", {}),
+                "langfuse_trace_id": state.get("langfuse_trace_id"),
                 **_message_signals(state.get("tool_trace")),
             })
         except Exception as exc:

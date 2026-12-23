@@ -20,8 +20,11 @@ where a failure must not cost the user an answer they already received.
 """
 from __future__ import annotations
 
+import json
 import logging
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
 
@@ -70,6 +73,90 @@ async def record_turn_memory(
     except Exception:
         logger.exception("record_turn_memory: enqueue chat_memory failed for %s", conversation_id)
         return False
+
+
+def read_frame(frame: str) -> tuple[str, dict[str, Any]]:
+    """Event name and data of one SSE frame from an agent's chat_stream."""
+    head, _, body = frame.partition("\ndata: ")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    return head.removeprefix("event: "), data if isinstance(data, dict) else {}
+
+
+async def save_streamed_turn(
+    frames: AsyncGenerator[str, None],
+    store: Any,
+    conversation_id: str,
+    question: str,
+    *,
+    metadata: dict[str, Any] | None = None,
+    suggest: bool = False,
+) -> AsyncGenerator[str, None]:
+    """Pass an agent's chat_stream on to the reader and save the turn it carries.
+
+    The answer is written before `done` goes out and before suggestions are asked
+    for: a reader who leaves at that moment finds it on the next visit. A stream
+    that breaks off leaves the text it got to, but no memory and no suggestions.
+    """
+
+    async def save(answer: str, done: dict[str, Any]) -> dict | None:
+        try:
+            return await store.append_message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=answer,
+                citations=done.get("citations") or [],
+                tool_trace=done.get("tool_trace") or [],
+                timings_ms=done.get("timings_ms") or {},
+                extra_metadata={
+                    **(metadata or {}),
+                    "reasoning_path": done.get("reasoning_path") or "semantic",
+                    "langfuse_trace_id": done.get("langfuse_trace_id"),
+                },
+            )
+        except Exception:
+            logger.exception("save_streamed_turn: saving the answer failed for %s", conversation_id)
+            return None
+
+    said: list[str] = []
+    answer: str | None = None
+    saved: dict | None = None
+    done: dict[str, Any] = {}
+    async with aclosing(frames):
+        async for frame in frames:
+            event, data = read_frame(frame)
+            if event == "token":
+                said.append(str(data.get("text") or ""))
+            elif event == "done":
+                # `answer` is the final text; the tokens were a draft of it.
+                done, answer = data, data.get("answer") or "".join(said)
+                if answer:
+                    saved = await save(answer, done)
+            yield frame
+    if answer is None:
+        if any(said):
+            await save("".join(said), {})
+        return
+    if suggest and answer:
+        await attach_follow_ups(
+            store, conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
+        )
+    await record_turn_memory(conversation_id, question, answer)
+
+
+async def _suggest(question: str, answer: str, citations: list[dict[str, Any]]) -> list[str]:
+    from src.agentrag.agent.followups import generate_followups
+    from src.agentrag.services.container import get_container
+
+    try:
+        return await generate_followups(
+            question=question, answer=answer, citations=citations, llm_gateway=get_container().llm
+        )
+    except Exception:
+        logger.exception("save_streamed_turn: generate_followups failed")
+        return []
 
 
 async def attach_follow_ups(

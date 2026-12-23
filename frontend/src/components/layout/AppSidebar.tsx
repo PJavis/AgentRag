@@ -58,8 +58,6 @@ const getNavigation = (t: TFunction) => [
       { name: t('navigation.askAndSearch'), href: '/search', icon: Search },
     ],
   },
-  // Podcasts are hidden: the backend only stubs them (empty list, no-op
-  // generate), so the page and the "New podcast" action did nothing.
   {
     title: t('navigation.manage'),
     items: [

@@ -6,9 +6,8 @@ Real endpoints live in their own router modules:
   - insights.py          (sources/{id}/insights/*, insights/*)
   - auth.py              (auth/*)
 
-These stubs cover the long tail of UI buttons (podcasts, credentials,
-commands, episode/speaker profiles, embedding rebuild) so the UI loads
-without errors. They return well-formed empty responses.
+These stubs cover the long tail of UI buttons (credentials, commands,
+embedding rebuild) so the UI loads without errors. They return well-formed empty responses.
 """
 from __future__ import annotations
 
@@ -116,34 +115,6 @@ async def migrate_credentials(body: dict = {}):
     return {"migrated": 0}
 
 
-# ── Podcasts (out of scope for AgentRag) ─────────────────────────────────────
-
-
-@router.get("/podcasts/episodes")
-async def list_episodes():
-    return []
-
-
-@router.delete("/podcasts/episodes/{episode_id}")
-async def delete_episode(episode_id: str):
-    return {"message": "Podcast feature is not enabled in this deployment."}
-
-
-@router.post("/podcasts/generate")
-async def generate_podcast(body: dict):
-    return {
-        "job_id": "unsupported",
-        "status": "unsupported",
-        "message": "Podcast generation is not enabled in this deployment.",
-    }
-
-
-@router.get("/podcasts/jobs/{job_id}")
-@router.get("/commands/jobs/{job_id}")
-async def get_job(job_id: str):
-    return {"job_id": job_id, "status": "completed", "result": None, "error": None}
-
-
 # ── Commands (background-job registry) ───────────────────────────────────────
 
 
@@ -155,6 +126,11 @@ async def list_jobs():
 @router.post("/commands/jobs")
 async def create_job(body: dict):
     return {"job_id": "stub", "status": "queued"}
+
+
+@router.get("/commands/jobs/{job_id}")
+async def get_job(job_id: str):
+    return {"job_id": job_id, "status": "completed", "result": None, "error": None}
 
 
 @router.delete("/commands/jobs/{job_id}")
@@ -187,18 +163,3 @@ async def rebuild_embeddings(body: dict):
 @router.get("/embeddings/rebuild/{command_id}/status")
 async def rebuild_status(command_id: str):
     return {"command_id": command_id, "status": "completed"}
-
-
-# ── Episode / Speaker profiles ────────────────────────────────────────────────
-
-
-@router.get("/episode-profiles")
-@router.get("/speaker-profiles")
-async def list_profiles():
-    return []
-
-
-@router.delete("/episode-profiles/{profile_id}")
-@router.delete("/speaker-profiles/{profile_id}")
-async def delete_profile(profile_id: str):
-    return {"message": "Profile feature is not enabled in this deployment."}

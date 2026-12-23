@@ -45,7 +45,7 @@ via `agent.factory.get_agent_service()` and `services.container.get_container()`
 | `routers/ontology.py` | Static taxonomy lookups (`/ontology/systems`, `/ontology/specialties`) for the S5 domain-filter dropdowns. |
 | `routers/config.py` | `/config`, `/settings`, `/languages`, `/health`, `/metrics/cost*` (LLM cost ledger). |
 | `routers/auth.py` | `/auth/status|signup|login|me|logout` + Google `/auth/google/start|callback`. Issues JWTs as the bearer token. |
-| `routers/stubs.py` | No-op stubs for open-notebook features AgentRag doesn't implement (credentials, podcasts, command jobs, embeddings rebuild, speaker profiles). |
+| `routers/stubs.py` | No-op stubs for open-notebook features AgentRag doesn't implement (credentials, command jobs, embeddings rebuild, speaker profiles). |
 
 ## Public interface
 The module is consumed **only** by the root app (`/home/nguyenquocdung/AgentRag/main.py`),

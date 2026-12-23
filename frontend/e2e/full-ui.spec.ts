@@ -10,7 +10,6 @@ const ROUTES = [
   { path: '/notebooks', name: 'notebooks' },
   { path: '/sources', name: 'sources' },
   { path: '/search', name: 'search' },
-  { path: '/podcasts', name: 'podcasts' },
   { path: '/transformations', name: 'transformations' },
   { path: '/settings', name: 'settings' },
   { path: '/settings/api-keys', name: 'settings-api-keys' },

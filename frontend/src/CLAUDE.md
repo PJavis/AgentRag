@@ -33,7 +33,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 - **auth**: `LoginForm.tsx` — authentication UI
 - **common**: `CommandPalette`, `ErrorBoundary`, `ContextToggle`, `ModelSelector` — shared across pages
 - **ui**: Reusable Radix UI building blocks (see child CLAUDE.md)
-- **source**, **notebooks**, **search**, **podcasts**: Feature-specific components consuming hooks
+- **source**, **notebooks**, **search**: Feature-specific components consuming hooks
 
 **Component composition pattern**: Pages → Feature components → UI components. Feature components handle page-level state (loading, error), UI components remain stateless and styled.
 
@@ -124,7 +124,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 ## Component Organization Within Features
 
-- **Feature folders** (`source/`, `notebooks/`, `podcasts/`): Group related components
+- **Feature folders** (`source/`, `notebooks/`): Group related components
 - **Composition**: Larger components nest smaller ones; no deep prop drilling (state lifted to hooks)
 - **Dialog patterns**: Features define dialog components for inline actions (edit, create, delete)
 - **Props**: Components accept data + action callbacks from parent or hooks

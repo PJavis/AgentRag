@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,6 +15,21 @@ from src.agentrag.config import settings
 logger = logging.getLogger(__name__)
 
 
+_LOADING = threading.Lock()
+_CROSS_ENCODERS: dict[str, Any] = {}
+
+
+def _load_cross_encoder(model: str) -> Any:
+    """One copy per process: search routes build a reranker per request, and the
+    model is about 2 GB."""
+    with _LOADING:
+        if model not in _CROSS_ENCODERS:
+            from sentence_transformers import CrossEncoder
+
+            _CROSS_ENCODERS[model] = CrossEncoder(model, trust_remote_code=True)
+        return _CROSS_ENCODERS[model]
+
+
 #: TEI refuses requests with more texts than --max-client-batch-size (default 32).
 _TEI_BATCH = 32
 
@@ -23,7 +39,6 @@ class LLMReranker:
         self.enabled = settings.RETRIEVAL_RERANK_ENABLED
         self.top_n = settings.RETRIEVAL_RERANK_TOP_N
         self.backend = settings.RETRIEVAL_RERANK_BACKEND
-        self._local_cross_encoder: Any | None = None
         self.temperature = settings.RETRIEVAL_RERANK_TEMPERATURE
 
         if self.backend == "local_cross_encoder":
@@ -237,14 +252,7 @@ class LLMReranker:
         return ordered_ids, "ok"
 
     def _get_local_cross_encoder(self):
-        if self._local_cross_encoder is None:
-            from sentence_transformers import CrossEncoder
-
-            self._local_cross_encoder = CrossEncoder(
-                self.model,
-                trust_remote_code=True,
-            )
-        return self._local_cross_encoder
+        return _load_cross_encoder(self.model)
 
     async def _try_local_cross_encoder_rerank(
         self,

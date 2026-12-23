@@ -158,6 +158,18 @@ class AgentLLM:
             )
         raise ValueError(f"Unknown provider: {provider}")
 
+    def _is_deepseek(self) -> bool:
+        return "api.deepseek.com" in (self.base_url or "")
+
+    def _provider_options(self, task: str) -> dict[str, Any]:
+        """Request fields outside the OpenAI schema, for the provider that knows them."""
+        if self.base_url and "11434" in self.base_url:
+            return {"extra_body": {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}}
+        no_thinking = {t.strip() for t in settings.DEEPSEEK_NO_THINKING_TASKS.split(",")}
+        if self._is_deepseek() and task in no_thinking:
+            return {"extra_body": {"thinking": {"type": "disabled"}}}
+        return {}
+
     async def _create(self, **kwargs):
         """Wrap client.chat.completions.create with model-missing fallback."""
         try:
@@ -205,8 +217,7 @@ class AgentLLM:
                 {"role": "user", "content": content},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or "{}"
@@ -254,8 +265,7 @@ class AgentLLM:
         )
         # Ollama-only: force a larger context window. Gemini/OpenAI ignore or
         # reject extra options, so only pass when targeting an Ollama base URL.
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or "{}"
@@ -301,8 +311,7 @@ class AgentLLM:
                 {"role": "user", "content": user_prompt},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or ""
@@ -341,13 +350,18 @@ class AgentLLM:
                 {"role": "user", "content": user_content},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
+        if self.base_url is None or self._is_deepseek():
+            # OpenAI and DeepSeek then end the stream with the token counts.
+            kwargs["stream_options"] = {"include_usage": True}
         stream = await self._create(**kwargs)
         buf: list[str] = []
+        usage: Any = None
 
         async def deltas() -> AsyncIterator[str]:
+            nonlocal usage
             async for chunk in stream:
+                usage = getattr(chunk, "usage", None) or usage
                 delta = chunk.choices[0].delta.content if chunk.choices else None
                 if delta:
                     buf.append(delta)
@@ -364,7 +378,7 @@ class AgentLLM:
         latency_ms = (time.perf_counter() - started) * 1000
         record_llm_call(
             task=task, model=self.model, latency_ms=latency_ms,
-            in_text=system_prompt + user_prompt, out_text="".join(buf),
+            in_text=system_prompt + user_prompt, out_text="".join(buf), usage=usage,
         )
 
     def _resolve_backend(self) -> tuple[str, str | None, str]:

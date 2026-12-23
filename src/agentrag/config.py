@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     #: DeepSeek (OpenAI-compatible). Routed per-task via a "deepseek-*" model name
     #: in LLM_TASK_MODEL_MAP. Falls back to OPENAI_API_KEY if unset.
     DEEPSEEK_API_KEY: str | None = None
+    #: Task names (as in LLM_TASK_MODEL_MAP), comma separated, that DeepSeek answers
+    #: without its thinking mode, e.g. "answer". DeepSeek thinks by default: the
+    #: reader waits for all of it before the first word, and AGENT_TEMPERATURE has
+    #: no effect. Empty keeps that default. Not measured here; compare first.
+    DEEPSEEK_NO_THINKING_TASKS: str = ""
     #: Anthropic / Claude — routed per-task via a "claude-*" model name in
     #: LLM_TASK_MODEL_MAP, through Anthropic's OpenAI-compatible endpoint
     #: (https://api.anthropic.com/v1/). Primary use: an INDEPENDENT cross-provider

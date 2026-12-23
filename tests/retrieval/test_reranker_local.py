@@ -97,3 +97,31 @@ def test_local_backend_stores_predict_probability_unchanged(monkeypatch):
     assert ok
     assert out[0]["rerank_score"] == pytest.approx(0.853, abs=1e-4)
     assert out[1]["rerank_score"] == pytest.approx(0.000016, abs=1e-6)
+
+
+async def test_the_model_is_loaded_once_per_process(monkeypatch):
+    # /search and source chat build a retriever per request, and the agent holds
+    # three. Each used to load its own copy of a 2 GB model.
+    import asyncio
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    loads = []
+
+    class _CrossEncoder:
+        def __init__(self, name, **_kw):
+            loads.append(name)
+            time.sleep(0.05)
+
+        def predict(self, pairs):
+            return [0.5] * len(pairs)
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=_CrossEncoder))
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_BACKEND", "local_cross_encoder")
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_MODEL", "test/model-loaded-once")
+    pool = [{"id": "a", "content": "x"}, {"id": "b", "content": "y"}]
+    replies = await asyncio.gather(
+        *(LLMReranker().maybe_rerank("q", [dict(c) for c in pool], top_k=2, force=True) for _ in range(4)))
+    assert all(ok for _, ok, _ in replies)
+    assert loads == ["test/model-loaded-once"]

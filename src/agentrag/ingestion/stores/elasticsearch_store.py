@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from hashlib import sha256
 from typing import Any
@@ -638,18 +639,20 @@ class ElasticsearchStore:
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         size = top_k or settings.RETRIEVAL_TOP_K
-        sparse_hits = await self.sparse_search(
-            query=query,
-            top_k=size,
-            document_title=document_title,
-            filters=filters,
-        )
-        dense_hits = await self.dense_search(
-            query_embedding=query_embedding,
-            top_k=size,
-            num_candidates=num_candidates,
-            document_title=document_title,
-            filters=filters,
+        sparse_hits, dense_hits = await asyncio.gather(
+            self.sparse_search(
+                query=query,
+                top_k=size,
+                document_title=document_title,
+                filters=filters,
+            ),
+            self.dense_search(
+                query_embedding=query_embedding,
+                top_k=size,
+                num_candidates=num_candidates,
+                document_title=document_title,
+                filters=filters,
+            ),
         )
         return self._rrf_fuse(
             sparse_hits=sparse_hits,

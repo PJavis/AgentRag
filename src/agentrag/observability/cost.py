@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import json
 import logging
 import threading
 import time
@@ -144,6 +143,7 @@ def _coerce_entry(fields: dict[str, str], entry_id: str | None = None) -> dict[s
         "out_tokens": int(fields.get("out_tokens", 0) or 0),
         "usd": float(fields.get("usd", 0.0) or 0.0),
         "usage_source": fields.get("usage_source", "estimate"),
+        "reasoning_tokens": int(fields.get("reasoning_tokens", 0) or 0),
         "cache_hit_tokens": int(fields.get("cache_hit_tokens", 0) or 0),
         "cache_miss_tokens": int(fields.get("cache_miss_tokens", 0) or 0),
     }
@@ -202,6 +202,7 @@ def record_llm_call(
     out_tokens: int | None = None
     hit_tokens = 0
     miss_tokens: int | None = None
+    reasoning_tokens = 0
     if usage is not None:
         in_tokens = getattr(usage, "prompt_tokens", None)
         out_tokens = getattr(usage, "completion_tokens", None)
@@ -209,6 +210,9 @@ def record_llm_call(
         hit_tokens = int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0)
         raw_miss = getattr(usage, "prompt_cache_miss_tokens", None)
         miss_tokens = int(raw_miss) if raw_miss is not None else None
+        # Part of completion_tokens. More than 0 means the model was thinking.
+        details = getattr(usage, "completion_tokens_details", None)
+        reasoning_tokens = int(getattr(details, "reasoning_tokens", 0) or 0)
     if in_tokens is None:
         in_tokens = _estimate_tokens(in_text)
     if out_tokens is None:
@@ -232,6 +236,7 @@ def record_llm_call(
         "latency_ms": round(latency_ms, 2),
         "in_tokens": int(in_tokens),
         "out_tokens": int(out_tokens),
+        "reasoning_tokens": reasoning_tokens,
         "usd": usd,
         "usage_source": "provider" if usage is not None else "estimate",
         "cache_hit_tokens": int(hit_tokens),

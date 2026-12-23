@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { AppShell } from '@/components/layout/AppShell'
@@ -14,14 +14,13 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion } from 'lucide-react'
+import { Search, ChevronDown, AlertCircle, Save, MessageCircleQuestion } from 'lucide-react'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
-import { useModelDefaults, useModels } from '@/lib/hooks/use-models'
+import { useModelDefaults } from '@/lib/hooks/use-models'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { StreamingResponse } from '@/components/search/StreamingResponse'
-import { AdvancedModelsDialog } from '@/components/search/AdvancedModelsDialog'
 import { SaveToNotebooksDialog } from '@/components/search/SaveToNotebooksDialog'
 
 export default function SearchPage() {
@@ -46,14 +45,6 @@ export default function SearchPage() {
   // Ask state
   const [askQuestion, setAskQuestion] = useState(urlMode === 'ask' ? urlQuery : '')
 
-  // Advanced models dialog
-  const [showAdvancedModels, setShowAdvancedModels] = useState(false)
-  const [customModels, setCustomModels] = useState<{
-    strategy: string
-    answer: string
-    finalAnswer: string
-  } | null>(null)
-
   // Save to notebooks dialog
   const [showSaveDialog, setShowSaveDialog] = useState(false)
 
@@ -61,20 +52,7 @@ export default function SearchPage() {
   const searchMutation = useSearch()
   const ask = useAsk()
   const { data: modelDefaults, isLoading: modelsLoading } = useModelDefaults()
-  const { data: availableModels } = useModels()
   const { openModal } = useModalManager()
-
-  const modelNameById = useMemo(() => {
-    if (!availableModels) {
-      return new Map<string, string>()
-    }
-    return new Map(availableModels.map((model) => [model.id, model.name]))
-  }, [availableModels])
-
-  const resolveModelName = (id?: string | null) => {
-    if (!id) return t('searchPage.notSet')
-    return modelNameById.get(id) ?? id
-  }
 
   const hasEmbeddingModel = !!modelDefaults?.default_embedding_model
 
@@ -102,16 +80,9 @@ export default function SearchPage() {
   }
 
   const handleAsk = useCallback(() => {
-    if (!askQuestion.trim() || !modelDefaults?.default_chat_model) return
-
-    const models = customModels || {
-      strategy: modelDefaults.default_chat_model,
-      answer: modelDefaults.default_chat_model,
-      finalAnswer: modelDefaults.default_chat_model
-    }
-
-    ask.sendAsk(askQuestion, models)
-  }, [askQuestion, modelDefaults, customModels, ask])
+    if (!askQuestion.trim()) return
+    ask.sendAsk(askQuestion)
+  }, [askQuestion, ask])
 
   // Auto-trigger search/ask when arriving with URL params
   useEffect(() => {
@@ -124,11 +95,11 @@ export default function SearchPage() {
     if (urlMode === 'search') {
       handleSearch()
       hasAutoTriggeredRef.current = true
-    } else if (urlMode === 'ask' && modelDefaults?.default_chat_model) {
+    } else {
       handleAsk()
       hasAutoTriggeredRef.current = true
     }
-  }, [urlQuery, urlMode, modelsLoading, modelDefaults, handleSearch, handleAsk])
+  }, [urlQuery, urlMode, modelsLoading, handleSearch, handleAsk])
 
   // Handle URL param changes while on page (e.g., from command palette again)
   useEffect(() => {
@@ -216,35 +187,6 @@ export default function SearchPage() {
                   </div>
                 ) : (
                   <>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <Label className="text-xs text-muted-foreground">
-                          {customModels ? t('searchPage.usingCustomModels') : t('searchPage.usingDefaultModels')}
-                        </Label>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setShowAdvancedModels(true)}
-                          disabled={ask.isStreaming}
-                          className="h-auto py-1 px-2"
-                        >
-                          <Settings className="h-3 w-3 mr-1" />
-                          {t('searchPage.advanced')}
-                        </Button>
-                      </div>
-                      <div className="flex gap-2 text-xs flex-wrap">
-                        <Badge variant="secondary">
-                          {t('searchPage.strategy')}: {resolveModelName(customModels?.strategy || modelDefaults?.default_chat_model)}
-                        </Badge>
-                        <Badge variant="secondary">
-                          {t('searchPage.answer')}: {resolveModelName(customModels?.answer || modelDefaults?.default_chat_model)}
-                        </Badge>
-                        <Badge variant="secondary">
-                          {t('searchPage.final')}: {resolveModelName(customModels?.finalAnswer || modelDefaults?.default_chat_model)}
-                        </Badge>
-                      </div>
-                    </div>
-
                     <div className="flex flex-col sm:flex-row gap-2">
                       <Button
                         onClick={handleAsk}
@@ -261,7 +203,7 @@ export default function SearchPage() {
                         )}
                       </Button>
 
-                      {ask.finalAnswer && (
+                      {ask.answer && !ask.isStreaming && (
                         <Button
                           variant="outline"
                           onClick={() => setShowSaveDialog(true)}
@@ -278,30 +220,17 @@ export default function SearchPage() {
                 {/* Streaming Response */}
                 <StreamingResponse
                   isStreaming={ask.isStreaming}
-                  strategy={ask.strategy}
-                  answers={ask.answers}
-                  finalAnswer={ask.finalAnswer}
-                />
-
-                {/* Advanced Models Dialog */}
-                <AdvancedModelsDialog
-                  open={showAdvancedModels}
-                  onOpenChange={setShowAdvancedModels}
-                  defaultModels={{
-                    strategy: customModels?.strategy || modelDefaults?.default_chat_model || '',
-                    answer: customModels?.answer || modelDefaults?.default_chat_model || '',
-                    finalAnswer: customModels?.finalAnswer || modelDefaults?.default_chat_model || ''
-                  }}
-                  onSave={setCustomModels}
+                  answer={ask.answer}
+                  citations={ask.citations}
                 />
 
                 {/* Save to Notebooks Dialog */}
-                {ask.finalAnswer && (
+                {ask.answer && (
                   <SaveToNotebooksDialog
                     open={showSaveDialog}
                     onOpenChange={setShowSaveDialog}
                     question={askQuestion}
-                    answer={ask.finalAnswer}
+                    answer={ask.answer}
                   />
                 )}
               </CardContent>
@@ -441,34 +370,29 @@ export default function SearchPage() {
                       </Card>
                     ) : (
                       <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-2">
-                        {searchMutation.data.results.map((result, index) => {
-                          // Parse type from parent_id (format: "source:id" or "note:id" or "source_insight:id")
-                          // Handle null parent_id gracefully (orphaned records)
-                          if (!result.parent_id) {
-                            console.warn('Search result with null parent_id:', result)
-                            return null
-                          }
+                        {searchMutation.data.results.map((result) => {
                           const [type, id] = result.parent_id.split(':')
-                          const modalType = type === 'source_insight' ? 'insight' : type as 'source' | 'note' | 'insight'
 
                           return (
-                          <Card key={index}>
+                          <Card key={result.parent_id}>
                             <CardContent className="pt-4">
                               <div className="flex items-start justify-between gap-4">
                                 <div className="flex-1">
                                   <button
-                                    onClick={() => openModal(modalType, id)}
+                                    onClick={() => openModal(type as 'source' | 'note', id)}
                                     className="text-primary hover:underline font-medium"
                                   >
                                     {result.title}
                                   </button>
-                                  <Badge variant="secondary" className="ml-2">
-                                    {result.final_score.toFixed(2)}
-                                  </Badge>
+                                  {result.final_score !== null && (
+                                    <Badge variant="secondary" className="ml-2">
+                                      {result.final_score.toFixed(2)}
+                                    </Badge>
+                                  )}
                                 </div>
                               </div>
 
-                              {result.matches && result.matches.length > 0 && (
+                              {result.matches.length > 0 && (
                                 <Collapsible className="mt-3">
                                   <CollapsibleTrigger className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
                                     <ChevronDown className="h-4 w-4" />

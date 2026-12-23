@@ -68,6 +68,12 @@ class LLMReranker:
             return requested_top_k
         return max(requested_top_k, self.top_n)
 
+    def _not_scored(self, candidates: list[dict[str, Any]], reason: str) -> tuple[list[dict[str, Any]], bool, str]:
+        """Without scores the answer still comes, but nothing checks that its
+        passages have to do with the question."""
+        logger.warning("Reranker %s gave no scores (%s): search order kept, relevance not checked", self.backend, reason)
+        return candidates, False, reason
+
     async def maybe_rerank(
         self,
         query: str,
@@ -126,7 +132,7 @@ class LLMReranker:
                     True,
                     "ok_local_cross_encoder",
                 )
-            return candidates[:top_k], False, local_reason
+            return self._not_scored(candidates[:top_k], local_reason)
 
         if self.backend == "tei":
             ordered_ids, tei_reason = await self._try_tei_rerank(query=query, scoped=scoped)
@@ -136,7 +142,7 @@ class LLMReranker:
                     True,
                     "ok_tei",
                 )
-            return candidates[:top_k], False, tei_reason
+            return self._not_scored(candidates[:top_k], tei_reason)
 
         native_reason = ""
         if self.provider == "ollama":

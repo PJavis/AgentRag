@@ -335,15 +335,8 @@ notebook_router = APIRouter(prefix="/chat")
 
 @notebook_router.get("/sessions")
 async def list_sessions(notebook_id: str):
-    store = ConversationStore()
-    all_convs = await store.list_conversations(limit=200)
-    result = []
-    for c in all_convs:
-        meta = (c.get("extra_metadata") or {})
-        if meta.get("notebook_id") == notebook_id:
-            msgs = await store.list_messages(c["conversation_id"], limit=1000)
-            result.append(_conv_to_session(c, len(msgs)))
-    return result
+    chats = await ConversationStore().list_conversations_of("notebook_id", notebook_id)
+    return [_conv_to_session(chat, messages) for chat, messages in chats]
 
 
 @notebook_router.post("/sessions")
@@ -931,24 +924,8 @@ async def create_source_session(source_id: str, body: CreateSourceChatSessionReq
 
 @source_router.get("/sources/{source_id}/chat/sessions")
 async def list_source_sessions(source_id: str):
-    store = ConversationStore()
-    all_convs = await store.list_conversations(limit=200)
-    result = []
-    for c in all_convs:
-        if (c.get("extra_metadata") or {}).get("source_id") == source_id:
-            msgs = await store.list_messages(c["conversation_id"], limit=1000)
-            result.append(
-                ChatSessionResponse(
-                    id=c["conversation_id"],
-                    notebook_id="",
-                    title=c.get("title"),
-                    model_override=(c.get("extra_metadata") or {}).get("model_override"),
-                    message_count=len(msgs),
-                    created=c.get("created_at", ""),
-                    updated=c.get("updated_at", ""),
-                ).model_dump()
-            )
-    return result
+    chats = await ConversationStore().list_conversations_of("source_id", source_id)
+    return [_conv_to_session(chat, messages) for chat, messages in chats]
 
 
 @source_router.get("/sources/{source_id}/chat/sessions/{session_id}")

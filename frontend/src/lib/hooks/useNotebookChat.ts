@@ -182,9 +182,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     // Map source selections
     sources.forEach(source => {
       const mode = contextSelections.sources[source.id]
-      if (mode === 'insights') {
-        context_config.sources[source.id] = 'insights'
-      } else if (mode === 'full') {
+      if (mode === 'full') {
         context_config.sources[source.id] = 'full content'
       } else {
         context_config.sources[source.id] = 'not in'
@@ -452,10 +450,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
           context: { sources: [], notes: [] },
           // Ticked sources → scope retrieval to just those documents (speed + focus).
           source_ids: sources
-            .filter(s => {
-              const m = contextSelections.sources[s.id]
-              return m === 'insights' || m === 'full'
-            })
+            .filter(s => contextSelections.sources[s.id] === 'full')
             .map(s => s.id),
           model_override: modelOverride ?? (currentSession?.model_override ?? undefined),
           domain_filter: normalizedDomainFilter,

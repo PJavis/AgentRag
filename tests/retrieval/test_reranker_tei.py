@@ -69,13 +69,15 @@ def test_tei_request_matches_local_cross_encoder_inputs(monkeypatch):
     assert len(payload["texts"][0]) == 1600
 
 
-def test_tei_failure_falls_back_to_original_order(monkeypatch):
+def test_tei_failure_falls_back_to_original_order(monkeypatch, caplog):
     r, _ = _tei_reranker(monkeypatch, ConnectionError("down"))
     out, ok, reason = asyncio.run(r.maybe_rerank("q", _cands(), top_k=3, force=True))
     assert not ok
     assert reason.startswith("tei_exception:")
     assert [c["id"] for c in out] == ["a", "b", "c"]
     assert all("rerank_score" not in c for c in out)
+    # The relevance check needs those scores, so the log has to say it was off.
+    assert "relevance not checked" in caplog.text and reason in caplog.text
 
 
 def test_tei_malformed_response_falls_back(monkeypatch):

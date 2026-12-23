@@ -30,7 +30,7 @@ N/A under single-tenant and re-open with it.
 |---|---|---|
 | `chat.py` | 13 | ✅ yes (`get_identity`, `user_id` filters; `DELETE /chat/account` 403-guards) |
 | `activity.py` | 4 | ✅ yes |
-| `search.py` | 3 | ✅ yes |
+| `search.py` | 3 | ❌ **no** (the identity is only written to the activity log; every document is searched) |
 | `notebooks.py` | 9 | ❌ **no ownership check** |
 | `sources.py` | 12 | ❌ **no** (2 incidental `user_id` refs, not a guard) |
 | `notes.py` | 5 | ❌ **no** |

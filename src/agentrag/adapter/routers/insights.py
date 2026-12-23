@@ -10,8 +10,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
-from sqlalchemy import select
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
 from src.agentrag.database import AsyncSessionLocal
@@ -51,10 +51,8 @@ async def _source_full_text(source_id: uuid.UUID, max_chars: int = 60_000) -> st
     return full
 
 
-async def run_transformation(
-    source_id: str, transformation_name: str, request: Request | None = None
-) -> dict[str, Any]:
-    """Run the named transformation on a source's full text and store the result."""
+async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dict[str, Any]:
+    """Run the picked transformation on a source's full text and store the result."""
     from src.agentrag.adapter.routers.transformations import _ensure_seeded
     from src.agentrag.services.llm_gateway import LLMGateway
 
@@ -68,12 +66,9 @@ async def run_transformation(
         doc = await session.get(Document, sid)
         if not doc:
             raise HTTPException(404, "Source not found")
-        row = await session.execute(
-            select(AdapterTransformation).where(AdapterTransformation.name == transformation_name)
-        )
-        transformation = row.scalar_one_or_none()
+        transformation = (await session.execute(select(AdapterTransformation).where(picked))).scalars().first()
     if transformation is None:
-        raise HTTPException(404, f"Transformation '{transformation_name}' not found")
+        raise HTTPException(404, "Transformation not found")
 
     text = await _source_full_text(sid)
     if not text.strip():
@@ -91,14 +86,14 @@ async def run_transformation(
         existing = await session.execute(
             select(AdapterSourceInsight).where(
                 AdapterSourceInsight.source_id == sid,
-                AdapterSourceInsight.insight_type == transformation_name,
+                AdapterSourceInsight.insight_type == transformation.name,
             )
         )
         insight = existing.scalar_one_or_none()
         if insight is None:
             insight = AdapterSourceInsight(
                 source_id=sid,
-                insight_type=transformation_name,
+                insight_type=transformation.name,
                 content=output,
             )
             session.add(insight)
@@ -130,13 +125,20 @@ async def list_source_insights(source_id: str):
 
 
 @router.post("/sources/{source_id}/insights")
-async def create_source_insight(source_id: str, body: dict, request: Request):
+async def create_source_insight(source_id: str, body: dict):
     """Create a new insight by running a transformation on the source.
 
-    Body: {"transformation": "summary"} or {"insight_type": "summary"}.
+    Body: {"transformation_id": "<id>"} (the UI), or its name: {"transformation": "summary"}.
     """
-    name = body.get("transformation") or body.get("insight_type") or body.get("type") or "summary"
-    return await run_transformation(source_id, name, request)
+    if body.get("transformation_id"):
+        try:
+            picked = AdapterTransformation.id == uuid.UUID(str(body["transformation_id"]))
+        except ValueError:
+            raise HTTPException(400, "Invalid transformation_id") from None
+    else:
+        name = body.get("transformation") or body.get("insight_type") or body.get("type") or "summary"
+        picked = AdapterTransformation.name == name
+    return await run_transformation(source_id, picked)
 
 
 @router.get("/insights/{insight_id}")

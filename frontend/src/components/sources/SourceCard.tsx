@@ -321,7 +321,6 @@ export function SourceCard({
             {onContextModeChange && contextMode && (
               <ContextToggle
                 mode={contextMode}
-                hasInsights={source.insights_count > 0}
                 onChange={onContextModeChange}
               />
             )}

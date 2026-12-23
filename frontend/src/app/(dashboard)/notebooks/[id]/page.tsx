@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { FileText, StickyNote, MessageSquare } from 'lucide-react'
 
-export type ContextMode = 'off' | 'insights' | 'full'
+export type ContextMode = 'off' | 'full'
 
 export interface ContextSelections {
   sources: Record<string, ContextMode>
@@ -76,16 +76,7 @@ export default function NotebookPage() {
       setContextSelections(prev => {
         const newSourceSelections = { ...prev.sources }
         sources.forEach(source => {
-          const currentMode = newSourceSelections[source.id]
-          const hasInsights = source.insights_count > 0
-
-          if (currentMode === undefined) {
-            // Initial setup - default based on insights availability
-            newSourceSelections[source.id] = hasInsights ? 'insights' : 'full'
-          } else if (currentMode === 'full' && hasInsights) {
-            // Source gained insights while in 'full' mode - auto-switch to 'insights'
-            newSourceSelections[source.id] = 'insights'
-          }
+          newSourceSelections[source.id] ??= 'full'
         })
         return { ...prev, sources: newSourceSelections }
       })

@@ -1,12 +1,11 @@
 'use client'
 
-import { FileText, Lightbulb, StickyNote } from 'lucide-react'
+import { FileText, StickyNote } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 interface ContextIndicatorProps {
-  sourcesInsights: number
   sourcesFull: number
   notesCount: number
   tokenCount?: number
@@ -26,14 +25,13 @@ function formatNumber(num: number): string {
 }
 
 export function ContextIndicator({
-  sourcesInsights,
   sourcesFull,
   notesCount,
   tokenCount,
   charCount,
   className
 }: ContextIndicatorProps) {
-  const hasContext = (sourcesInsights + sourcesFull) > 0 || notesCount > 0
+  const hasContext = sourcesFull > 0 || notesCount > 0
 
   if (!hasContext) {
     return (
@@ -49,20 +47,6 @@ export function ContextIndicator({
         <span className="text-xs font-medium text-muted-foreground">Context:</span>
 
         <div className="flex items-center gap-1.5">
-          {sourcesInsights > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Badge variant="outline" className="text-xs flex items-center gap-1 px-1.5 py-0.5 text-amber-600 border-amber-600/50 cursor-default">
-                  <Lightbulb className="h-3 w-3" />
-                  <span>{sourcesInsights}</span>
-                </Badge>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>Insights for {sourcesInsights} source{sourcesInsights !== 1 ? 's' : ''}</p>
-              </TooltipContent>
-            </Tooltip>
-          )}
-
           {sourcesFull > 0 && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -80,7 +64,7 @@ export function ContextIndicator({
 
         {notesCount > 0 && (
           <>
-            {(sourcesInsights > 0 || sourcesFull > 0) && (
+            {sourcesFull > 0 && (
               <span className="text-muted-foreground">•</span>
             )}
             <Tooltip>

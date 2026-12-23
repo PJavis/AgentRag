@@ -43,16 +43,13 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
 
   // Calculate context stats for indicator
   const contextStats = useMemo(() => {
-    let sourcesInsights = 0
     let sourcesFull = 0
     let notesCount = 0
 
     // Count sources by mode
     sources.forEach(source => {
       const mode = contextSelections.sources[source.id]
-      if (mode === 'insights') {
-        sourcesInsights++
-      } else if (mode === 'full') {
+      if (mode === 'full') {
         sourcesFull++
       }
     })
@@ -66,7 +63,6 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
     })
 
     return {
-      sourcesInsights,
       sourcesFull,
       notesCount,
       tokenCount: chat.tokenCount,

@@ -1,6 +1,6 @@
 'use client'
 
-import { EyeOff, Lightbulb, FileText } from 'lucide-react'
+import { EyeOff, FileText } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Tooltip,
@@ -14,12 +14,11 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 
 interface ContextToggleProps {
   mode: ContextMode
-  hasInsights?: boolean // For sources - determines if 'insights' mode is available
   onChange: (mode: ContextMode) => void
   className?: string
 }
 
-export function ContextToggle({ mode, hasInsights = false, onChange, className }: ContextToggleProps) {
+export function ContextToggle({ mode, onChange, className }: ContextToggleProps) {
   const { t } = useTranslation()
 
   const MODE_CONFIG = {
@@ -28,12 +27,6 @@ export function ContextToggle({ mode, hasInsights = false, onChange, className }
       label: t('common.contextModes.off'),
       color: 'text-muted-foreground',
       bgColor: 'hover:bg-muted'
-    },
-    insights: {
-      icon: Lightbulb,
-      label: t('common.contextModes.insights'),
-      color: 'text-amber-600',
-      bgColor: 'hover:bg-amber-50'
     },
     full: {
       icon: FileText,
@@ -45,18 +38,10 @@ export function ContextToggle({ mode, hasInsights = false, onChange, className }
   const config = MODE_CONFIG[mode]
   const Icon = config.icon
 
-  // Determine available modes based on whether item has insights
-  const availableModes: ContextMode[] = hasInsights
-    ? ['off', 'insights', 'full']
-    : ['off', 'full']
-
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation() // Prevent card click
 
-    // Cycle to next mode
-    const currentIndex = availableModes.indexOf(mode)
-    const nextIndex = (currentIndex + 1) % availableModes.length
-    onChange(availableModes[nextIndex])
+    onChange(mode === 'off' ? 'full' : 'off')
   }
 
   return (

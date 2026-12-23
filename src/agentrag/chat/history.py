@@ -9,7 +9,7 @@ from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -107,19 +107,18 @@ class ConversationStore:
         except ValueError:
             return None
         async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(Conversation).where(Conversation.id == conversation_uuid)
-            )
-            conversation = result.scalar_one_or_none()
-            if conversation is None:
-                return None
-            return {
-                "conversation_id": str(conversation.id),
-                "title": conversation.title,
-                "extra_metadata": conversation.extra_metadata or {},
-                "created_at": conversation.created_at.isoformat() if conversation.created_at else None,
-                "updated_at": conversation.updated_at.isoformat() if conversation.updated_at else "",
-            }
+            conversation = await session.get(Conversation, conversation_uuid)
+            return self._conversation(conversation) if conversation else None
+
+    @staticmethod
+    def _conversation(row: Conversation) -> dict[str, Any]:
+        return {
+            "conversation_id": str(row.id),
+            "title": row.title,
+            "extra_metadata": row.extra_metadata or {},
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+        }
 
     async def update_conversation(
         self,
@@ -309,14 +308,18 @@ class ConversationStore:
                 .order_by(Conversation.created_at.desc())
                 .limit(limit)
             )
-            rows = result.scalars().all()
-        return [
-            {
-                "conversation_id": str(item.id),
-                "title": item.title,
-                "extra_metadata": item.extra_metadata or {},
-                "created_at": item.created_at.isoformat() if item.created_at else None,
-                "updated_at": item.updated_at.isoformat() if item.updated_at else "",
-            }
-            for item in rows
-        ]
+            return [self._conversation(row) for row in result.scalars()]
+
+    async def list_conversations_of(self, key: str, value: str) -> list[tuple[dict[str, Any], int]]:
+        """Every conversation whose metadata has this notebook_id or source_id,
+        newest first, with its number of messages."""
+        messages = (
+            select(func.count()).where(ChatMessage.conversation_id == Conversation.id).scalar_subquery()
+        )
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(
+                select(Conversation, messages)
+                .where(Conversation.extra_metadata[key].as_string() == value)
+                .order_by(Conversation.created_at.desc())
+            )
+            return [(self._conversation(row), count) for row, count in result]

@@ -172,36 +172,13 @@ export function SourceDetailContent({
 
     try {
       setCreatingInsight(true)
-      const response = await insightsApi.create(sourceId, {
-        transformation_id: selectedTransformation
-      })
-      // Show toast for async operation
-      toast.success(t('sources.insightGenerationStarted'))
+      // Answers with the finished insight.
+      await insightsApi.create(sourceId, { transformation_id: selectedTransformation })
+      toast.success(t('common.success'))
       setSelectedTransformation('')
-
-      // Poll for command completion if we have a command_id
-      if (response.command_id) {
-        // Poll in background (don't block UI)
-        insightsApi.waitForCommand(response.command_id, {
-          maxAttempts: 120, // Up to 4 minutes (120 * 2s)
-          intervalMs: 2000
-        }).then(success => {
-          if (success) {
-            void fetchInsights()
-            // Invalidate sources queries so notebook page refreshes with updated insights_count
-            queryClient.invalidateQueries({ queryKey: ['sources'] })
-          }
-        }).catch(err => {
-          console.error('Error waiting for insight command:', err)
-        })
-      } else {
-        // Fallback: refresh after delay if no command_id
-        setTimeout(() => {
-          void fetchInsights()
-          // Also invalidate sources queries
-          queryClient.invalidateQueries({ queryKey: ['sources'] })
-        }, 5000)
-      }
+      await fetchInsights()
+      // The source lists show how many insights there are.
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
     } catch (err) {
       console.error('Failed to create insight:', err)
       toast.error(t('common.error'))

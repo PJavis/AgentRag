@@ -1,7 +1,6 @@
 """Pydantic schemas matching open-notebook's API contract."""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -71,6 +70,7 @@ class SourceResponse(BaseModel):
     full_text: str | None = None
     embedded: bool = False
     embedded_chunks: int = 0
+    insights_count: int = 0
     created: str
     updated: str
     command_id: str | None = None
@@ -188,10 +188,10 @@ class SearchRequest(BaseModel):
 class SearchResult(BaseModel):
     id: str
     title: str | None
-    parent_id: str | None = None
-    final_score: float
-    type: str | None = None
-    source_type: str | None = None
+    parent_id: str  # "source:<id>" or "note:<id>": what the page opens
+    final_score: float | None = None  # reranker probability; None when nothing scored it
+    matches: list[str] = []
+    type: str
     created: str
     updated: str
 
@@ -204,9 +204,6 @@ class SearchResponse(BaseModel):
 
 class AskRequest(BaseModel):
     question: str
-    strategy_model: str | None = None
-    answer_model: str | None = None
-    final_answer_model: str | None = None
 
 
 # ── S6: Activity panel ────────────────────────────────────────────────────────

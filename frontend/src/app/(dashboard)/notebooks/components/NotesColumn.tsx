@@ -144,7 +144,6 @@ export function NotesColumn({
                           <div onClick={(event) => event.stopPropagation()}>
                             <ContextToggle
                               mode={contextSelections[note.id]}
-                              hasInsights={false}
                               onChange={(mode) => onContextModeChange(note.id, mode)}
                             />
                           </div>

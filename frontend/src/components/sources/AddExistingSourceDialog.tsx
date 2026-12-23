@@ -91,10 +91,12 @@ export function AddExistingSourceDialog({
         minimum_score: 0.01,
       })
 
-      // Since we set search_sources=true and search_notes=false,
-      // the API only returns sources, no need to filter
-      const sources = response.results.map(r => ({
-        id: r.parent_id,
+      // The search reads the text; the box also promises names.
+      const words = debouncedSearchQuery.toLowerCase().split(/\s+/).filter(Boolean)
+      const named = allSources.filter(s => words.every(w => (s.title ?? '').toLowerCase().includes(w)))
+      const known = new Map(allSources.map(s => [s.id, s]))
+      const containing = response.results.filter(r => !named.some(s => s.id === r.id)).map(r => known.get(r.id) ?? ({
+        id: r.id,
         title: r.title || 'Untitled',
         topics: [],
         asset: null,
@@ -103,9 +105,9 @@ export function AddExistingSourceDialog({
         insights_count: 0,
         created: r.created,
         updated: r.updated,
-      })) as SourceListResponse[]
+      } as unknown as SourceListResponse))
 
-      setFilteredSources(sources)
+      setFilteredSources([...named, ...containing])
     } catch (error) {
       console.error('Error searching sources:', error)
       // On error, fall back to showing all sources

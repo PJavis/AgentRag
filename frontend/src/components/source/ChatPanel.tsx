@@ -503,7 +503,7 @@ export function ChatPanel({
           )}
           {/* Model selector + Verbosity + Domain filter */}
           {(onModelChange || contextType === 'notebook') && (
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               {onModelChange ? (
                 <div className="flex items-center gap-2">
                   <span className="text-muted-foreground">{t('chat.model')}</span>

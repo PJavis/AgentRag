@@ -24,6 +24,8 @@ RUN npm run build
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+# Milliseconds; longer than nginx keeps an idle connection (60 s).
+ENV KEEP_ALIVE_TIMEOUT=75000
 
 RUN addgroup -g 1001 -S nodejs && adduser -S -u 1001 -G nodejs nextjs
 

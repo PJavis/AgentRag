@@ -596,35 +596,42 @@ async def progress_stream(request: Request):
 
     Each `event: progress` carries `{source_id, stage}`; the frontend refreshes
     its source list on receipt so status chips update live (no polling lag).
+
+    Without Redis it answers 503, so that the browser asks less and less often.
+    A stream that breaks after its headers also breaks other requests which
+    the web app's proxy sends over the same connections.
     """
     identity = getattr(request.state, "auth_identity", None)
     user_id = identity.user_id if identity else "anonymous"
+    if not settings.REDIS_URL:
+        raise HTTPException(503, "Live updates are off (REDIS_URL is empty)")
+    from redis.asyncio import Redis
+    from redis.exceptions import RedisError
+
     from src.agentrag.common.progress import channel_for
 
-    channel = channel_for(user_id)
+    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    ps = client.pubsub()
+    try:
+        await ps.subscribe(channel_for(user_id))
+    except (RedisError, OSError) as exc:
+        await client.aclose()
+        raise HTTPException(503, "Live updates are unavailable") from exc
 
     async def gen():
-        if not settings.REDIS_URL:
-            yield ": progress-disabled\n\n"
-            return
-        from redis.asyncio import Redis
-
-        client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-        ps = client.pubsub()
-        await ps.subscribe(channel)
         try:
             yield ": connected\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
+            while not await request.is_disconnected():
                 msg = await ps.get_message(ignore_subscribe_messages=True, timeout=15.0)
                 if msg and msg.get("type") == "message":
                     yield f"event: progress\ndata: {msg['data']}\n\n"
                 else:
                     yield ": hb\n\n"  # heartbeat keeps the connection alive
+        except (RedisError, OSError) as exc:
+            logger.warning("live updates: lost Redis: %s", exc)
         finally:
             try:
-                await ps.unsubscribe(channel)
+                await ps.unsubscribe(channel_for(user_id))
                 await ps.aclose()
             except Exception:  # noqa: BLE001
                 pass

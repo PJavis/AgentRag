@@ -79,6 +79,10 @@ EXPOSE 8000
 # out-of-band (see docs/eval/table_arm_b_rollout_2026-09-06.md) rather than
 # over HTTP.
 #
+# --keep-alive 75: longer than nginx (60 s) and the web app (5 s) keep an idle
+# connection. With gunicorn's 2 s they sometimes sent a question over one that
+# was just being closed, and the user got a 500.
+#
 # The schema is brought up to date first, once, before the four workers start.
 # The worker container overrides this command and waits until the api is healthy.
-CMD ["sh", "-c", "alembic upgrade head && exec gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 main:app --timeout 600"]
+CMD ["sh", "-c", "alembic upgrade head && exec gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 main:app --timeout 600 --keep-alive 75"]

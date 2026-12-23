@@ -214,11 +214,11 @@ backfill-tags-dry:
 
 .PHONY: api
 api:
-	uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD)
+	uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) --timeout-keep-alive 75
 
 .PHONY: api-prod
 api-prod:
-	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app
+	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app --keep-alive 75
 
 .PHONY: frontend
 frontend:
@@ -255,7 +255,7 @@ $(LOG_DIR):
 
 .PHONY: api-bg
 api-bg: $(LOG_DIR)
-	@nohup uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) \
+	@nohup uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) --timeout-keep-alive 75 \
 	  > $(LOG_DIR)/api.log 2>&1 & echo $$! > $(LOG_DIR)/api.pid
 	@echo "🟢 api → $(LOG_DIR)/api.log (pid $$(cat $(LOG_DIR)/api.pid))"
 

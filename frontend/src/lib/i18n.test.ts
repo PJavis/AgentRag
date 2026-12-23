@@ -4,7 +4,11 @@ import { languages, resources } from './locales'
 import { getDateLocale } from './utils/date-locale'
 
 // Browsers report "vi" or "en-GB"; the texts are kept under "vi-VN" and "en-US".
-it.each([['vi', 'vi-VN'], ['vi-VN', 'vi-VN'], ['en-GB', 'en-US'], ['de', 'en-US']])(
+it.each([
+  ['vi', 'vi-VN'], ['vi-VN', 'vi-VN'], ['en-GB', 'en-US'], ['de', 'en-US'],
+  ['zh', 'zh-CN'], ['zh-SG', 'zh-CN'], ['zh-Hans-HK', 'zh-CN'],
+  ['zh-TW', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-MO', 'zh-TW'], ['zh-Hant', 'zh-TW'], ['zh-Hant-HK', 'zh-TW'],
+])(
   'a browser in %s gets the interface in %s', async (browser, shown) => {
     vi.resetModules()
     localStorage.removeItem('i18nextLng') // the choice of an earlier visit

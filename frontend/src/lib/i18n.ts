@@ -5,9 +5,13 @@ import { resources } from './locales'
 
 const codes = Object.keys(resources)
 
-/** Browsers report "vi" or "en-GB"; the texts are kept under "vi-VN" and "en-US". */
+/**
+ * Browsers report "vi" or "en-GB"; the texts are kept under "vi-VN" and "en-US".
+ * Hong Kong and Macau write Chinese in the same script as Taiwan.
+ */
 const closest = (lng: string) =>
   codes.find((code) => code === lng) ??
+  (/^zh-(HK|MO|Hant)\b/.test(lng) ? 'zh-TW' : undefined) ??
   codes.find((code) => code.split('-')[0] === lng.split('-')[0]) ??
   lng
 

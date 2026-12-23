@@ -58,7 +58,7 @@ def do_run_migrations_online() -> None:
     if "documents" in tables and "alembic_version" not in tables and not stamping:
         raise SystemExit(
             "The tables of this database were created by the API, so its version is unknown. "
-            "Tell alembic once: `alembic stamp head` when documents.source_bytes_sha exists, "
+            "Tell alembic once: `alembic stamp 2026112801` when documents.source_bytes_sha exists, "
             "else `alembic stamp 2026062501`. Then run this again. "
             "See docs/DEPLOY-RUNBOOK.md, section 3."
         )

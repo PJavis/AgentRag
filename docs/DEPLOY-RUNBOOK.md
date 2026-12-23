@@ -54,10 +54,13 @@ that says so. Take a backup, then tell alembic once which version it has:
 ```bash
 docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql
 docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d documents"' | grep source_bytes_sha
-uv run alembic stamp head          # if the line above printed the column
+uv run alembic stamp 2026112801    # if the line above printed the column
 uv run alembic stamp 2026062501    # if it printed nothing
 make migrate
 ```
+
+Not `stamp head`: the migration after these two adds what the API never created (the table of the
+medical terms, the `pg_trgm` extension, some indexes). Then run `make seed-ontology`.
 
 ## 4. Security — verified config
 

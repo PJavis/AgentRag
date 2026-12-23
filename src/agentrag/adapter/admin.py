@@ -10,7 +10,7 @@ from src.agentrag.chat.history import ConversationStore
 
 router = APIRouter(prefix="/admin")
 
-_ADMIN_HTML = """<!DOCTYPE html>
+_ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />

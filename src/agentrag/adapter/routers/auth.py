@@ -24,7 +24,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 class SignupRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=320)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=6)
     name: str | None = None
 
 
@@ -70,6 +70,10 @@ async def signup(body: SignupRequest):
         raise HTTPException(403, "Signup is disabled")
     if not _EMAIL_RE.match(body.email):
         raise HTTPException(400, "Invalid email")
+    if len(body.password.encode()) > auth_svc.MAX_PASSWORD_BYTES:
+        raise HTTPException(
+            400, f"This password is too long: {auth_svc.MAX_PASSWORD_BYTES} bytes at most. "
+                 "A Vietnamese letter with marks takes two or three.")
     existing = await auth_svc.get_user_by_email(body.email)
     if existing is not None:
         raise HTTPException(409, "Account with this email already exists")

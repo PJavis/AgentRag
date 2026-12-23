@@ -4,6 +4,7 @@ from __future__ import annotations
 import stat
 import uuid
 
+import httpx
 import jwt
 import pytest
 from starlette.requests import Request
@@ -87,6 +88,30 @@ async def test_make_admin_promotes_an_existing_account_only(db, boss):
     assert await auth_service.make_admin(boss.upper()) is True
     async with db() as s:
         assert (await s.get(User, user.id)).is_admin is True
+
+
+# ── long passwords ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.needs_postgres
+@pytest.mark.parametrize("password,status", [
+    ("a" * 72, 200),
+    ("a" * 73, 400),
+    ("ấ" * 24, 200),  # three bytes each
+    ("ấ" * 25, 400),
+    ("a" * 200, 400),
+])
+async def test_a_password_that_bcrypt_cannot_take_is_refused_with_the_reason(db, monkeypatch, password, status):
+    import main
+
+    monkeypatch.setattr(settings, "AUTH_ALLOW_SIGNUP", True)
+    email = f"long-{uuid.uuid4().hex}@clinic.test"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as ui:
+        answer = await ui.post("/auth/signup", json={"email": email, "password": password})
+    assert answer.status_code == status, answer.text
+    assert (await auth_service.get_user_by_email(email) is not None) is (status == 200)
+    if status == 400:
+        assert "72 bytes" in answer.json()["detail"]
 
 
 # ── rate limit ───────────────────────────────────────────────────────────────

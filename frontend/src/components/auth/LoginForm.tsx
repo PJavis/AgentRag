@@ -126,7 +126,8 @@ export function LoginForm() {
       })
       if (!resp.ok) {
         const detail = await resp.json().catch(() => ({}))
-        setError(detail.detail || `Authentication failed (${resp.status})`)
+        // The reason, or a list of refused fields, which is no text to show.
+        setError(typeof detail.detail === 'string' ? detail.detail : `Authentication failed (${resp.status})`)
         setIsSubmitting(false)
         return
       }

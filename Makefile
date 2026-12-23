@@ -370,6 +370,13 @@ health:
 test:
 	uv run pytest -q
 
+# Separate database for tests that write rows; tests/conftest.py never uses the
+# app's own. Needs the postgres container up.
+.PHONY: test-db
+test-db:
+	docker compose exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '"'"'$${POSTGRES_DB}_test'"'"'" | grep -q 1 || createdb -U "$$POSTGRES_USER" "$${POSTGRES_DB}_test"'
+	POSTGRES_DB="$$(docker compose exec -T postgres printenv POSTGRES_DB | tr -d '\r')_test" uv run alembic upgrade head
+
 # Skips ontology/* + ingestion/* (need Postgres). Use after `make install`
 # but before docker stack is fully wired.
 .PHONY: test-fast

@@ -9,6 +9,7 @@ from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.ontology.models import OntologyTerm
 
 
+@pytest.mark.needs_postgres
 @pytest.mark.asyncio
 async def test_seed_from_yaml_idempotent(tmp_path):
     yaml_path = tmp_path / "terms.yaml"

@@ -17,6 +17,7 @@ from src.agentrag.database.models import (
 )
 
 
+@pytest.mark.needs_postgres
 @pytest.mark.asyncio
 async def test_delete_user_data_wipes_everything_for_that_user():
     uid = uuid.uuid4()

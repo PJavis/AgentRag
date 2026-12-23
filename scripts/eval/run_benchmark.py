@@ -40,7 +40,7 @@ from src.agentrag.eval.deepeval_metrics import CaseInput, METRIC_TARGETS, build_
 from src.agentrag.eval.ragas_eval import extract_context_texts
 from src.agentrag.eval.freshness import run_freshness_check
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.observability.cost import recent_calls, reset_ledger
+from src.agentrag.observability.cost import clear_shared_ledger, recent_calls
 
 # Report-only / gated thresholds for the computed (non-LLM) metrics.
 FAILURE_RATE_TARGET = 0.05
@@ -215,7 +215,7 @@ async def main() -> None:
         await _ingest_gold(examples, group_size=args.group_size)
 
     # ── Run the agent over every question ──
-    reset_ledger()
+    clear_shared_ledger()
     agent = get_agent_service()
     records = []
     failures = 0

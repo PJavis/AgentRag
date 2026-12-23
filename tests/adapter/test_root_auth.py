@@ -84,6 +84,7 @@ def test_root_routes_accept_admin_header_token(client, monkeypatch):
     assert client.post("/search", json={}, headers={"X-Admin-Token": "wrong"}).status_code == 401
 
 
+@pytest.mark.needs_postgres
 def test_adapter_non_admin_jwt_still_works_under_on(client):
     # Normal users only use /on; the root admin rule must not leak into it.
     resp = client.get("/on/api/notebooks", headers={"Authorization": f"Bearer {_jwt(False)}"})

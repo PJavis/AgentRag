@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 
 import pytest
 
@@ -14,6 +15,7 @@ def test_tesseract_ocr_helper_returns_empty_on_garbage_bytes():
     assert out == ""
 
 
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
 def test_tesseract_ocr_helper_reads_simple_png():
     """Render a tiny PIL image with text, OCR it, expect substring match."""
     from PIL import Image, ImageDraw, ImageFont

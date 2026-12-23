@@ -8,6 +8,7 @@ from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.ontology.models import OntologyTerm
 
 
+@pytest.mark.needs_postgres
 @pytest.mark.asyncio
 async def test_ontology_term_persists():
     async with AsyncSessionLocal() as s:

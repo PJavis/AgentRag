@@ -361,8 +361,8 @@ def recent_calls(limit: int = 50, since: float | None = None) -> list[dict[str, 
     ]
 
 
-def reset_ledger() -> None:
-    """Clear both Valkey stream and in-process fallback."""
+def clear_shared_ledger() -> None:
+    """Delete the stored call history (Valkey stream) and the in-process copy."""
     with _LOCK:
         _LEDGER.clear()
     client = _sync_client()

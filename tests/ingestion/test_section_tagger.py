@@ -33,6 +33,7 @@ async def test_tagger_generic_heading_falls_back_to_content():
     assert out["system_tag"] == "tim_mach"
 
 
+@pytest.mark.needs_postgres
 @pytest.mark.asyncio
 async def test_tagger_no_match_returns_none_tag():
     tagger = SectionTagger()

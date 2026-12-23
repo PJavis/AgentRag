@@ -1,9 +1,14 @@
 """Pydantic schemas matching open-notebook's API contract."""
 from __future__ import annotations
 
-from typing import Any, Literal
+import uuid
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field
+
+# An optional id in a request body. A malformed one is refused with the name of
+# the field; "" means none, as an empty form field sends it.
+OptionalId = Annotated[uuid.UUID | None, BeforeValidator(lambda value: value or None)]
 
 
 # ── Notebooks ─────────────────────────────────────────────────────────────────
@@ -35,7 +40,7 @@ class NotebookResponse(BaseModel):
 class NoteCreate(BaseModel):
     content: str | None = None
     note_type: str | None = "human"
-    notebook_id: str | None = None
+    notebook_id: OptionalId = None
     title: str | None = None
 
 
@@ -172,10 +177,36 @@ class CreateSourceChatSessionRequest(BaseModel):
     model_override: str | None = None
 
 
+class ChatFeedback(BaseModel):
+    turn_id: str = Field(min_length=1)
+    rating: Literal[1, -1]
+    session_id: str | None = None
+    comment: str | None = None
+    question: str | None = None
+    answer: str | None = None
+    reasoning_path: str | None = None
+
+
 class SendMessageRequest(BaseModel):
     message: str
     model_override: str | None = None
     verbosity: Literal["concise", "detailed"] | None = None
+
+
+# ── Sources ───────────────────────────────────────────────────────────────────
+
+class SourceUpdate(BaseModel):
+    title: str | None = None
+
+
+class InsightCreate(BaseModel):
+    """The transformation to run: by id (the web app) or by name."""
+    transformation_id: OptionalId = None
+    transformation: str = Field("summary", validation_alias=AliasChoices("transformation", "insight_type", "type"))
+
+
+class InsightToNote(BaseModel):
+    notebook_id: OptionalId = None
 
 
 # ── Search ────────────────────────────────────────────────────────────────────

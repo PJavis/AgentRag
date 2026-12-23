@@ -4,10 +4,12 @@ import shutil
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
+from typing import Any, Literal
 
-from fastapi import FastAPI, Body, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from openai import RateLimitError
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.agentrag.chat.history import ConversationStore
@@ -33,6 +35,7 @@ from src.agentrag.adapter.app import adapter
 from src.agentrag.adapter import admin as adapter_admin
 from src.agentrag.adapter.auth import RootAuthMiddleware
 from src.agentrag.adapter.auth_service import jwt_secret
+from src.agentrag.adapter.models import OptionalId
 from src.agentrag.common.build_info import log_build_banner
 
 
@@ -112,16 +115,14 @@ async def provider_health():
     return report
 
 
+class FolderToIngest(BaseModel):
+    folder_path: str = Field(min_length=1)
+    graph_ingest_mode: Literal["sync", "async"] | None = None
+
+
 @app.post("/ingest/folder")
-async def ingest(payload: dict = Body(...)):
-    folder_path = payload.get("folder_path")
-    if not folder_path:
-        raise HTTPException(status_code=400, detail="folder_path is required")
-    mode = payload.get("graph_ingest_mode")
-    if mode is not None and mode not in ("sync", "async"):
-        raise HTTPException(status_code=400, detail="graph_ingest_mode must be 'sync' or 'async'")
-    result = await ingest_folder(folder_path, graph_ingest_mode=mode)
-    return result
+async def ingest(body: FolderToIngest):
+    return await ingest_folder(body.folder_path, graph_ingest_mode=body.graph_ingest_mode)
 
 
 @app.post("/ingest/upload")
@@ -216,26 +217,18 @@ async def delete_document(document_id: str):
     return {"ok": True, **result}
 
 
+class SearchQuery(BaseModel):
+    query: str = Field(min_length=1)
+    mode: str = "hybrid_kg"
+    top_k: int | None = Field(None, ge=1)
+    document_title: str | None = None
+    rerank: bool | None = None
+
+
 @app.post("/search")
-async def search(payload: dict = Body(...)):
-    query = payload.get("query")
-    if not query:
-        raise HTTPException(status_code=400, detail="query is required")
-
-    mode = payload.get("mode", "hybrid_kg")
-    top_k = payload.get("top_k")
-    document_title = payload.get("document_title")
-    rerank = payload.get("rerank")
-
+async def search(body: SearchQuery):
     try:
-        retriever = ElasticsearchRetriever()
-        result = await retriever.search(
-            query=query,
-            mode=mode,
-            top_k=top_k,
-            document_title=document_title,
-            rerank=rerank,
-        )
+        result = await ElasticsearchRetriever().search(**body.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
@@ -271,19 +264,25 @@ async def graph_status(document_id: str):
     }
 
 
-@app.post("/chat")
-async def chat(payload: dict = Body(...)):
-    question = payload.get("question")
-    if not question:
-        raise HTTPException(status_code=400, detail="question is required")
-    document_title = payload.get("document_title")
-    conversation_id = payload.get("conversation_id")
-    conversation_title = payload.get("conversation_title")
-    store = ConversationStore()
-    conversation = await store.get_or_create_conversation(
-        conversation_id=conversation_id,
-        title=conversation_title,
+class ChatQuestion(BaseModel):
+    question: str = Field(min_length=1)
+    document_title: str | None = None
+    conversation_id: OptionalId = None  # none, or an unknown one: a new conversation
+    conversation_title: str | None = None
+
+
+async def _conversation_of(store: ConversationStore, body: ChatQuestion) -> dict[str, Any]:
+    return await store.get_or_create_conversation(
+        conversation_id=str(body.conversation_id) if body.conversation_id else None,
+        title=body.conversation_title,
     )
+
+
+@app.post("/chat")
+async def chat(body: ChatQuestion):
+    question, document_title = body.question, body.document_title
+    store = ConversationStore()
+    conversation = await _conversation_of(store, body)
     history = await load_history(store, conversation["conversation_id"])
     agent = get_agent_service()
     try:
@@ -317,36 +316,29 @@ async def chat(payload: dict = Body(...)):
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
+class MindmapRequest(BaseModel):
+    document_title: str = Field(min_length=1)
+    focus_topic: str | None = None
+    max_depth: int = 3
+
+
 @app.post("/generate/mindmap")
-async def generate_mindmap(payload: dict = Body(...)):
+async def generate_mindmap(body: MindmapRequest):
     """Generate a Mermaid mindmap for a document."""
-    document_title = payload.get("document_title")
-    if not document_title:
-        raise HTTPException(status_code=400, detail="document_title is required")
     from src.agentrag.generation.mindmap_service import MindmapService
-    service = MindmapService()
-    return await service.generate(
-        document_title=document_title,
-        focus_topic=payload.get("focus_topic"),
-        max_depth=int(payload.get("max_depth", 3)),
-    )
+    return await MindmapService().generate(**body.model_dump())
+
+
+class SummaryRequest(BaseModel):
+    document_title: str = Field(min_length=1)
+    style: Literal["study_note", "clinical", "quick_review"] = "study_note"
 
 
 @app.post("/generate/summary")
-async def generate_summary(payload: dict = Body(...)):
+async def generate_summary(body: SummaryRequest):
     """Generate a structured medical summary for a document."""
-    document_title = payload.get("document_title")
-    if not document_title:
-        raise HTTPException(status_code=400, detail="document_title is required")
-    style = payload.get("style", "study_note")
-    if style not in ("study_note", "clinical", "quick_review"):
-        raise HTTPException(
-            status_code=400,
-            detail="style must be one of: study_note, clinical, quick_review",
-        )
     from src.agentrag.generation.summary_service import SummaryService
-    service = SummaryService()
-    return await service.generate(document_title=document_title, style=style)
+    return await SummaryService().generate(**body.model_dump())
 
 
 @app.get("/metrics")
@@ -356,14 +348,14 @@ async def metrics():
     return gateway.cost_summary()
 
 
+class NewConversation(BaseModel):
+    title: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
 @app.post("/conversations")
-async def create_conversation(payload: dict = Body(default={})):
-    store = ConversationStore()
-    conversation = await store.create_conversation(
-        title=payload.get("title"),
-        extra_metadata=payload.get("metadata"),
-    )
-    return conversation
+async def create_conversation(body: NewConversation = NewConversation()):
+    return await ConversationStore().create_conversation(title=body.title, extra_metadata=body.metadata)
 
 
 @app.get("/conversations")
@@ -397,20 +389,11 @@ async def delete_conversation(conversation_id: str):
 
 
 @app.post("/chat/stream")
-async def chat_stream(payload: dict = Body(...)):
+async def chat_stream(body: ChatQuestion):
     """SSE streaming chat. Returns Server-Sent Events with event types: status, token, done, error."""
-    question = payload.get("question")
-    if not question:
-        raise HTTPException(status_code=400, detail="question is required")
-    document_title = payload.get("document_title")
-    conversation_id = payload.get("conversation_id")
-    conversation_title = payload.get("conversation_title")
-
+    question, document_title = body.question, body.document_title
     store = ConversationStore()
-    conversation = await store.get_or_create_conversation(
-        conversation_id=conversation_id,
-        title=conversation_title,
-    )
+    conversation = await _conversation_of(store, body)
     history = await load_history(store, conversation["conversation_id"])
     await store.append_message(
         conversation_id=conversation["conversation_id"],

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 
 from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
-from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse
+from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse, SourceUpdate
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
 from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
@@ -541,12 +541,12 @@ async def get_source(source_id: str):
 
 
 @router.put("/{source_id}")
-async def update_source(source_id: str, body: dict):
+async def update_source(source_id: str, body: SourceUpdate):
     async with AsyncSessionLocal() as session:
         doc = await session.get(Document, _parse_source_id(source_id))
         if not doc:
             raise HTTPException(404, "Source not found")
-        title = str(body.get("title") or "").strip()
+        title = (body.title or "").strip()
         if title:
             try:
                 await rename_document(session, doc, title)

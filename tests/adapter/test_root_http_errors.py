@@ -20,20 +20,41 @@ def client(monkeypatch):
     return TestClient(main.app, raise_server_exceptions=False)
 
 
+UUID = "11111111-1111-4111-8111-111111111111"
+
+
 @pytest.mark.parametrize(
-    "path,body,needle",
+    "path,body,field",
     [
         ("/chat", {}, "question"),
+        ("/chat", {"question": ""}, "question"),
+        ("/chat", {"question": "a", "conversation_id": "x"}, "conversation_id"),
         ("/chat/stream", {}, "question"),
         ("/search", {}, "query"),
+        ("/search", {"query": "a", "top_k": "many"}, "top_k"),
+        ("/search", {"query": "a", "top_k": 0}, "top_k"),
         ("/ingest/folder", {}, "folder_path"),
+        ("/ingest/folder", {"folder_path": 7}, "folder_path"),
         ("/ingest/folder", {"folder_path": "/x", "graph_ingest_mode": "later"}, "graph_ingest_mode"),
+        ("/generate/mindmap", {"document_title": "a", "max_depth": "deep"}, "max_depth"),
+        ("/generate/summary", {"document_title": "a", "style": "poem"}, "style"),
+        ("/conversations", {"metadata": "x"}, "metadata"),
+        ("/on/api/notes", {"notebook_id": "x"}, "notebook_id"),
+        (f"/on/api/insights/{UUID}/save-as-note", {"notebook_id": "x"}, "notebook_id"),
+        (f"/on/api/sources/{UUID}/insights", {"transformation_id": "x"}, "transformation_id"),
+        ("/on/api/chat/feedback", {"turn_id": UUID, "rating": 5}, "rating"),
+        ("/on/api/chat/feedback", {"rating": 1}, "turn_id"),
     ],
 )
-def test_missing_or_bad_input_is_400(client, path, body, needle):
+def test_bad_input_is_refused_and_the_field_is_named(client, path, body, field):
     resp = client.post(path, json=body)
-    assert resp.status_code == 400
-    assert needle in resp.json()["detail"]
+    assert resp.status_code == 422, resp.text
+    assert field in [e["loc"][-1] for e in resp.json()["detail"]]
+
+
+def test_a_rename_needs_a_name(client):
+    resp = client.put(f"/on/api/sources/{UUID}", json={"title": {"a": 1}})
+    assert resp.status_code == 422
 
 
 @pytest.mark.parametrize(

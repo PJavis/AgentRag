@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from src.agentrag.adapter.db import AdapterTransformation
+from src.agentrag.adapter.models import OptionalId
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.services.llm_gateway import LLMGateway
 
@@ -115,7 +116,7 @@ class TransformationUpdate(BaseModel):
 
 
 class TransformationExecuteRequest(BaseModel):
-    transformation_id: str | None = None
+    transformation_id: OptionalId = None
     name: str | None = None
     input_text: str | None = None
     source_id: str | None = None         # auto-fetch full text from Document segments
@@ -176,11 +177,7 @@ async def execute_transformation(body: TransformationExecuteRequest):
     transformation: AdapterTransformation | None = None
     async with AsyncSessionLocal() as session:
         if body.transformation_id:
-            try:
-                tid = uuid.UUID(body.transformation_id)
-            except (ValueError, TypeError):
-                raise HTTPException(400, "Invalid transformation_id")
-            transformation = await session.get(AdapterTransformation, tid)
+            transformation = await session.get(AdapterTransformation, body.transformation_id)
         elif body.name:
             row = await session.execute(
                 select(AdapterTransformation).where(AdapterTransformation.name == body.name)

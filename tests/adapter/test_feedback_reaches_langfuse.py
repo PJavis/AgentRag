@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.agentrag.adapter.models import ChatFeedback
 from src.agentrag.adapter.routers import chat
 from src.agentrag.chat.history import ConversationStore
 from src.agentrag.common import langfuse_client
@@ -25,7 +26,7 @@ async def test_a_rating_is_scored_on_the_trace_of_its_turn(db, monkeypatch):
     turn = await store.append_message(
         conv["conversation_id"], role="assistant", content="a", extra_metadata={"langfuse_trace_id": "trace-1"})
     request = SimpleNamespace(state=SimpleNamespace(), headers={}, cookies={})
-    await chat.submit_chat_feedback({"turn_id": turn["message_id"], "rating": -1}, request)
+    await chat.submit_chat_feedback(ChatFeedback(turn_id=turn["message_id"], rating=-1), request)
     assert scores == [("trace-1", -1.0)]
 
 
@@ -40,4 +41,4 @@ async def test_a_rating_is_kept_when_langfuse_fails(db, monkeypatch):
     conv = await store.create_conversation(title="t")
     turn = await store.append_message(conv["conversation_id"], role="assistant", content="a")
     request = SimpleNamespace(state=SimpleNamespace(), headers={}, cookies={})
-    assert (await chat.submit_chat_feedback({"turn_id": turn["message_id"], "rating": 1}, request))["ok"] is True
+    assert (await chat.submit_chat_feedback(ChatFeedback(turn_id=turn["message_id"], rating=1), request))["ok"] is True

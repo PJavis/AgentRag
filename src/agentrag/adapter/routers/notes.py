@@ -38,7 +38,7 @@ async def list_notes(notebook_id: str | None = None):
 async def create_note(body: NoteCreate):
     async with AsyncSessionLocal() as session:
         note = AdapterNote(
-            notebook_id=uuid.UUID(body.notebook_id) if body.notebook_id else None,
+            notebook_id=body.notebook_id,
             title=body.title,
             content=body.content,
             note_type=body.note_type or "human",

@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
+from src.agentrag.adapter.models import InsightCreate, InsightToNote
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
 
@@ -119,19 +120,12 @@ async def list_source_insights(source_id: str):
 
 
 @router.post("/sources/{source_id}/insights")
-async def create_source_insight(source_id: str, body: dict):
-    """Create a new insight by running a transformation on the source.
-
-    Body: {"transformation_id": "<id>"} (the UI), or its name: {"transformation": "summary"}.
-    """
-    if body.get("transformation_id"):
-        try:
-            picked = AdapterTransformation.id == uuid.UUID(str(body["transformation_id"]))
-        except ValueError:
-            raise HTTPException(400, "Invalid transformation_id") from None
+async def create_source_insight(source_id: str, body: InsightCreate):
+    """Create a new insight by running a transformation on the source."""
+    if body.transformation_id:
+        picked = AdapterTransformation.id == body.transformation_id
     else:
-        name = body.get("transformation") or body.get("insight_type") or body.get("type") or "summary"
-        picked = AdapterTransformation.name == name
+        picked = AdapterTransformation.name == body.transformation
     return await run_transformation(source_id, picked)
 
 
@@ -156,15 +150,14 @@ async def delete_insight(insight_id: str):
 
 
 @router.post("/insights/{insight_id}/save-as-note")
-async def save_insight_as_note(insight_id: str, body: dict):
+async def save_insight_as_note(insight_id: str, body: InsightToNote):
     """Convert an insight into a notebook note."""
-    nb_id = body.get("notebook_id")
     async with AsyncSessionLocal() as session:
         ins = await session.get(AdapterSourceInsight, uuid.UUID(insight_id))
         if not ins:
             raise HTTPException(404, "Insight not found")
         note = AdapterNote(
-            notebook_id=uuid.UUID(nb_id) if nb_id else None,
+            notebook_id=body.notebook_id,
             title=f"{ins.insight_type.title()} — {ins.created_at.strftime('%Y-%m-%d') if ins.created_at else ''}",
             content=ins.content,
             note_type="ai",

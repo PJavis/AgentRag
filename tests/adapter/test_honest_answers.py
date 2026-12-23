@@ -43,6 +43,8 @@ async def test_a_malformed_id_names_nothing(method, path):
 
 @pytest.mark.parametrize("method, path", [
     ("put", "/api/settings"),
+    ("post", "/api/chat/context"),
+    ("post", "/api/notebooks/11111111-1111-4111-8111-111111111111/context"),
     ("post", "/api/credentials"),
     ("post", "/api/credentials/migrate-from-env"),
     ("post", "/api/embed"),

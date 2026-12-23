@@ -174,11 +174,3 @@ async def remove_source_from_notebook(notebook_id: str, source_id: str):
         await session.commit()
         return {"message": "Source removed from notebook"}
 
-
-@router.post("/{notebook_id}/context")
-async def get_notebook_context(notebook_id: str, body: dict = {}):
-    return {
-        "context": "",
-        "source_count": 0,
-        "token_count": 0,
-    }

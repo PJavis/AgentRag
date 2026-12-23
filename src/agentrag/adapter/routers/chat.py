@@ -16,6 +16,7 @@ from src.agentrag.adapter.auth import get_identity, is_admin
 from src.agentrag.observability.activity import record_event
 from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.models import (
+    ChatFeedback,
     ChatMessage,
     ChatSessionResponse,
     ChatSessionWithMessagesResponse,
@@ -1375,20 +1376,11 @@ async def chat_with_image(
 
 
 @notebook_router.post("/feedback")
-async def submit_chat_feedback(body: dict, request: Request):
+async def submit_chat_feedback(body: ChatFeedback, request: Request):
     """Upsert thumbs-up/down on an assistant turn. Used later for prompt
-    tuning / preference-pair datasets.
-
-    Body: { turn_id, rating: +1|-1, session_id?, comment?, question?, answer?, reasoning_path? }
-    """
+    tuning / preference-pair datasets."""
     from src.agentrag.adapter.auth import get_identity
     from src.agentrag.adapter.db import AdapterChatFeedback
-
-    turn_id = (body or {}).get("turn_id")
-    rating = (body or {}).get("rating")
-    if not turn_id or rating not in (1, -1, "1", "-1"):
-        raise HTTPException(400, "turn_id + rating (+1 or -1) required")
-    rating_int = int(rating)
 
     identity = get_identity(request)
     user_id = identity.user_id if identity else "anonymous"
@@ -1399,24 +1391,24 @@ async def submit_chat_feedback(body: dict, request: Request):
             await session.execute(
                 select(AdapterChatFeedback).where(
                     AdapterChatFeedback.user_id == user_id,
-                    AdapterChatFeedback.turn_id == str(turn_id),
+                    AdapterChatFeedback.turn_id == body.turn_id,
                 )
             )
         ).scalar_one_or_none()
         if existing:
-            existing.rating = rating_int
-            if "comment" in body:
-                existing.comment = body.get("comment") or None
+            existing.rating = body.rating
+            if "comment" in body.model_fields_set:
+                existing.comment = body.comment or None
         else:
             session.add(AdapterChatFeedback(
                 user_id=user_id,
-                conversation_id=body.get("session_id"),
-                turn_id=str(turn_id),
-                rating=rating_int,
-                comment=body.get("comment") or None,
-                question=body.get("question"),
-                answer=body.get("answer"),
-                reasoning_path=body.get("reasoning_path"),
+                conversation_id=body.session_id,
+                turn_id=body.turn_id,
+                rating=body.rating,
+                comment=body.comment or None,
+                question=body.question,
+                answer=body.answer,
+                reasoning_path=body.reasoning_path,
             ))
         await session.commit()
     # Mirror the rating to Langfuse as a score on the turn's trace (best-effort).
@@ -1430,11 +1422,11 @@ async def submit_chat_feedback(body: dict, request: Request):
             from src.agentrag.database.models import ChatMessage as _MessageRow
 
             async with AsyncSessionLocal() as s2:
-                msg = await s2.get(_MessageRow, _uuid.UUID(str(turn_id)))
+                msg = await s2.get(_MessageRow, _uuid.UUID(body.turn_id))
             trace_id = (msg.extra_metadata or {}).get("langfuse_trace_id") if msg else None
-            score_trace(trace_id, name="user_feedback", value=float(rating_int), comment=body.get("comment"))
+            score_trace(trace_id, name="user_feedback", value=float(body.rating), comment=body.comment)
     except Exception:
-        logger.warning("could not send the rating of turn %s to Langfuse", turn_id, exc_info=True)
+        logger.warning("could not send the rating of turn %s to Langfuse", body.turn_id, exc_info=True)
     # Emit activity event so feedback shows up in user's activity feed.
     try:
         from src.agentrag.observability.activity import record_event
@@ -1442,16 +1434,16 @@ async def submit_chat_feedback(body: dict, request: Request):
             user_id=user_id if user_id != "anonymous" else None,
             event_type="chat_feedback",
             target_kind="chat_turn",
-            target_id=str(turn_id),
+            target_id=body.turn_id,
             payload={
-                "rating": rating_int,
-                "session_id": body.get("session_id"),
-                "reasoning_path": body.get("reasoning_path"),
+                "rating": body.rating,
+                "session_id": body.session_id,
+                "reasoning_path": body.reasoning_path,
             },
         )
     except Exception:
         pass
-    return {"ok": True, "rating": rating_int}
+    return {"ok": True, "rating": body.rating}
 
 
 @notebook_router.delete("/account")

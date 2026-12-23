@@ -27,7 +27,7 @@ describe('useAsk', () => {
     const { send, end } = server()
     const { result } = renderHook(() => useAsk())
     await act(async () => { void result.current.sendAsk('Liều?') })
-    expect(searchApi.askKnowledgeBase).toHaveBeenCalledWith({ question: 'Liều?' })
+    expect(searchApi.askKnowledgeBase).toHaveBeenCalledWith({ question: 'Liều?' }, expect.any(AbortSignal))
 
     const first = event({ type: 'answer', content: 'Liều ' })
     await send(first.slice(0, 32)) // cut inside the letter ề
@@ -51,5 +51,21 @@ describe('useAsk', () => {
     await end()
     expect(result.current).toMatchObject({ answer: '', isStreaming: false })
     expect(toast.error).toHaveBeenCalledOnce()
+  })
+
+  it('shows only the answer to the newest question', async () => {
+    const first = server()
+    const { result } = renderHook(() => useAsk())
+    await act(async () => { void result.current.sendAsk('Liều?') })
+    await first.send(event({ type: 'answer', content: 'cũ' }))
+    const second = server()
+    await act(async () => { void result.current.sendAsk('Chỉ định?') })
+    await first.send(event({ type: 'answer', content: ' cũ' }))
+    await second.send(event({ type: 'answer', content: 'mới' }))
+    await first.end()
+    expect(result.current).toMatchObject({ answer: 'mới', isStreaming: true })
+    await second.end()
+    expect(result.current).toMatchObject({ answer: 'mới', isStreaming: false })
+    expect(toast.error).not.toHaveBeenCalled()
   })
 })

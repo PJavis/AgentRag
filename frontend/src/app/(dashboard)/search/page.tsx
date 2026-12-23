@@ -52,22 +52,23 @@ export default function SearchPage() {
   const ask = useAsk()
   const { openModal } = useModalManager()
 
-  // Track if we've already auto-triggered from URL params
-  const hasAutoTriggeredRef = useRef(false)
-  const lastUrlParamsRef = useRef({ q: '', mode: '' })
+  const { mutate } = searchMutation
+  const { sendAsk } = ask
 
-  const handleSearch = useCallback(() => {
-    if (!searchQuery.trim()) return
+  const search = useCallback((query: string) => {
+    if (!query.trim()) return
 
-    searchMutation.mutate({
-      query: searchQuery,
+    mutate({
+      query,
       type: searchType,
       limit: 100,
       search_sources: searchSources,
       search_notes: searchNotes,
       minimum_score: 0.2
     })
-  }, [searchQuery, searchType, searchSources, searchNotes, searchMutation])
+  }, [searchType, searchSources, searchNotes, mutate])
+
+  const handleSearch = () => search(searchQuery)
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -75,50 +76,28 @@ export default function SearchPage() {
     }
   }
 
-  const handleAsk = useCallback(() => {
+  const handleAsk = () => {
     if (!askQuestion.trim()) return
-    ask.sendAsk(askQuestion)
-  }, [askQuestion, ask])
+    sendAsk(askQuestion)
+  }
 
-  // Auto-trigger search/ask when arriving with URL params
+  // An address with a question (the command palette opens it) is sent once, and
+  // again only when the palette is used once more while the page is open.
+  const sentRef = useRef('')
   useEffect(() => {
-    // Skip if already triggered or no query
-    if (hasAutoTriggeredRef.current || !urlQuery) return
-
+    const address = `${urlMode} ${urlQuery}`
+    if (address === sentRef.current) return
+    sentRef.current = address
+    if (!urlQuery.trim()) return
+    setActiveTab(urlMode)
     if (urlMode === 'search') {
-      handleSearch()
-      hasAutoTriggeredRef.current = true
+      setSearchQuery(urlQuery)
+      search(urlQuery)
     } else {
-      handleAsk()
-      hasAutoTriggeredRef.current = true
+      setAskQuestion(urlQuery)
+      sendAsk(urlQuery)
     }
-  }, [urlQuery, urlMode, handleSearch, handleAsk])
-
-  // Handle URL param changes while on page (e.g., from command palette again)
-  useEffect(() => {
-    const currentQ = searchParams?.get('q') || ''
-    const rawCurrentMode = searchParams?.get('mode')
-    const currentMode = rawCurrentMode === 'search' ? 'search' : 'ask'
-
-    // Check if URL params have changed
-    if (currentQ !== lastUrlParamsRef.current.q || currentMode !== lastUrlParamsRef.current.mode) {
-      lastUrlParamsRef.current = { q: currentQ, mode: currentMode }
-
-      if (currentQ) {
-        // Update state based on mode
-        if (currentMode === 'search') {
-          setSearchQuery(currentQ)
-          setActiveTab('search')
-          // Reset trigger flag so we auto-trigger with new params
-          hasAutoTriggeredRef.current = false
-        } else {
-          setAskQuestion(currentQ)
-          setActiveTab('ask')
-          hasAutoTriggeredRef.current = false
-        }
-      }
-    }
-  }, [searchParams])
+  }, [urlQuery, urlMode, search, sendAsk])
 
   return (
     <AppShell>

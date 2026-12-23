@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
@@ -19,20 +19,25 @@ const EMPTY: AskState = { isStreaming: false, answer: '', citations: [] }
 export function useAsk() {
   const { t } = useTranslation()
   const [state, setState] = useState<AskState>(EMPTY)
+  const abortRef = useRef<AbortController | null>(null)
 
   const sendAsk = useCallback(async (question: string) => {
     if (!question.trim()) {
       toast.error(t('apiErrors.pleaseEnterQuestion'))
       return
     }
+    // One answer at a time: a new question ends the one before.
+    abortRef.current?.abort()
+    const { signal } = (abortRef.current = new AbortController())
     setState({ ...EMPTY, isStreaming: true })
 
     try {
-      const reader = (await searchApi.askKnowledgeBase({ question })).getReader()
+      const reader = (await searchApi.askKnowledgeBase({ question }, signal)).getReader()
       const decoder = new TextDecoder()
       let buffer = ''
       while (true) {
         const { done, value } = await reader.read()
+        if (signal.aborted) return
         if (done) break
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')
@@ -50,6 +55,7 @@ export function useAsk() {
         }
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('Ask error:', error)
       toast.error(t('apiErrors.askFailed'), {
         description: getApiErrorMessage((error as Error).message, (key) => t(key)),

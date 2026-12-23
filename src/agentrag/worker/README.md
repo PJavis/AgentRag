@@ -9,13 +9,6 @@ enqueue jobs, và khai báo `WorkerSettings` cho `arq` CLI khởi động worker
 được persist trong Redis nên survive process restart và có thể chạy song song trên nhiều
 worker processes. Logic thật nằm ở các module downstream (`graph.*`, `chat.structmem`).
 
-## Plane
-
-**Infrastructure.** Đây là job-queue plumbing: nó move work off the request path và
-delegate sang các module khác. Bản thân `functions.py` chỉ unpack kwargs thành dataclass
-job rồi gọi `process_*` — không tự ra quyết định (Reasoning) và không tự làm IO nghiệp vụ
-(Execution); các plane đó nằm ở module được gọi.
-
 ## Key files
 
 | File | Responsibility |

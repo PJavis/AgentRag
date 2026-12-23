@@ -9,12 +9,6 @@ trigram fuzzy). Mục đích: tag chunk khi ingest (`SectionTagger`) và phục 
 taxonomy tĩnh cho UI/router. Đây là một **vocabulary store thuần** — không gọi
 LLM, không phụ thuộc vào `ServiceContainer`.
 
-## Plane
-Stateless IO worker: `TermResolver` mở
-session Postgres riêng cho mỗi call và đọc bảng `ontology_terms`. Không chứa
-prompt. Quyết định "dùng tag nào để route" nằm ở `orchestration/domain_router.py`,
-không ở đây.
-
 ## Key files
 | File | Responsibility |
 |------|----------------|

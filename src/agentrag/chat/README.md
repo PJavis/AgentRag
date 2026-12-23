@@ -8,16 +8,6 @@ rồi retrieve lại theo ngữ nghĩa để inject vào prompt của agent. Lý
 sliding-window flat history bằng semantic recall khi hội thoại dài, đồng thời tách phần
 lưu trữ bền vững (PG + Redis) khỏi reasoning của agent.
 
-## Plane
-**Mixed — chủ yếu Execution / Infrastructure, với một mảng Reasoning bên trong `structmem.py`.**
-
-- `history.py` (`ConversationStore`) là **Execution / Infrastructure** thuần: chỉ làm IO
-  (PostgreSQL + Redis cache), không có prompt, không branching theo nội dung.
-- `structmem.py` (`ChatMemoryService`) là một **boundary leak có chủ đích**: nó vừa giữ
-  prompts + LLM extraction/synthesis (Reasoning) vừa tự gọi IO (ES, embedder, LLM client)
-  trực tiếp — KHÔNG đi qua `ServiceContainer`. Giống `KnowledgeService`, đây là một
-  reasoning-service tự-chứa, không phải worker thuần.
-
 ## Key files
 | File | Responsibility |
 |---|---|
@@ -58,7 +48,7 @@ Import trực tiếp, instantiate per-call. Callers: `agent/service.py::_retriev
 
 **Đọc (retrieve, mỗi request):**
 ```
-POST /chat → AgentService.chat_stream / GraphAgentService(memory node)
+POST /chat → GraphAgentService (memory node) / PipelineAgentService
   └─ _retrieve_memory(conversation_id, question)   [chỉ khi CHAT_STRUCTMEM_ENABLED]
        └─ ChatMemoryService.retrieve() → list[dict]
             → inject vào prompt _decide()/_answer() dưới key "conversation_memory"

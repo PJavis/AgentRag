@@ -117,7 +117,7 @@ set** measures correctness honestly. Background: `docs/eval/eval_fidelity_probe_
 # judge-noise pearson measures real cross-provider agreement
 LLM_TASK_MODEL_MAP={..., "oracle_gen":"deepseek-v4-pro","gold_gen":"deepseek-v4-pro",
                     "eval_judge":"gemini-2.5-pro","eval_judge2":"deepseek-v4-pro"}
-RETRIEVAL_RELEVANCE_FLOOR=0.55       # calibrated (was 0.6 — flaky false-abstain)
+RETRIEVAL_RELEVANCE_MIN_PROB=0.2007  # calibrated; the same limit as the old RETRIEVAL_RELEVANCE_FLOOR=0.55
 RETRIEVAL_INCLUDE_RAW_QUERY=true     # inject raw-question hits into the rerank pool
 AGENT_TOTAL_TIMEOUT_S=90             # bound the whole agent.chat loop (graceful "busy")
 LLM_REQUEST_TIMEOUT_S=60             # per-call gemini timeout

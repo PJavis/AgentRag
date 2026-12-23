@@ -5,9 +5,6 @@ Thư viện đo chất lượng RAG **offline**, chạy bởi scripts ngoài (`s
 
 These are pure/async helper functions + dataclasses. They are imported by CLI runners in `scripts/eval/`; nothing in the serving path imports this package.
 
-## Plane
-**Offline tooling:** không phục vụ request, không đăng ký vào `ServiceContainer`, không đọc `settings.*`. Nó *gọi vào* các plane khác (retriever, llm_gateway, ingestion pipeline, ES client) thông qua các đối tượng được truyền vào từ caller.
-
 ## Key files
 | File | Responsibility |
 |------|----------------|

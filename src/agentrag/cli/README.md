@@ -3,9 +3,6 @@
 ## Mục đích / Purpose
 CLI tương tác kiểu Claude CLI, xây bằng **Typer + Rich**. Cung cấp một `chat` REPL streaming (spinner + token streaming + citations) và một nhóm lệnh `conversations` để CRUD hội thoại. CLI gọi agent **trong tiến trình** (in-process) qua `get_agent_service()` — KHÔNG gọi HTTP API. Active-conversation được persist vào `~/.agentrag/state.json` để giữ ngữ cảnh giữa các lần chạy.
 
-## Plane
-**Infrastructure** (presentation / entrypoint). Đây là lớp trình bày: nó không chứa logic reasoning hay IO worker, mà chỉ điều phối input người dùng → gọi `AgentService.chat_stream(...)` (Reasoning Plane) và `ConversationStore` (Execution Plane), rồi render kết quả bằng Rich.
-
 ## Key files
 | File | Responsibility |
 |---|---|
@@ -33,16 +30,16 @@ agentrag conversations list
 
 ## Data flow
 1. `chat` command → `_chat_loop(conversation_id, document_title)`.
-2. `_chat_loop` tạo `ConversationStore` (từ `src.agentrag.chat.history`), resolve active conversation qua `state`, và lấy agent qua `get_agent_service()` (từ `src.agentrag.agent.factory` → trả về `GraphAgentService`, delegate stream về inner `AgentService`).
+2. `_chat_loop` tạo `ConversationStore` (từ `src.agentrag.chat.history`), resolve active conversation qua `state`, và lấy agent qua `get_agent_service()` (từ `src.agentrag.agent.factory`; luồng do `AGENT_BACKEND` chọn).
 3. Mỗi lượt: lưu user message (`store.append_message`), lấy lịch sử (`store.list_messages(limit=settings.CHAT_HISTORY_WINDOW)`), rồi gọi `agent.chat_stream(question, document_title, chat_history)`.
 4. `chat_stream` yield các dòng SSE; `_stream_turn` parse bằng `_parse_sse` và render trong một `rich.live.Live` block với `Spinner`.
 5. Sau khi xong: render answer (`rich.markdown.Markdown`), citations table, và nếu có thì in `SQL: ...` / `path: ...`; cuối cùng lưu assistant message kèm citations.
 
 Upstream caller: người dùng / file root `cli.py` / console script.
-Downstream deps: `agent.factory.get_agent_service`, `agent.graph_service.GraphAgentService.chat_stream` (delegate sang `agent.service.AgentService`), `chat.history.ConversationStore`, `config.settings`.
+Downstream deps: `agent.factory.get_agent_service`, `chat.history.ConversationStore`, `config.settings`.
 
 ### SSE events mà `_stream_turn` xử lý
-Khớp với các event do `AgentService.chat_stream` phát ra (`event: <type>\ndata: <json>\n\n`):
+Khớp với các event do `chat_stream` phát ra (`event: <type>\ndata: <json>\n\n`):
 
 | Event | Xử lý trong CLI |
 |---|---|
@@ -88,7 +85,7 @@ Không có biến môi trường HTTP nào (vd. `AGENTRAG_API_URL`): CLI chạy 
 
 ## Gotchas
 - **In-process, không HTTP.** CLI gọi thẳng `get_agent_service()` và `ConversationStore` trong cùng tiến trình. Mọi cấu hình DB/LLM (env) phải có sẵn ở môi trường chạy CLI; không có web server trung gian.
-- **Streaming structured path là giả lập.** `GraphAgentService.chat_stream` chưa stream thật — nó delegate về inner `AgentService`, và path `structured` phát token bằng cách lặp từng ký tự của câu trả lời đã hoàn chỉnh (không phải token-by-token thật từ LLM).
+- **Luồng `graph` phát lại câu trả lời đã xong**, nên trong CLI chữ chỉ hiện ra ở cuối. Luồng `pipeline` stream thật (`AGENT_BACKEND`).
 - **`/clear` không xoá màn hình** — nó tạo conversation mới. `--clear`/xoá màn hình không tồn tại.
 - **`conversations show` chỉ hiện active conversation**, KHÔNG liệt kê message trong một hội thoại (đừng nhầm với hành vi mô tả ở README cũ).
 - **State có thể trỏ tới conversation đã xoá** nếu xoá ở nơi khác; `state.py` chỉ tự reset khi chính lệnh `delete` thấy id trùng active. `load_state` nuốt mọi lỗi JSON và trả `{}`.

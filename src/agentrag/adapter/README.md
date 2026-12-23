@@ -13,14 +13,6 @@ LangGraph-style admin reasoning inspector. It owns no RAG logic of its own — i
 maps each request onto AgentRag's `AgentService`, retrieval, ingestion, and
 `ConversationStore`.
 
-## Plane
-**Infrastructure** (delivery/edge layer). It is the transport + auth + session
-boundary: it parses HTTP, authenticates the actor, enforces quotas, persists
-adapter-owned tables, then delegates the actual decisions to the Reasoning
-Plane (`AgentService`, `DomainRouter`) and the work to the Execution Plane
-(`ElasticsearchRetriever`, `LLMGateway`, `ingest_folder`, `ConversationStore`)
-via `agent.factory.get_agent_service()` and `services.container.get_container()`.
-
 ## Key files
 | File | Responsibility |
 |---|---|

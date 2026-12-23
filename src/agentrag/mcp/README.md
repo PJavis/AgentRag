@@ -3,9 +3,6 @@
 ## Mục đích / Purpose
 Phơi bày (expose) khả năng cốt lõi của AgentRag — **hybrid retrieval** — dưới dạng MCP tools để các MCP-compatible client (Claude Desktop, Claude Code, MCP Inspector, ...) gọi vào. Module mount một `FastMCP` app vào FastAPI tại `/mcp` qua **streamable HTTP transport**. Nó là một lớp adapter mỏng: không chứa business logic riêng, chỉ wrap các service hiện có và áp `SecurityService.filter_tool_results` lên mọi tool response.
 
-## Plane
-**Transport adapter**, giống `adapter/`: tool `search` gọi `KnowledgeService`.
-
 ## Key files
 | File | Responsibility |
 |---|---|

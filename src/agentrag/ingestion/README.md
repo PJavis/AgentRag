@@ -9,14 +9,6 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 (Contextual Retrieval, RAPTOR, S5 section tagging, visual/CLIP embedding) cắm vào
 *trước khi* embedding/indexing.
 
-## Plane
-IO worker. Module này parse/chunk/embed/index;
-không có vòng lặp reasoning, không có prompt-branching quyết định. Ngoại lệ đáng
-chú ý: `contextualizer.py` và `raptor.py` *gọi LLM* (`LLMGateway.text_response`) để
-sinh context/summary, nhưng đó là enrichment phụ trợ cố định trên đường ingest, không
-phải decision logic. `section_tagger.py` dùng `ontology/resolver.py` (lookup, không
-LLM).
-
 ## Key files
 | File | Responsibility |
 |---|---|

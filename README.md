@@ -19,8 +19,10 @@ tương thích open-notebook.
 
 ## Tính năng chính
 
-- **Reasoning / Execution Plane** — kiến trúc phân tầng, `ServiceContainer` DI;
-  Reasoning lấy service qua Protocol.
+- **Hai luồng chat, chọn bằng `AGENT_BACKEND`** — `graph` (LangGraph, mặc định, mọi số đo
+  trong `docs/eval` dùng luồng này) và `pipeline` (hiểu câu hỏi nối tiếp, chữ hiện ra ngay
+  khi model viết). So sánh trên tài liệu của bạn trước khi đổi:
+  `scripts/eval/compare_backends.py`.
 - **Semantic hybrid retrieval** — BM25 + kNN + RRF + StructMem KG, rerank
   cross-encoder, abstain-on-thin-context khi thiếu căn cứ.
 - **Domain partition** — KB chia theo `hệ cơ quan × chuyên khoa` (15×14), shared
@@ -32,7 +34,7 @@ tương thích open-notebook.
 - **Cost dashboard · Reasoning trace** — `/cost` page (p50/p95, recent calls);
   nút Trace → node graph `plan → decide → tool → assemble → answer → critique`.
 - **RAG enhancement (2026-06, mặc định OFF)** — Contextual Retrieval · RAPTOR
-  summary layer · CRAG critique + multi-hop · adaptive fast-path · semantic cache.
+  summary layer · CRAG critique.
   Bật từng cờ để A/B; UI tự lộ tín hiệu (chips + trace + citation hover + charts).
   Chi tiết: [`docs/README-full.md` §5.5](./docs/README-full.md) · thiết kế:
   [`docs/superpowers/specs/2026-06-10-rag-enhancement-design.md`](./docs/superpowers/specs/2026-06-10-rag-enhancement-design.md),
@@ -40,10 +42,9 @@ tương thích open-notebook.
 
 ## Kiến trúc (tóm tắt)
 
-Hai mặt phẳng, nối qua `ServiceContainer` singleton:
-- **Reasoning Plane** — quyết định: semantic agent loop → answer + grounding.
-- **Execution Plane** — IO: LLM gateway, embedding, retrieval (ES hybrid), storage,
-  vision. Không branch theo prompt.
+Trình duyệt → Next.js → FastAPI. Một lượt chat: tìm trong Elasticsearch, chấm điểm lại bằng
+cross-encoder, đưa các đoạn tốt nhất cho model, trả lời kèm trích dẫn `[n]`. Việc chậm (đọc
+PDF, mô tả ảnh, trích bộ nhớ) chạy trong ARQ worker.
 
 | Store | Vai trò |
 |---|---|

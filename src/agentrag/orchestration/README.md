@@ -59,7 +59,9 @@ route = await get_container().domain_router.classify(query)
 - `adapter/routers/chat.py` — `execute_chat`, `regenerate`, `execute_chat_stream`.
   Only when the user did NOT pick a domain manually and `DOMAIN_FILTER_ENABLED` is
   true. The UI `domain_filter` override always wins over the router. The picks are
-  translated into `{"system": route.systems[0], "specialties": route.specialties}`.
+  translated into `{"systems": route.systems, "specialties": route.specialties}`: a sure
+  guess holds one system, an unsure one up to `DOMAIN_ROUTER_TOP_K`, and search accepts
+  any of them.
 
 **Downstream:** `set_domain_filter()` keeps the picks for the turn;
 `AgentTools._current_filters()` turns them into ES filter clauses.

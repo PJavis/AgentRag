@@ -8,11 +8,6 @@ strip chain-of-thought của reasoning models, ingest progress pub/sub, và docu
 access policy. Mọi thứ ở đây hoặc là pure stdlib hoặc gọi IO nhẹ (Valkey/Redis) một cách
 best-effort — không có prompt, không có decision logic.
 
-## Plane
-**Infrastructure.** Đây là lớp tiện ích cross-cutting: nó không quyết định *what to do*
-(Reasoning) cũng không phải một service IO facade trong `ServiceContainer` (Execution).
-Các module ở cả hai plane import trực tiếp từ đây (`from src.agentrag.common.* import ...`).
-
 ## Key files
 | File | Responsibility |
 |---|---|

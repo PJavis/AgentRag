@@ -7,9 +7,6 @@ Hai cơ chế ghi-nhận (telemetry) độc lập, best-effort, phục vụ dash
 
 Cả hai đều **không bao giờ làm vỡ business path**: lỗi được log rồi nuốt; cost ghi vào deque in-process khi Valkey không tới được.
 
-## Plane
-**Infrastructure / cross-cutting telemetry.** Không thuộc Reasoning hay Execution plane — đây là side-channel ghi nhận. Không đi qua `ServiceContainer`; các module gọi trực tiếp bằng import hàm module-level. Cost tracking là fire-and-forget từ Execution plane (LLM workers); activity là inline-await từ API routers (adapter layer).
-
 ## Key files
 | File | Responsibility |
 |------|----------------|

@@ -5,9 +5,6 @@ Module này thu thập một snapshot "khỏe mạnh" của các LLM/embedding p
 
 It is a read-only diagnostic surface — it never mutates state and never performs real LLM calls. Reachability is checked only at the TCP-socket level.
 
-## Plane
-**Infrastructure / Execution Plane.** Pure IO + config introspection: nó đọc `Settings`, gọi `validate_settings`, và mở TCP socket. Không có prompt, không có LLM decision, không có branching nghiệp vụ — chỉ phản ánh trạng thái cấu hình/hạ tầng. Không đi qua `ServiceContainer`; được gọi trực tiếp như một function.
-
 ## Key files
 | File | Responsibility |
 |---|---|

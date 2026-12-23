@@ -1,26 +1,25 @@
 # AgentRag
 
-Nền tảng RAG cho học liệu y khoa Việt Nam. Hai luồng suy luận song song, bộ
+Nền tảng RAG cho học liệu y khoa Việt Nam. Hai luồng chat (`AGENT_BACKEND`), bộ
 nhớ phân cấp, CLI tương tác, UI Next.js tương thích open-notebook, có
 domain-aware retrieval + reasoning trace + cost dashboard.
 
 ### Tính năng
 
-- **Reasoning Plane / Execution Plane** (S4) — Layered architecture với
-  `ServiceContainer` DI; reasoning fetch service qua Protocol, không tự
-  instantiate. Xem [`ARCHITECTURE.md`](../ARCHITECTURE.md).
+- **Hai luồng chat** — `graph` (LangGraph, mặc định) và `pipeline` (hiểu câu hỏi nối
+  tiếp, chữ hiện ra khi model đang viết). Xem [§5.6b](#56b-chat-flow-context-plan-critique)
+  và [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 - **Domain partition** (S5) — KB chia theo `hệ cơ quan × chuyên khoa` (15×14).
   Shared ontology + `pg_trgm` fuzzy + `DomainRouter` SLM + UI override dropdown
   trên ChatPanel. Xem `src/agentrag/ontology/README.md`.
 - **Cost & token dashboard** (S1) — `/cost` page, per-task / per-model summary
   với p50/p95 latency, recent-calls feed.
 - **Reasoning trace** (S2) — Nút "Trace" trên mỗi AI bubble → LangGraph-style
-  node graph (`classify → {fast_answer | plan} → bootstrap → decide ⇄ tool →
-  assemble → answer → critique → {ground | corrective_retrieve}`) +
-  expandable tool I/O + plan sub-queries + SQL.
+  node graph (`classify → plan → bootstrap → decide ⇄ tool → assemble → answer →
+  critique`) + expandable tool I/O + plan sub-queries.
 - **Result cache** — kết quả tìm kiếm giữ 60s trong process.
-- **Semantic path** — Hybrid (BM25 + kNN + RRF + KG) với plan-then-execute và
-  multi-hop retrieval; single LangGraph flow (structured SQL path đã loại bỏ).
+- **Semantic path** — Hybrid (BM25 + kNN + RRF + KG) với plan-then-execute
+  (structured SQL path đã loại bỏ).
 - **Chat StructMem** — Semantic conversation memory thay sliding-window.
 - **Page-aware citations** — Số trang chính xác cho PDF (NotebookLM-style).
 - **Vision LLM** — Mô tả ảnh y tế trong PDF + ảnh standalone.
@@ -41,7 +40,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
 
 > **TL;DR**: §3 → §4 → §5.10 (S5 seed). Dashboard ở §5.x cost / §16 adapter.
 
-1. [Kiến trúc tổng quan](#1-kiến-trúc-tổng-quan) — bao gồm S4 plane split
+1. [Kiến trúc tổng quan](#1-kiến-trúc-tổng-quan)
 2. [Storage Layer](#2-storage-layer)
 3. [Yêu cầu hệ thống](#3-yêu-cầu-hệ-thống)
 4. [Cài đặt & Khởi động](#4-cài-đặt--khởi-động) — quick start 5 lệnh
@@ -68,21 +67,17 @@ domain-aware retrieval + reasoning trace + cost dashboard.
 
 ## 1. Kiến trúc tổng quan
 
-> S4 — codebase chia thành **Reasoning Plane** (agentic decision-making) và
-> **Execution Plane** (IO workers + service facades) với
-> `ServiceContainer` singleton là entry duy nhất cho Reasoning code lấy
-> service. Chi tiết: [`ARCHITECTURE.md`](../ARCHITECTURE.md).
+> Sơ đồ dưới là luồng `graph` (mặc định). Luồng `pipeline` và phần chung của hai
+> luồng: [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 ```
 POST /chat
     │
     ├── SecurityService.validate_chat_request()
     ├── ChatMemoryService.retrieve()          ← Chat StructMem (nếu bật)
-    ├── QueryIntentClassifier.classify()
-    │       ├── L1: regex (Vietnamese + English)
-    │       └── L2: LLM fallback (rule+llm mode)
+    ├── chào hỏi, cảm ơn → trả lời ngay, không tìm kiếm
     │
-    └── [intent = semantic] AgentService semantic loop
+    └── GraphAgentService
             ├── KnowledgeService.bootstrap_search()  (hybrid_kg)
             │       ├── ES hybrid (BM25 + kNN) → chunk hits
             │       └── ES entries + synthesis → structmem hits (RRF fused)
@@ -523,11 +518,11 @@ RETRIEVAL_TOP_K=10
 RETRIEVAL_NUM_CANDIDATES=50
 RETRIEVAL_RRF_K=60
 RETRIEVAL_RERANK_ENABLED=false
-RETRIEVAL_RERANK_BACKEND=local_cross_encoder   # llm_chat | local_cross_encoder (default)
+RETRIEVAL_RERANK_BACKEND=local_cross_encoder   # llm_chat | local_cross_encoder (default) | tei
 RETRIEVAL_RERANK_MODEL=dengcao/bge-reranker-v2-m3
 
-# Relevance-floor gates (only effective with local_cross_encoder backend)
-RETRIEVAL_RELEVANCE_FLOOR=0.6        # bge sigmoid bimodal gap; re-measure per corpus
+# Relevance-floor gates (only effective with the local_cross_encoder and tei backends)
+RETRIEVAL_RELEVANCE_MIN_PROB=0.2007  # probability from the cross-encoder; re-measure per corpus
 RETRIEVAL_RELEVANCE_GATE_ENABLED=false   # drop chunks below floor from context (default OFF)
 ANSWERABILITY_GATE_ENABLED=false         # gray-band abstain: floor…floor+0.13 → strong-abstain prompt (default OFF)
 ANSWER_ABSTAIN_ON_THIN_CONTEXT=true      # keep context but instruct model to abstain when best chunk < floor (default ON)
@@ -724,9 +719,17 @@ PHOENIX_ENABLED=true
 PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006/v1/traces
 ```
 
-### 5.6b Agent Harness (Context + Plan + Critique)
+### 5.6b Chat flow (Context, Plan, Critique)
 
 ```env
+# graph: LangGraph flow, default, all results in docs/eval were measured with it.
+# pipeline: understands follow-ups, shows the answer while it is written. Not measured
+# on a real corpus yet: run scripts/eval/compare_backends.py before switching.
+AGENT_BACKEND=graph
+# pipeline only: how long the one call that prepares the searches may take. After that
+# the question is searched as typed.
+UNDERSTAND_TIMEOUT_S=8
+
 # Token-aware context budget (replaces chunk-count cap when >0)
 AGENT_MAX_CONTEXT_TOKENS=6000
 # Lost-in-the-middle reorder: best chunks at start + end of packed context
@@ -739,7 +742,19 @@ AGENT_PLAN_TRIGGER_MIN_CHARS=60
 AGENT_PLAN_MAX_SUBQUERIES=4
 ```
 
-**Orchestrator** — single backend: `GraphAgentService` (LangGraph `StateGraph`,
+After changing `AGENT_BACKEND`: `docker compose up -d api worker` (a plain `restart`
+does not read `.env` again).
+
+**`pipeline`** — `PipelineAgentService` (`agent/pipeline.py`). The question as typed is
+searched at once. In parallel one model call reads the last messages and returns the full
+question, a passage for the vector search and up to `AGENT_PLAN_MAX_SUBQUERIES` more
+searches. All results are scored together once. That call uses the model of the task
+`understand` if `LLM_TASK_MODEL_MAP` has one, else the model of `decide`: it sees the last
+six messages of the chat. `QUERY_REWRITE_ENABLED`, `QUERY_REWRITE_HYDE` and
+`AGENT_PLAN_THEN_EXECUTE_ENABLED` switch its parts off. `AGENT_MAX_STEPS`, `CRAG_*` and
+`ANSWER_CACHE_ENABLED` have no effect on it.
+
+**`graph`** — `GraphAgentService` (LangGraph `StateGraph`,
 nodes: validate → memory → chitchat_check → {chitchat_answer | semantic_plan} →
 bootstrap → decide ⇄ tool_exec → assemble → answer → critique →
 {ground | corrective_retrieve}). No checkpointer: each turn starts from its own
@@ -1181,7 +1196,7 @@ LLM_TASK_MODEL_MAP={"classify":"llama3.2:3b","answer":"qwen2.5:32b-instruct"}
 
 | Task | Gợi ý model |
 |---|---|
-| `classify`, `decide`, `domain_router`, `followup` | model nhỏ (3–7B) |
+| `classify`, `decide`, `domain_router`, `followup`, `understand` | model nhỏ (3–7B) |
 | `contextualize`, `raptor_summary`, `mindmap`, `summary` | model trung (7–14B) |
 | `answer` | model lớn (32–72B) |
 
@@ -1337,7 +1352,7 @@ npm run dev
 
 | Mode | Endpoint | Strategy |
 |---|---|---|
-| Notebook chat | `POST /on/api/chat/execute` | Full `AgentService.chat()` — có thể cross-document, dùng StructMem |
+| Notebook chat | `POST /on/api/chat/execute-stream` (SSE), `POST /on/api/chat/execute` | luồng `AGENT_BACKEND` — có thể cross-document, dùng StructMem |
 | Source chat | `POST /on/api/sources/{id}/chat/sessions/{sid}/messages` (SSE) | `_direct_rag()` — strict isolation theo document |
 
 Source chat dùng client-side filter trên `document_title` để **tránh leak context từ document khác** qua graph memory.
@@ -1655,37 +1670,35 @@ AgentRag/
 
 ## 22. Module READMEs
 
-Architecture overview: [`ARCHITECTURE.md`](../ARCHITECTURE.md) (S4 plane split).
+Architecture overview: [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 
-| Module | Plane | README |
-|---|---|---|
-| Services (Execution Plane) | E | [src/agentrag/services/README.md](../src/agentrag/services/README.md) |
-| Ontology / Domain partition (S5) | mixed | [src/agentrag/ontology/README.md](../src/agentrag/ontology/README.md) |
-| Agent (Semantic Loop) | R | [src/agentrag/agent/README.md](../src/agentrag/agent/README.md) |
-| Retrieval | E | [src/agentrag/retrieval/README.md](../src/agentrag/retrieval/README.md) |
-| Ingestion Pipeline | E | [src/agentrag/ingestion/README.md](../src/agentrag/ingestion/README.md) |
-| StructMem (doc) | E | [src/agentrag/graph/README.md](../src/agentrag/graph/README.md) |
-| Chat & Chat StructMem | mixed | [src/agentrag/chat/README.md](../src/agentrag/chat/README.md) |
-| Generation (Mindmap/Summary) | R | [src/agentrag/generation/README.md](../src/agentrag/generation/README.md) |
-| Open-Notebook Adapter & Admin | — | [src/agentrag/adapter/README.md](../src/agentrag/adapter/README.md) |
-| Background Worker (ARQ jobs) | E | [src/agentrag/worker/README.md](../src/agentrag/worker/README.md) |
-| CLI | — | [src/agentrag/cli/README.md](../src/agentrag/cli/README.md) |
-| MCP Server | — | [src/agentrag/mcp/README.md](../src/agentrag/mcp/README.md) |
-| Common Utilities | — | [src/agentrag/common/README.md](../src/agentrag/common/README.md) |
-| Domain Router (orchestration) | R | [src/agentrag/orchestration/README.md](../src/agentrag/orchestration/README.md) |
-| Database (engine + ORM models) | E | [src/agentrag/database/README.md](../src/agentrag/database/README.md) |
-| Health diagnostics | — | [src/agentrag/health/README.md](../src/agentrag/health/README.md) |
-| Observability (cost ledger + event log) | E | [src/agentrag/observability/README.md](../src/agentrag/observability/README.md) |
-| Eval (offline RAG quality harness) | — | [src/agentrag/eval/README.md](../src/agentrag/eval/README.md) |
-
-R = Reasoning Plane, E = Execution Plane.
+| Module | README |
+|---|---|
+| Services | [src/agentrag/services/README.md](../src/agentrag/services/README.md) |
+| Ontology / Domain partition (S5) | [src/agentrag/ontology/README.md](../src/agentrag/ontology/README.md) |
+| Agent (chat flows) | [src/agentrag/agent/README.md](../src/agentrag/agent/README.md) |
+| Retrieval | [src/agentrag/retrieval/README.md](../src/agentrag/retrieval/README.md) |
+| Ingestion Pipeline | [src/agentrag/ingestion/README.md](../src/agentrag/ingestion/README.md) |
+| StructMem (doc) | [src/agentrag/graph/README.md](../src/agentrag/graph/README.md) |
+| Chat & Chat StructMem | [src/agentrag/chat/README.md](../src/agentrag/chat/README.md) |
+| Generation (Mindmap/Summary) | [src/agentrag/generation/README.md](../src/agentrag/generation/README.md) |
+| Open-Notebook Adapter & Admin | [src/agentrag/adapter/README.md](../src/agentrag/adapter/README.md) |
+| Background Worker (ARQ jobs) | [src/agentrag/worker/README.md](../src/agentrag/worker/README.md) |
+| CLI | [src/agentrag/cli/README.md](../src/agentrag/cli/README.md) |
+| MCP Server | [src/agentrag/mcp/README.md](../src/agentrag/mcp/README.md) |
+| Common Utilities | [src/agentrag/common/README.md](../src/agentrag/common/README.md) |
+| Domain Router (orchestration) | [src/agentrag/orchestration/README.md](../src/agentrag/orchestration/README.md) |
+| Database (engine + ORM models) | [src/agentrag/database/README.md](../src/agentrag/database/README.md) |
+| Health diagnostics | [src/agentrag/health/README.md](../src/agentrag/health/README.md) |
+| Observability (cost ledger + event log) | [src/agentrag/observability/README.md](../src/agentrag/observability/README.md) |
+| Eval (offline RAG quality harness) | [src/agentrag/eval/README.md](../src/agentrag/eval/README.md) |
 
 ### Tag map (sub-projects)
 
 | Tag | Sub-project |
 |---|---|
 | `s5-complete` | Medical KB domain partition (ontology + federated retrieval + UI override) |
-| `s4-complete` | Reasoning / Execution Plane split + ServiceContainer + Protocols |
+| `s4-complete` | ServiceContainer (phần tách hai plane của tag này đã được bỏ) |
 | `s1-complete` | LLM cost & token dashboard |
 | `s2-complete` | Per-turn LangGraph-style reasoning trace UI |
 | `s3-complete` | Embedding cache + p50/p95 latency surface |

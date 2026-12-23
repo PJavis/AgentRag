@@ -8,11 +8,6 @@ SyncLog, Conversation, ChatMessage, EventLog). Mọi worker IO trong hệ thốn
 session từ đây để đọc/ghi trạng thái persistent. This is the single source of
 truth for the relational schema; it does NOT contain business logic.
 
-## Plane
-**Infrastructure.** Đây là tầng IO thuần (raw DB primitives) dùng khắp nơi,
-import trực tiếp như một singleton process-wide
-(`engine` + `AsyncSessionLocal` được tạo một lần khi module load).
-
 ## Key files
 | File | Responsibility |
 | --- | --- |

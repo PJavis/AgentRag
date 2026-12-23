@@ -9,14 +9,6 @@ chunk (2 LLM call song song: factual + relational) và index vào Elasticsearch;
 segments. StructMem thay thế Graphiti/Neo4j (arXiv:2604.21748): ít LLM call hơn, lưu
 vào ES thay vì graph DB.
 
-## Plane
-**Execution Plane.** Đây là các stateless IO workers — chúng gọi LLM, embedder, ES,
-PG theo input primitive và không sở hữu routing/prompt-branching ở tầng reasoning. Lưu
-ý: các worker này *tự build prompt extraction/synthesis* (system prompts hard-coded
-trong module), nên về mặt boundary chúng nằm ở ranh giới — nhưng vì là pure async job
-bodies được gọi bởi ARQ wrappers với kwargs primitive (theo "Worker contract" trong
-ARCHITECTURE.md), chúng thuộc Execution Plane.
-
 ## Key files
 | File | Responsibility |
 |---|---|

@@ -7,13 +7,6 @@ hoặc map-reduce toàn văn). Cả hai service đều tự retrieve chunks từ
 qua `LLMGateway` — không đi qua agent loop, không có retrieval router, không có decision branching
 trên prompt. Đây là các "one-shot generators" cho UI (notebook summary, mindmap view, chat tóm tắt).
 
-## Plane
-**Hybrid (chủ yếu Execution).** Hai service là IO worker stateless: ES read + LLM call + (mindmap)
-cache. Chúng KHÔNG nằm trong `ServiceContainer`;
-chúng tự instantiate `ElasticsearchStore()` + `LLMGateway()` trực tiếp (giống `AgentTools` instantiate
-retriever trực tiếp, một boundary leak đã biết). Phần "reasoning" duy nhất nằm trong các system prompt
-hard-coded (template y khoa, hướng dẫn văn phong) — không có classify/route động ở runtime.
-
 ## Key files
 | File | Responsibility |
 |---|---|

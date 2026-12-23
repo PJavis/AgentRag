@@ -129,6 +129,42 @@ export default function NotebookPage() {
     )
   }
 
+  // One of each: the layouts below differ only in where they put them.
+  const sourcesColumn = (
+    <SourcesColumn
+      sources={sources}
+      isLoading={sourcesLoading}
+      notebookId={notebookId}
+      notebookName={notebook.name}
+      onRefresh={refetchSources}
+      contextSelections={contextSelections.sources}
+      onContextModeChange={(sourceId, mode) => handleContextModeChange(sourceId, mode, 'source')}
+      onQuickSummary={handleQuickSummary}
+      hasNextPage={hasNextPage}
+      isFetchingNextPage={isFetchingNextPage}
+      fetchNextPage={fetchNextPage}
+    />
+  )
+  const notesColumn = (
+    <NotesColumn
+      notes={notes}
+      isLoading={notesLoading}
+      notebookId={notebookId}
+      contextSelections={contextSelections.notes}
+      onContextModeChange={(noteId, mode) => handleContextModeChange(noteId, mode, 'note')}
+    />
+  )
+  const chatColumn = (
+    <ChatColumn
+      notebookId={notebookId}
+      contextSelections={contextSelections}
+      sources={sources}
+      sourcesLoading={sourcesLoading}
+      pendingMessage={pendingChatMessage}
+      onPendingHandled={() => setPendingChatMessage(null)}
+    />
+  )
+
   return (
     <AppShell>
       <div className="flex flex-col flex-1 min-h-0">
@@ -137,10 +173,28 @@ export default function NotebookPage() {
         </div>
 
         <div className="flex-1 p-6 pt-6 overflow-x-auto flex flex-col">
-          {/* Mobile: Tabbed interface - only render on mobile to avoid double-mounting */}
-          {!isDesktop && (
+          {isDesktop ? (
+            <div className="flex flex-row h-full min-h-0 gap-6 transition-all duration-150">
+              <div className={cn(
+                'transition-all duration-150',
+                sourcesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
+              )}>
+                {sourcesColumn}
+              </div>
+              <div className={cn(
+                'transition-all duration-150',
+                notesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
+              )}>
+                {notesColumn}
+              </div>
+              {/* Always expanded, takes the remaining space */}
+              <div className="transition-all duration-150 flex-1 min-w-0 pr-6 -mr-6">
+                {chatColumn}
+              </div>
+            </div>
+          ) : (
             <>
-              <div className="lg:hidden mb-4">
+              <div className="mb-4">
                 <Tabs value={mobileActiveTab} onValueChange={(value) => setMobileActiveTab(value as 'sources' | 'notes' | 'chat')}>
                   <TabsList className="grid w-full grid-cols-3">
                     <TabsTrigger value="sources" className="gap-2">
@@ -158,95 +212,11 @@ export default function NotebookPage() {
                   </TabsList>
                 </Tabs>
               </div>
-
-              {/* Mobile: Show only active tab */}
-              <div className="flex-1 overflow-hidden lg:hidden">
-                {mobileActiveTab === 'sources' && (
-                  <SourcesColumn
-                    sources={sources}
-                    isLoading={sourcesLoading}
-                    notebookId={notebookId}
-                    notebookName={notebook?.name}
-                    onRefresh={refetchSources}
-                    contextSelections={contextSelections.sources}
-                    onContextModeChange={(sourceId, mode) => handleContextModeChange(sourceId, mode, 'source')}
-                    onQuickSummary={handleQuickSummary}
-                    hasNextPage={hasNextPage}
-                    isFetchingNextPage={isFetchingNextPage}
-                    fetchNextPage={fetchNextPage}
-                  />
-                )}
-                {mobileActiveTab === 'notes' && (
-                  <NotesColumn
-                    notes={notes}
-                    isLoading={notesLoading}
-                    notebookId={notebookId}
-                    contextSelections={contextSelections.notes}
-                    onContextModeChange={(noteId, mode) => handleContextModeChange(noteId, mode, 'note')}
-                  />
-                )}
-                {mobileActiveTab === 'chat' && (
-                  <ChatColumn
-                    notebookId={notebookId}
-                    contextSelections={contextSelections}
-                    sources={sources}
-                    sourcesLoading={sourcesLoading}
-                  />
-                )}
+              <div className="flex-1 overflow-hidden">
+                {{ sources: sourcesColumn, notes: notesColumn, chat: chatColumn }[mobileActiveTab]}
               </div>
             </>
           )}
-
-          {/* Desktop: Collapsible columns layout */}
-          <div className={cn(
-            'hidden lg:flex h-full min-h-0 gap-6 transition-all duration-150',
-            'flex-row'
-          )}>
-            {/* Sources Column */}
-            <div className={cn(
-              'transition-all duration-150',
-              sourcesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
-            )}>
-              <SourcesColumn
-                sources={sources}
-                isLoading={sourcesLoading}
-                notebookId={notebookId}
-                notebookName={notebook?.name}
-                onRefresh={refetchSources}
-                contextSelections={contextSelections.sources}
-                onContextModeChange={(sourceId, mode) => handleContextModeChange(sourceId, mode, 'source')}
-                hasNextPage={hasNextPage}
-                isFetchingNextPage={isFetchingNextPage}
-                fetchNextPage={fetchNextPage}
-              />
-            </div>
-
-            {/* Notes Column */}
-            <div className={cn(
-              'transition-all duration-150',
-              notesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
-            )}>
-              <NotesColumn
-                notes={notes}
-                isLoading={notesLoading}
-                notebookId={notebookId}
-                contextSelections={contextSelections.notes}
-                onContextModeChange={(noteId, mode) => handleContextModeChange(noteId, mode, 'note')}
-              />
-            </div>
-
-            {/* Chat Column - always expanded, takes remaining space */}
-            <div className="transition-all duration-150 flex-1 min-w-0 lg:pr-6 lg:-mr-6">
-              <ChatColumn
-                notebookId={notebookId}
-                contextSelections={contextSelections}
-                sources={sources}
-                sourcesLoading={sourcesLoading}
-                pendingMessage={pendingChatMessage}
-                onPendingHandled={() => setPendingChatMessage(null)}
-              />
-            </div>
-          </div>
         </div>
       </div>
     </AppShell>

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, UUID, DateTime, func, ForeignKey, Enum, JSON, Boolean, Text, Index
+from sqlalchemy import Column, Integer, String, UUID, DateTime, func, ForeignKey, Enum, JSON, Boolean, Text, Index, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import relationship
 from .base import Base
@@ -41,7 +41,7 @@ class Document(Base):
 
     id = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(PG_UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False)
-    user_id = Column(PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    user_id = Column(PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True)
     source_type = Column(String, nullable=False)  # markdown, google_doc, google_sheet...
     source_id = Column(String)
     title = Column(String, nullable=False)
@@ -107,7 +107,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     id = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    user_id = Column(PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True)
     title = Column(String, nullable=True)
     extra_metadata = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -118,6 +118,7 @@ class Conversation(Base):
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_conversation_created", "conversation_id", "created_at"),)
 
     id = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     conversation_id = Column(PG_UUID(as_uuid=True), ForeignKey("conversations.id"), nullable=False)
@@ -135,6 +136,11 @@ class ChatMessage(Base):
 class EventLog(Base):
     """S6 — per-user activity feed event."""
     __tablename__ = "event_log"
+    __table_args__ = (
+        Index("ix_event_log_user_created", "user_id", text("created_at DESC")),
+        Index("ix_event_log_type_created", "event_type", text("created_at DESC")),
+        Index("ix_event_log_target_id", "target_id", postgresql_where=text("target_id IS NOT NULL")),
+    )
 
     id = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(PG_UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
@@ -142,4 +148,4 @@ class EventLog(Base):
     target_kind = Column(String(32), nullable=True)
     target_id = Column(PG_UUID(as_uuid=True), nullable=True)
     payload = Column(JSON, nullable=False, default=dict)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

@@ -7,7 +7,7 @@ __pycache__
 .git
 .gitignore
 .env
-.env.local
+.env.*
 frontend/node_modules
 frontend/.next
 frontend/.turbo

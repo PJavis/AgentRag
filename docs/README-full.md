@@ -151,6 +151,8 @@ GET /admin
 - [uv](https://github.com/astral-sh/uv)
 - Docker + Docker Compose
 - Ít nhất một LLM provider: Ollama (local/container), OpenAI, Gemini, HuggingFace Inference
+- GPU NVIDIA chỉ cần cho TEI: `RETRIEVAL_RERANK_BACKEND=tei` và `make serve-embed`. `make install`
+  chỉ khởi động container `tei-rerank` khi `.env` dùng backend đó.
 
 ---
 
@@ -162,7 +164,7 @@ GET /admin
 # 1. Clone + cd
 git clone <repo> && cd AgentRag
 
-# 2. One-shot install: docker compose up + uv sync + npm install + alembic migrate
+# 2. One-shot install: .env + docker compose up + uv sync + npm install + alembic migrate
 make install
 
 # 3. (S5) Seed medical ontology + backfill ES tags — chỉ cần lần đầu
@@ -201,7 +203,7 @@ curl http://localhost:8000/on/api/metrics/cost       # S1 — ledger
 
 | Target | Mô tả |
 |---|---|
-| `make install` | One-shot setup: `docker-up` + tạo `.env` + `uv sync` + `npm install` + `migrate` |
+| `make install` | One-shot setup: tạo `.env` + `docker-up` + `uv sync` + `npm install` + `migrate` |
 | `make env` | Tạo `.env` từ `.env.example` + `frontend/.env.local` nếu chưa có |
 | `make uv-sync` | Cài Python deps qua uv |
 | `make frontend-install` | `npm install` trong `frontend/` |
@@ -360,7 +362,7 @@ make reset
 
 ```bash
 cp .env.example .env
-docker compose up -d
+docker compose up -d postgres elasticsearch valkey
 docker compose --profile local-llm up -d   # tuỳ chọn Ollama+GPU
 uv sync
 uv run alembic upgrade head
@@ -393,7 +395,16 @@ docker compose --profile app --profile edge up -d --build
 make vision-pull               # pulls llava:13b vào agentrag-ollama
 ```
 
-Nginx config: `deploy/nginx.conf` (proxy `/on/*`, `/admin`, `/images/*`, `/chat`, `/ingest`, ... → API; còn lại → Next.js).
+Container `api` tự chạy `alembic upgrade head` trước khi khởi động. Trình duyệt gọi API qua địa
+chỉ nó đang mở (Next.js chuyển `/api/*` tới `api`), nên không cần đặt `API_URL`. Địa chỉ của
+`api` được ghi vào image lúc build: đổi bằng `--build-arg INTERNAL_API_URL=...`
+(`frontend/Dockerfile`).
+
+Trong container, `EMBEDDING_BASE_URL` lấy từ `EMBEDDING_BASE_URL_DOCKER`: để trống thì dùng Ollama
+trên máy này; dùng TEI trên máy này thì đặt `http://host.docker.internal:8080/v1/`.
+
+Nginx config: `deploy/nginx.conf` (proxy `/on/*`, `/images/*`, `/chat`, `/ingest`, ... → API; còn lại → Next.js,
+kể cả `/search` và `/config` vì đó là trang của UI).
 
 Multi-worker: `make api-prod UVICORN_WORKERS=4`. Docker image luôn chạy 4 worker (`Dockerfile` CMD).
 
@@ -422,8 +433,9 @@ curl http://127.0.0.1:8000/ingest/queue
 Tier-specific overlays sống tại [`presets/`](../presets/). Áp dụng:
 
 ```bash
-make use-preset TIER=3a       # tier-1 | tier-2 | tier-3a | tier-3b | tier-4 | tier-5
-# Backup .env hiện tại tự động (.env.bak-YYYYMMDD-HHMMSS)
+make use-preset TIER=3a       # 1 | 2 | 3a | 3b | 4 | 5
+# Chỉ thay các key của preset trong .env, giữ nguyên mọi dòng khác.
+# Bản cũ được lưu thành .env.bak-YYYYMMDD-HHMMSS
 ```
 
 | Tier | Phù hợp | File |
@@ -432,12 +444,11 @@ make use-preset TIER=3a       # tier-1 | tier-2 | tier-3a | tier-3b | tier-4 | t
 | 2 | GPU 6–8 GB VRAM | `presets/tier-2.env` |
 | 3a | GPU 16 GB (full feature, qwen 7B + vision) — *recommended laptop/workstation* | `presets/tier-3a.env` |
 | 3b | GPU 24 GB (qwen 14B/32B) | `presets/tier-3b.env` |
-| 4 | Cloud API (OpenAI/Gemini) | `presets/tier-4.env` |
+| 4 | Cloud API (OpenAI) | `presets/tier-4.env` |
 | 5 | 6 GB VRAM laptop + Gemini cloud | `presets/tier-5.env` |
 
 Tier 3a cũng cần `OLLAMA_MAX_LOADED_MODELS=3` trong `docker-compose.yml` để
-giữ 3 LLM hot cùng lúc. Sau khi `make use-preset`, append secrets vào `.env`
-(`OPENAI_API_KEY`, `GEMINI_API_KEY`, …).
+giữ 3 LLM hot cùng lúc. Tier 4 cần `OPENAI_API_KEY`, tier 5 cần `GEMINI_API_KEY` trong `.env`.
 
 ### 5.1 API Keys
 
@@ -1560,7 +1571,7 @@ Manual (không Makefile):
 docker compose --profile app --profile edge down -v --remove-orphans
 rm -rf .cache/agentrag data/images/* .run
 
-docker compose up -d
+docker compose up -d postgres elasticsearch valkey
 uv sync
 uv run alembic upgrade head
 make dev

@@ -20,6 +20,19 @@ def _validate_embedding_settings(settings: Settings) -> None:
 
     if provider == "openai" and not settings.OPENAI_API_KEY:
         raise ValueError("OPENAI_API_KEY is required when EMBEDDING_PROVIDER=openai")
+    if (
+        provider == "openai"
+        and not settings.EMBEDDING_BASE_URL
+        and not settings.EMBEDDING_MODEL.startswith("text-embedding-")
+    ):
+        # Every chunk of every document would be sent to api.openai.com, which does
+        # not have the model.
+        raise ValueError(
+            f"EMBEDDING_MODEL={settings.EMBEDDING_MODEL!r} is not an OpenAI model and "
+            "EMBEDDING_BASE_URL is empty. Set the address of your embedding server; for the "
+            "containers of docker-compose.yml that is EMBEDDING_BASE_URL_DOCKER, for example "
+            "http://host.docker.internal:8080/v1/."
+        )
     if provider == "gemini" and not settings.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER=gemini")
     if provider == "hf_inference" and not settings.HF_TOKEN:

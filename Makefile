@@ -63,8 +63,9 @@ help:
 
 # ── Install ───────────────────────────────────────────────────────────────────
 
+# env comes first: Docker reads the database password from .env.
 .PHONY: install
-install: docker-up env uv-sync frontend-install migrate
+install: env docker-up uv-sync frontend-install migrate
 	@echo
 	@echo "✅ Install complete. Run \`make dev\` to start everything."
 
@@ -94,18 +95,16 @@ use-preset:
 	@if [ ! -f presets/tier-$(TIER).env ]; then \
 	  echo "❌ presets/tier-$(TIER).env not found"; exit 1; \
 	fi
-	@if [ -f .env ]; then \
-	  ts=$$(date +%Y%m%d-%H%M%S); \
-	  cp .env .env.bak-$$ts && \
-	  echo "💾 Backed up existing .env → .env.bak-$$ts"; \
-	fi
-	cp presets/tier-$(TIER).env .env
-	@echo "✅ Applied tier-$(TIER) preset → .env"
-	@echo "   Add secrets (OPENAI_API_KEY, GEMINI_API_KEY, …) if needed."
+	@[ -f .env ] || cp .env.example .env
+	@backup=.env.bak-$$(date +%Y%m%d-%H%M%S); \
+	cp .env $$backup && echo "💾 Backed up .env → $$backup" && \
+	keys=$$(grep -oE '^[A-Z][A-Z0-9_]*=' presets/tier-$(TIER).env | paste -sd'|' -) && \
+	{ grep -vE "^($$keys)" $$backup; echo; cat presets/tier-$(TIER).env; } > .env
+	@echo "✅ Applied tier-$(TIER) preset to .env. Your other settings and keys stay."
 
 .PHONY: uv-sync
 uv-sync:
-	uv sync
+	uv sync --extra dev
 
 .PHONY: frontend-install
 frontend-install:
@@ -114,9 +113,11 @@ frontend-install:
 
 # ── Infra ─────────────────────────────────────────────────────────────────────
 
+# tei-rerank needs an NVIDIA GPU, so it starts only when .env uses it.
+INFRA = postgres elasticsearch valkey $(if $(shell grep -s '^RETRIEVAL_RERANK_BACKEND=tei' .env),tei-rerank)
 .PHONY: docker-up
 docker-up:
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 
 .PHONY: docker-down
 docker-down:
@@ -313,7 +314,7 @@ reset:
 	$(MAKE) -s stop || true
 	docker compose --profile app --profile edge down -v --remove-orphans
 	rm -rf .cache/agentrag
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 	$(MAKE) -s migrate
 	@echo "✅ Reset complete. Run \`make dev\` to start."
 
@@ -325,7 +326,7 @@ reset-data:
 	rm -rf .cache/agentrag
 	rm -rf data/images/*
 	rm -rf $(LOG_DIR)
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 	$(MAKE) -s migrate
 	@echo "✅ Data wiped. Infra back up. Run \`make dev\`."
 

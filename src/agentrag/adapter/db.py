@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, Text, inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.sql import func
@@ -116,8 +116,16 @@ class AdapterChatFeedback(Base):
 
 
 async def create_adapter_tables() -> None:
-    """Create adapter tables if they don't exist. Called once at startup."""
+    """Add missing tables to a database that already has some. Called at startup.
+
+    An empty database is refused: tables made here carry no version, so the first
+    migration would fail with "table already exists"."""
     from src.agentrag.database import engine
 
+    def add_missing(conn) -> None:
+        if not inspect(conn).get_table_names():
+            raise RuntimeError("The database is empty. Create its tables with `make migrate`.")
+        Base.metadata.create_all(conn, checkfirst=True)
+
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, checkfirst=True)
+        await conn.run_sync(add_missing)

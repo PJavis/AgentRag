@@ -14,7 +14,10 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+# Next.js writes the proxy target into the build; setting it at run time does nothing.
+# The default is the api service of docker-compose.yml.
+ARG INTERNAL_API_URL=http://api:8000/on
+ENV NEXT_TELEMETRY_DISABLED=1 INTERNAL_API_URL=$INTERNAL_API_URL
 RUN npm run build
 
 # ── runner ─────────────────────────────────────────────────────────────────

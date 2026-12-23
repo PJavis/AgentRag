@@ -1,4 +1,7 @@
 .env
+# Backups that `make use-preset` writes: they hold the same keys.
+.env.*
+!.env.example
 *.pyc
 .cache
 .run/

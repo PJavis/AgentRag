@@ -78,5 +78,7 @@ EXPOSE 8000
 # 600 covers a large document; a whole-corpus ingest should still be run
 # out-of-band (see docs/eval/table_arm_b_rollout_2026-09-06.md) rather than
 # over HTTP.
-CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", \
-     "-w", "4", "-b", "0.0.0.0:8000", "main:app", "--timeout", "600"]
+#
+# The schema is brought up to date first, once, before the four workers start.
+# The worker container overrides this command and waits until the api is healthy.
+CMD ["sh", "-c", "alembic upgrade head && exec gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 main:app --timeout 600"]

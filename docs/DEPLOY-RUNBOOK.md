@@ -5,8 +5,9 @@ verified, deploy steps, worker autoscaling).
 
 ## 1. Services & compose profiles
 
-Infra (always on): `postgres`, `elasticsearch`, `valkey`, `tei-rerank`. Embeddings run separately:
-`make serve-embed`, or the `bundled-tei` profile below.
+Infra: `postgres`, `elasticsearch`, `valkey`, and `tei-rerank` (needs an NVIDIA GPU; `make docker-up`
+starts it only when `.env` has `RETRIEVAL_RERANK_BACKEND=tei`, a bare `docker compose up -d` always).
+Embeddings: Ollama, or TEI with `make serve-embed` or the `bundled-tei` profile.
 Profiled services (`docker compose --profile <p> up -d`):
 
 | Profile | Services | Use |
@@ -31,15 +32,32 @@ A full self-host: `--profile app --profile edge --profile local-llm` (+ `observa
 
 ```bash
 cp .env.example .env && $EDITOR .env     # set keys + review the section-2 gotchas
-make docker-up                            # infra (pg/es/valkey/tei)
-make migrate                              # alembic upgrade head (incl. adapter_chat_feedback)
+make docker-up                            # infra (pg/es/valkey)
+make migrate                              # alembic upgrade head
 make seed-ontology                        # REQUIRED — ontology resolver + section tagger
-docker compose --profile app --profile edge up -d   # api + worker + frontend + nginx
+docker compose --profile app --profile edge up -d --build   # api + worker + frontend + nginx
 make health                               # pg/es/valkey/ollama + providers reachable
 ```
 
-Upgrades: `git pull && make migrate && docker compose --profile app up -d --build`.
-Migrations are the schema source of truth (never rely on the `create_all` startup net).
+With prebuilt images: `make docker-deploy` instead of the last `docker compose` line.
+If the embedding server is TEI on this machine, set
+`EMBEDDING_BASE_URL_DOCKER=http://host.docker.internal:8080/v1/` in `.env`: inside a container
+`127.0.0.1` is the container itself.
+
+Upgrades: `git pull && docker compose --profile app up -d --build`. The `api` container runs
+`alembic upgrade head` before it starts, and `worker` waits for it.
+
+**A database without a version.** Before 2026-12-23 the API created missing tables itself, so a
+database that never saw `make migrate` has no version, and the `api` container stops with a message
+that says so. Take a backup, then tell alembic once which version it has:
+
+```bash
+docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > backup.sql
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\d documents"' | grep source_bytes_sha
+uv run alembic stamp head          # if the line above printed the column
+uv run alembic stamp 2026062501    # if it printed nothing
+make migrate
+```
 
 ## 4. Security — verified config
 

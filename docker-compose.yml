@@ -192,7 +192,8 @@ services:
       REDIS_URL: redis://valkey:6379/0
       # GPU services (TEI embed + Ollama light tasks) run on the host → reach
       # them via the docker host gateway, not the .env 127.0.0.1 values.
-      EMBEDDING_BASE_URL: http://host.docker.internal:8080/v1/
+      # Empty in .env: the server of EMBEDDING_PROVIDER. Without the key: TEI on the host.
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL_DOCKER-http://host.docker.internal:8080/v1/}
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       # Self-hosted Langfuse is on the compose network (observability profile).
@@ -244,7 +245,7 @@ services:
       POSTGRES_PORT: "5432"   # in-network postgres port (.env 5433 is host-mapped)
       ELASTICSEARCH_URL: http://elasticsearch:9200
       REDIS_URL: redis://valkey:6379/0
-      EMBEDDING_BASE_URL: http://host.docker.internal:8080/v1/
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL_DOCKER-http://host.docker.internal:8080/v1/}
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       LANGFUSE_HOST: http://langfuse:3000
@@ -267,11 +268,9 @@ services:
     container_name: agentrag-frontend
     profiles: ["app"]
     restart: unless-stopped
-    environment:
-      # Browser → API: same-origin via nginx proxy (or localhost dev)
-      API_URL: http://localhost:8000/on
-      # Server-side rewrites inside docker network
-      INTERNAL_API_URL: http://api:8000/on
+    # The browser talks to the address it opened, and Next.js passes /api/* on to the
+    # api service (INTERNAL_API_URL, a build argument in frontend/Dockerfile). Do not set
+    # API_URL to localhost here: it would only work in a browser on this machine.
     depends_on:
       api:
         condition: service_healthy

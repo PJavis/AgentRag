@@ -59,7 +59,7 @@ Sơ đồ luồng `POST /chat` / `/ingest` đầy đủ: [`docs/README-full.md` 
 
 ```bash
 git clone <repo> && cd AgentRag
-make install        # docker compose up + uv sync + npm install + alembic migrate
+make install        # .env + docker compose up + uv sync + npm install + alembic migrate
 make seed-ontology  # seed medical ontology + backfill ES tags (lần đầu)
 $EDITOR .env        # set OPENAI_API_KEY / GEMINI_API_KEY hoặc bật Ollama
 make dev            # api + worker + frontend (Ctrl+C dừng tất cả)

@@ -46,7 +46,7 @@ export function VerbosityToggle({ value, onChange, disabled }: VerbosityTogglePr
             className={`text-left px-2 py-1.5 text-sm rounded hover:bg-accent ${value === null ? 'bg-accent font-medium' : ''}`}
           >
             <div>Tự động</div>
-            <div className="text-xs text-muted-foreground">Phát hiện theo từ khoá ("chi tiết", "dài hơn", …)</div>
+            <div className="text-xs text-muted-foreground">Phát hiện theo từ khoá (“chi tiết”, “dài hơn”, …)</div>
           </button>
           <button
             type="button"

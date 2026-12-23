@@ -23,7 +23,6 @@ Element.prototype.scrollIntoView = vi.fn()
 const baseProps = {
   messages: [],
   isStreaming: false,
-  contextIndicators: null,
   onSendMessage: vi.fn(),
 }
 

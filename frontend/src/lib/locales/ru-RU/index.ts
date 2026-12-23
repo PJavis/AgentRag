@@ -16,8 +16,6 @@ export const ruRU = {
     system: "Системная",
     selected: "выбрано",
     loading: "Загрузка...",
-    note: "Заметка",
-    insight: "Инсайт",
     newSource: "Новый источник",
     newNotebook: "Новый блокнот",
     language: "Язык",
@@ -337,6 +335,9 @@ export const ruRU = {
     maxFilesAllowed: "Максимальное количество файлов в пакете: {count}",
   },
   chat: {
+    stop: "Стоп",
+    searchesAll: "Поиск по всему блокноту",
+    searchesWithout: "Поиск по блокноту, кроме снятых источников: {count}",
     steps: {
       thinking: "Думаю…",
       replying: "Отвечаю…",

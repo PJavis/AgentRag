@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
@@ -15,10 +15,9 @@ import {
   CreateNotebookChatSessionRequest,
   UpdateNotebookChatSessionRequest,
   SourceListResponse,
-  NoteResponse,
   DomainFilterValue
 } from '@/lib/types/api'
-import { ContextSelections } from '@/app/(dashboard)/notebooks/[id]/page'
+import type { ContextMode } from '@/app/(dashboard)/notebooks/[id]/page'
 
 // Live streaming step surfaced to the UI flow indicator. Mirrors the backend
 // `event: status` step values plus a few client-side phases.
@@ -38,18 +37,15 @@ export type StreamingStep =
 interface UseNotebookChatParams {
   notebookId: string
   sources: SourceListResponse[]
-  notes: NoteResponse[]
-  contextSelections: ContextSelections
+  contextSelections: Record<string, ContextMode>
 }
 
-export function useNotebookChat({ notebookId, sources, notes, contextSelections }: UseNotebookChatParams) {
+export function useNotebookChat({ notebookId, sources, contextSelections }: UseNotebookChatParams) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<NotebookChatMessage[]>([])
   const [isSending, setIsSending] = useState(false)
-  const [tokenCount, setTokenCount] = useState<number>(0)
-  const [charCount, setCharCount] = useState<number>(0)
   // Pending model override for when user changes model before a session exists
   const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(null)
   // Streaming progress for richer "flow" UI feedback. The backend emits
@@ -170,46 +166,13 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     }
   })
 
-  // Build context from sources and notes based on user selections
-  const buildContext = useCallback(async () => {
-    // Build context_config mapping IDs to selection modes
-    const context_config: { sources: Record<string, string>, notes: Record<string, string> } = {
-      sources: {},
-      notes: {}
-    }
-
-    // Map source selections
-    sources.forEach(source => {
-      const mode = contextSelections.sources[source.id]
-      if (mode === 'full') {
-        context_config.sources[source.id] = 'full content'
-      } else {
-        context_config.sources[source.id] = 'not in'
-      }
-    })
-
-    // Map note selections
-    notes.forEach(note => {
-      const mode = contextSelections.notes[note.id]
-      if (mode === 'full') {
-        context_config.notes[note.id] = 'full content'
-      } else {
-        context_config.notes[note.id] = 'not in'
-      }
-    })
-
-    // Call API to build context with actual content
-    const response = await chatApi.buildContext({
-      notebook_id: notebookId,
-      context_config
-    })
-
-    // Store token and char counts
-    setTokenCount(response.token_count)
-    setCharCount(response.char_count)
-
-    return response.context
-  }, [notebookId, sources, notes, contextSelections])
+  // What a question may search. The list of sources loads in pages, so the
+  // un-ticked ones are named and the server searches the rest of the notebook.
+  // With nothing ticked it gets no list and searches everything.
+  const excludedSourceIds = useMemo(() => {
+    const off = sources.filter(s => contextSelections[s.id] === 'off').map(s => s.id)
+    return off.length === sources.length ? undefined : off
+  }, [sources, contextSelections])
 
   // Send message (synchronous, no streaming)
   const sendMessage = useCallback(async (
@@ -257,8 +220,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     setIsSending(true)
 
     try {
-      // Build context and send message
-      const context = await buildContext()
       // Strip out empty fields so backend treats unset = no filter
       const hasSystem = !!domainFilter?.system
       const hasSpecialties = Array.isArray(domainFilter?.specialties) && (domainFilter?.specialties?.length ?? 0) > 0
@@ -273,7 +234,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
       const response = await chatApi.sendMessage({
         session_id: sessionId,
         message,
-        context,
+        excluded_source_ids: excludedSourceIds,
         model_override: modelOverride ?? (currentSession?.model_override ?? undefined),
         domain_filter: normalizedDomainFilter,
         verbosity: verbosity ?? undefined
@@ -310,7 +271,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     currentSessionId,
     currentSession,
     pendingModelOverride,
-    buildContext,
+    excludedSourceIds,
     refetchCurrentSession,
     queryClient,
     t
@@ -445,11 +406,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
         body: JSON.stringify({
           session_id: sessionId,
           message,
-          context: { sources: [], notes: [] },
-          // Ticked sources → scope retrieval to just those documents (speed + focus).
-          source_ids: sources
-            .filter(s => contextSelections.sources[s.id] === 'full')
-            .map(s => s.id),
+          excluded_source_ids: excludedSourceIds,
           model_override: modelOverride ?? (currentSession?.model_override ?? undefined),
           domain_filter: normalizedDomainFilter,
           verbosity: verbosity ?? undefined,
@@ -579,7 +536,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
       const response = await chatApi.regenerate({
         session_id: currentSessionId,
         assistant_message_id: assistantMessageId,
-        source_ids: sources.filter(s => contextSelections.sources[s.id] === 'full').map(s => s.id),
+        excluded_source_ids: excludedSourceIds,
         domain_filter: normalizedDomainFilter,
         verbosity: verbosity ?? undefined,
         model_override: currentSession?.model_override ?? undefined
@@ -645,18 +602,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     }
   }, [currentSessionId, updateSessionMutation])
 
-  // Update token/char counts when context selections change
-  useEffect(() => {
-    const updateContextCounts = async () => {
-      try {
-        await buildContext()
-      } catch (error) {
-        console.error('Error updating context counts:', error)
-      }
-    }
-    updateContextCounts()
-  }, [buildContext])
-
   return {
     // State
     sessions,
@@ -666,8 +611,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     isSending,
     streamingStep,
     loadingSessions,
-    tokenCount,
-    charCount,
     pendingModelOverride,
 
     // Actions

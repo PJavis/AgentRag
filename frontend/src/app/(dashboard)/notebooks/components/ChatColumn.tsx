@@ -1,20 +1,19 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect } from 'react'
 import { useNotebookChat } from '@/lib/hooks/useNotebookChat'
-import { useNotes } from '@/lib/hooks/use-notes'
 import { useChatStarters } from '@/lib/hooks/useChatStarters'
 import { ChatPanel } from '@/components/source/ChatPanel'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { Card, CardContent } from '@/components/ui/card'
 import { AlertCircle } from 'lucide-react'
-import { ContextSelections } from '../[id]/page'
+import type { ContextMode } from '../[id]/page'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceListResponse } from '@/lib/types/api'
 
 interface ChatColumnProps {
   notebookId: string
-  contextSelections: ContextSelections
+  contextSelections: Record<string, ContextMode>
   sources: SourceListResponse[]
   sourcesLoading: boolean
   pendingMessage?: { text: string; id: number } | null
@@ -24,14 +23,10 @@ interface ChatColumnProps {
 export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoading, pendingMessage, onPendingHandled }: ChatColumnProps) {
   const { t } = useTranslation()
 
-  // Fetch notes for this notebook
-  const { data: notes = [], isLoading: notesLoading } = useNotes(notebookId)
-
   // Initialize notebook chat hook
   const chat = useNotebookChat({
     notebookId,
     sources,
-    notes,
     contextSelections
   })
 
@@ -40,35 +35,6 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
     id: notebookId,
     enabled: chat.messages.length === 0,
   })
-
-  // Calculate context stats for indicator
-  const contextStats = useMemo(() => {
-    let sourcesFull = 0
-    let notesCount = 0
-
-    // Count sources by mode
-    sources.forEach(source => {
-      const mode = contextSelections.sources[source.id]
-      if (mode === 'full') {
-        sourcesFull++
-      }
-    })
-
-    // Count notes that are included (not 'off')
-    notes.forEach(note => {
-      const mode = contextSelections.notes[note.id]
-      if (mode === 'full') {
-        notesCount++
-      }
-    })
-
-    return {
-      sourcesFull,
-      notesCount,
-      tokenCount: chat.tokenCount,
-      charCount: chat.charCount
-    }
-  }, [sources, notes, contextSelections, chat.tokenCount, chat.charCount])
 
   // Watch parent-supplied pending message (e.g. "Tóm tắt nhanh" click in
   // SourcesColumn) and dispatch it through the chat hook. The `id` field is a
@@ -81,8 +47,7 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingMessage?.id])
 
-  // Show loading state while sources/notes are being fetched
-  if (sourcesLoading || notesLoading) {
+  if (sourcesLoading) {
     return (
       <Card className="h-full flex flex-col">
         <CardContent className="flex-1 flex items-center justify-center">
@@ -93,7 +58,7 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
   }
 
   // Show error state if data fetch failed (unlikely but good to handle)
-  if (!sources && !notes) {
+  if (!sources) {
     return (
       <Card className="h-full flex flex-col">
         <CardContent className="flex-1 flex items-center justify-center">
@@ -115,7 +80,6 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       isStreaming={chat.isSending}
       streamingStep={chat.streamingStep}
       onCancelStreaming={chat.cancelStreaming}
-      contextIndicators={null}
       onSendMessage={(message, modelOverride, domainFilter, verbosity) => chat.sendMessageStreaming(message, modelOverride, domainFilter, verbosity)}
       onRegenerateMessage={(messageId, domainFilter, verbosity) => chat.regenerateMessage(messageId, domainFilter, verbosity)}
       onSendImageMessage={(message, file) => chat.sendImageMessage(message, file)}
@@ -128,7 +92,7 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       onUpdateSession={(sessionId, title) => chat.updateSession(sessionId, { title })}
       onDeleteSession={chat.deleteSession}
       loadingSessions={chat.loadingSessions}
-      notebookContextStats={contextStats}
+      searchScope={{ leftOut: sources.filter(s => contextSelections[s.id] === 'off').length, loaded: sources.length }}
       notebookId={notebookId}
       dynamicStarters={starters.starters}
       startersLoading={starters.isLoading}

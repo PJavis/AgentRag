@@ -6,10 +6,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { Bot, Send, Loader2, FileText, Lightbulb, StickyNote, Clock, RefreshCcw, Paperclip, X, Square, AlertTriangle } from 'lucide-react'
+import { Bot, Send, Loader2, Clock, RefreshCcw, Paperclip, X, Square, AlertTriangle } from 'lucide-react'
 import {
   SourceChatMessage,
-  SourceChatContextIndicator,
   BaseChatSession,
   DomainFilterValue,
   Citation,
@@ -34,17 +33,9 @@ import type { StreamingStep } from '@/lib/hooks/useNotebookChat'
 // defeat AnswerMarkdown's memo for every message without citations.
 const EMPTY_CITATIONS: Citation[] = []
 
-interface NotebookContextStats {
-  sourcesFull: number
-  notesCount: number
-  tokenCount?: number
-  charCount?: number
-}
-
 interface ChatPanelProps {
   messages: SourceChatMessage[]
   isStreaming: boolean
-  contextIndicators: SourceChatContextIndicator | null
   onSendMessage: (
     message: string,
     modelOverride?: string,
@@ -70,8 +61,8 @@ interface ChatPanelProps {
   // Generic props for reusability
   title?: string
   contextType?: 'source' | 'notebook'
-  // Notebook context stats (for notebook chat)
-  notebookContextStats?: NotebookContextStats
+  // Which sources a question searches (notebook chat)
+  searchScope?: { leftOut: number; loaded: number }
   // Notebook ID for saving notes
   notebookId?: string
   // Live streaming step for inline flow indicator (mirrors backend status steps)
@@ -86,7 +77,6 @@ interface ChatPanelProps {
 export function ChatPanel({
   messages,
   isStreaming,
-  contextIndicators,
   onSendMessage,
   onRegenerateMessage,
   onSendImageMessage,
@@ -101,7 +91,7 @@ export function ChatPanel({
   loadingSessions = false,
   title,
   contextType = 'source',
-  notebookContextStats,
+  searchScope,
   notebookId,
   streamingStep = 'idle',
   onCancelStreaming,
@@ -485,41 +475,9 @@ export function ChatPanel({
         </div>
       </ScrollArea>
 
-      {/* Context Indicators */}
-      {contextIndicators && (
-        <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 py-2">
-          <div className="flex flex-wrap gap-2 text-xs">
-            {contextIndicators.sources?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <FileText className="h-3 w-3" />
-                {contextIndicators.sources.length} {t('navigation.sources')}
-              </Badge>
-            )}
-            {contextIndicators.insights?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <Lightbulb className="h-3 w-3" />
-                {contextIndicators.insights.length} {contextIndicators.insights.length === 1 ? t('common.insight') : t('common.insights')}
-              </Badge>
-            )}
-            {contextIndicators.notes?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <StickyNote className="h-3 w-3" />
-                {contextIndicators.notes.length} {contextIndicators.notes.length === 1 ? t('common.note') : t('common.notes')}
-              </Badge>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Notebook Context Indicator */}
-      {notebookContextStats && (
+      {searchScope && (
         <div className="max-w-3xl mx-auto w-full px-4 sm:px-6">
-          <ContextIndicator
-            sourcesFull={notebookContextStats.sourcesFull}
-            notesCount={notebookContextStats.notesCount}
-            tokenCount={notebookContextStats.tokenCount}
-            charCount={notebookContextStats.charCount}
-          />
+          <ContextIndicator {...searchScope} />
         </div>
       )}
 
@@ -644,8 +602,8 @@ export function ChatPanel({
                 size="icon"
                 variant="destructive"
                 className="h-9 w-9 flex-shrink-0 rounded-full"
-                title="Stop generating"
-                aria-label="Stop generating"
+                title={t('chat.stop')}
+                aria-label={t('chat.stop')}
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </Button>
@@ -730,10 +688,9 @@ function ThinkingIndicator({
           size="sm"
           className="h-6 px-2 text-xs gap-1"
           onClick={onCancel}
-          title="Stop generating"
         >
           <Square className="h-3 w-3 fill-current" />
-          Stop
+          {t('chat.stop')}
         </Button>
       )}
     </div>

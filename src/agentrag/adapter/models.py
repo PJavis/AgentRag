@@ -140,9 +140,9 @@ class ChatSessionWithMessagesResponse(ChatSessionResponse):
 class ExecuteChatRequest(BaseModel):
     session_id: str
     message: str
-    context: Any = None  # string (built context text) or dict — ignored, we do our own RAG
-    # Ticked source subset → restrict retrieval to these documents (speed + focus).
+    # What this turn may search: only these documents, or all but these.
     source_ids: list[str] | None = None
+    excluded_source_ids: list[str] | None = None
     model_override: str | None = None
     # S5 — UI dropdown override. {"system": "tim_mach", "specialties": [...]}
     domain_filter: dict[str, Any] | None = None
@@ -160,6 +160,7 @@ class RegenerateChatRequest(BaseModel):
     session_id: str
     assistant_message_id: str
     source_ids: list[str] | None = None  # as in ExecuteChatRequest
+    excluded_source_ids: list[str] | None = None
     domain_filter: dict[str, Any] | None = None
     verbosity: Literal["concise", "detailed"] | None = None
     model_override: str | None = None
@@ -174,6 +175,7 @@ class CreateSourceChatSessionRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     message: str
     model_override: str | None = None
+    verbosity: Literal["concise", "detailed"] | None = None
 
 
 # ── Search ────────────────────────────────────────────────────────────────────

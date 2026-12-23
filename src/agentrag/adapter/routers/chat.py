@@ -159,10 +159,13 @@ async def _resolve_turn_scope(
     notebook_id: str | None,
     document_title: str | None,
     source_ids: list[str] | None = None,
+    excluded_source_ids: list[str] | None = None,
 ) -> list[str] | None:
     """The document ids one chat turn may retrieve from. Fails CLOSED.
 
     - ticked sources → exactly those that still exist (none → [], never "all");
+    - un-ticked sources → the rest of the notebook. The web app sends these: it
+      loads the list in pages and does not know the sources further down;
     - a resolved filename hint → the notebook's documents with that title;
     - otherwise the whole notebook ([] for an empty notebook);
     - a lookup error → [] (search nothing) rather than None (search everything).
@@ -197,6 +200,8 @@ async def _resolve_turn_scope(
     except Exception:
         log.exception("notebook scope lookup failed; searching nothing")
         return []
+    if excluded_source_ids is not None:
+        return [d for d, _ in docs if d not in excluded_source_ids]
     if document_title:
         return [d for d, t in docs if t == document_title]
     return [d for d, _ in docs]
@@ -468,7 +473,8 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     # to leave the scope unset, i.e. search the whole corpus.
     from src.agentrag.retrieval.context import set_document_scope
 
-    set_document_scope(await _resolve_turn_scope(notebook_id, document_title, body.source_ids))
+    set_document_scope(await _resolve_turn_scope(
+        notebook_id, document_title, body.source_ids, body.excluded_source_ids))
 
     result: dict
     agent_failed = False
@@ -648,7 +654,8 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # Same isolation as a fresh turn (see execute_chat).
     from src.agentrag.retrieval.context import set_document_scope
 
-    turn_scope = await _resolve_turn_scope(notebook_id, document_title, body.source_ids)
+    turn_scope = await _resolve_turn_scope(
+        notebook_id, document_title, body.source_ids, body.excluded_source_ids)
     set_document_scope(turn_scope)
 
     result: dict | None = None
@@ -737,11 +744,6 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
         raise HTTPException(500, "Regenerate succeeded but final read failed")
 
 
-@notebook_router.post("/context")
-async def build_context(body: dict):
-    return {"context": "", "source_count": 0, "token_count": 0, "char_count": 0}
-
-
 @notebook_router.post("/execute-stream")
 async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     """SSE variant of /chat/execute. Emits `event: token` chunks for the
@@ -758,7 +760,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
 
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
     document_title: str | None = None
-    if not body.source_ids:
+    if not body.source_ids and body.excluded_source_ids is None:
         # No explicit selection → the single-doc filename hint may narrow the
         # turn to one notebook document.
         try:
@@ -767,7 +769,8 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             _log.exception("execute_chat_stream: _resolve_document_hint failed")
     # Ticked sources / filename hint / whole notebook, by document id. Fails
     # closed: ticked-but-deleted sources or a lookup error search nothing.
-    turn_scope = await _resolve_turn_scope(notebook_id, document_title, body.source_ids)
+    turn_scope = await _resolve_turn_scope(
+        notebook_id, document_title, body.source_ids, body.excluded_source_ids)
     _summary_title = document_title or await _single_scope_title(turn_scope)
 
     history: list[dict] = []
@@ -986,6 +989,7 @@ async def send_message(
                 question=body.message,
                 history=history,
                 model=_picked_model(body.model_override),
+                verbosity=body.verbosity,
             )
         except Exception as exc:
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
@@ -1076,7 +1080,7 @@ _DIRECT_RAG_CACHE: TTLCache[str, tuple] = TTLCache(maxsize=512, ttl=300)
 
 
 def _direct_rag_cache_key(
-    question: str, history: list[dict], model: str | None = None
+    question: str, history: list[dict], model: str | None = None, verbosity: str | None = None
 ) -> str:
     h = hashlib.sha256()
     h.update((question or "").strip().lower().encode("utf-8"))
@@ -1085,7 +1089,7 @@ def _direct_rag_cache_key(
 
     h.update(json.dumps(get_document_scope()).encode("utf-8"))
     h.update(b"|")
-    h.update((model or "").encode("utf-8"))
+    h.update(f"{model or ''}|{verbosity or ''}".encode("utf-8"))
     h.update(b"|")
     # Include last 2 turns so multi-turn refinements still work
     for m in (history or [])[-2:]:
@@ -1098,6 +1102,7 @@ async def _direct_rag(
     question: str,
     history: list[dict],
     model: str | None = None,
+    verbosity: str | None = None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
     """Answer from the turn's document scope: (answer, citations, highlights, tool_trace).
 
@@ -1106,13 +1111,13 @@ async def _direct_rag(
     a failure is never cached."""
     from src.agentrag.agent.service import BUSY_MESSAGE
 
-    cache_key = _direct_rag_cache_key(question, history, model)
+    cache_key = _direct_rag_cache_key(question, history, model, verbosity)
     cached = _DIRECT_RAG_CACHE.get(cache_key)
     if cached is not None:
         return cached
     try:
         async with asyncio.timeout(settings.AGENT_TOTAL_TIMEOUT_S):
-            payload = await _answer_from_document(question, history, model)
+            payload = await _answer_from_document(question, history, model, verbosity)
     except TimeoutError:
         raise TimeoutError(BUSY_MESSAGE) from None
     if not payload[0].strip():
@@ -1125,6 +1130,7 @@ async def _answer_from_document(
     question: str,
     history: list[dict],
     model: str | None,
+    verbosity: str | None = None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
     """Retrieve, then answer with a single LLM call. `hybrid_kg` retrieval lets
     StructMem entries enrich the context."""
@@ -1141,9 +1147,10 @@ async def _answer_from_document(
     from src.agentrag.services.llm_gateway import LLMGateway
 
     # Summary / "detailed" intent → pull a wider slice of the document and ask
-    # for a thorough multi-section answer instead of a terse reply.
+    # for a thorough multi-section answer instead of a terse reply. A length
+    # picked in the UI wins over the words of the question.
     q_low = (question or "").lower()
-    detailed = any(
+    detailed = verbosity == "detailed" if verbosity else any(
         k in q_low
         for k in (
             "tóm tắt", "summary", "summarize", "chi tiết", "tổng quan",

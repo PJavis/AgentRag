@@ -73,14 +73,14 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 1. **Page** (`notebooks/[id]/page.tsx`) fetches initial data, passes `notebookId` to `ChatColumn` component
 2. **Hook call** (`useNotebookChat()`):
    - Queries sessions for notebook via TanStack Query
-   - Sets up message state + context building logic
-   - Returns `{ messages, sendMessage(), setModelOverride() }`
+   - Sets up message state and works out which sources to leave out
+   - Returns `{ messages, sendMessageStreaming(), setModelOverride() }`
 3. **Component renders**: `ChatColumn` displays messages, text input
-4. **User sends message**: Component calls `sendMessage()` hook
+4. **User sends message**: Component calls `sendMessageStreaming()`
 5. **Hook execution**:
-   - Builds context from selected sources/notes via `buildContext()` helper
-   - Calls `chatApi.sendMessage()` (from API module)
    - Client-side optimistic update: adds message to local state before response
+   - Posts to `/api/chat/execute-stream` with the un-ticked sources (`excluded_source_ids`); the list loads in pages, so the ticked ones are not all known here
+   - Falls back to `chatApi.sendMessage()` when no stream starts
 6. **Backend response** arrives, TanStack Query updates cache
 7. **Cache invalidation** on other source/note mutations ensures stale UI refreshes
 

@@ -16,8 +16,6 @@ export const esES = {
     system: "Sistema",
     selected: "seleccionados",
     loading: "Cargando...",
-    note: "Nota",
-    insight: "Análisis",
     newSource: "Nueva fuente",
     newNotebook: "Nuevo cuaderno",
     language: "Idioma",
@@ -337,6 +335,9 @@ export const esES = {
     maxFilesAllowed: "Máximo {count} archivos permitidos por lote",
   },
   chat: {
+    stop: "Detener",
+    searchesAll: "Busca en todo el cuaderno",
+    searchesWithout: "Busca en el cuaderno sin {count} fuente(s) desmarcada(s)",
     steps: {
       thinking: "Pensando…",
       replying: "Respondiendo…",

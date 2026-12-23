@@ -20,11 +20,6 @@ import { FileText, StickyNote, MessageSquare } from 'lucide-react'
 
 export type ContextMode = 'off' | 'full'
 
-export interface ContextSelections {
-  sources: Record<string, ContextMode>
-  notes: Record<string, ContextMode>
-}
-
 export default function NotebookPage() {
   const { t } = useTranslation()
   const params = useParams()
@@ -53,10 +48,7 @@ export default function NotebookPage() {
   const [mobileActiveTab, setMobileActiveTab] = useState<'sources' | 'notes' | 'chat'>('chat')
 
   // Context selection state
-  const [contextSelections, setContextSelections] = useState<ContextSelections>({
-    sources: {},
-    notes: {}
-  })
+  const [contextSelections, setContextSelections] = useState<Record<string, ContextMode>>({})
 
   // Cross-column quick-action: SourcesColumn → ChatColumn message dispatch.
   // Counter id forces useEffect re-fire even when same source summarized twice.
@@ -74,41 +66,14 @@ export default function NotebookPage() {
   useEffect(() => {
     if (sources && sources.length > 0) {
       setContextSelections(prev => {
-        const newSourceSelections = { ...prev.sources }
+        const next = { ...prev }
         sources.forEach(source => {
-          newSourceSelections[source.id] ??= 'full'
+          next[source.id] ??= 'full'
         })
-        return { ...prev, sources: newSourceSelections }
+        return next
       })
     }
   }, [sources])
-
-  useEffect(() => {
-    if (notes && notes.length > 0) {
-      setContextSelections(prev => {
-        const newNoteSelections = { ...prev.notes }
-        notes.forEach(note => {
-          // Only set default if not already set
-          if (!(note.id in newNoteSelections)) {
-            // Notes default to 'full'
-            newNoteSelections[note.id] = 'full'
-          }
-        })
-        return { ...prev, notes: newNoteSelections }
-      })
-    }
-  }, [notes])
-
-  // Handler to update context selection
-  const handleContextModeChange = (itemId: string, mode: ContextMode, type: 'source' | 'note') => {
-    setContextSelections(prev => ({
-      ...prev,
-      [type === 'source' ? 'sources' : 'notes']: {
-        ...(type === 'source' ? prev.sources : prev.notes),
-        [itemId]: mode
-      }
-    }))
-  }
 
   if (notebookLoading) {
     return (
@@ -137,8 +102,8 @@ export default function NotebookPage() {
       notebookId={notebookId}
       notebookName={notebook.name}
       onRefresh={refetchSources}
-      contextSelections={contextSelections.sources}
-      onContextModeChange={(sourceId, mode) => handleContextModeChange(sourceId, mode, 'source')}
+      contextSelections={contextSelections}
+      onContextModeChange={(sourceId, mode) => setContextSelections(prev => ({ ...prev, [sourceId]: mode }))}
       onQuickSummary={handleQuickSummary}
       hasNextPage={hasNextPage}
       isFetchingNextPage={isFetchingNextPage}
@@ -150,8 +115,6 @@ export default function NotebookPage() {
       notes={notes}
       isLoading={notesLoading}
       notebookId={notebookId}
-      contextSelections={contextSelections.notes}
-      onContextModeChange={(noteId, mode) => handleContextModeChange(noteId, mode, 'note')}
     />
   )
   const chatColumn = (

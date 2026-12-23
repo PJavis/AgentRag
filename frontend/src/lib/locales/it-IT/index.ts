@@ -16,8 +16,6 @@ export const itIT = {
     system: "Sistema",
     selected: "selezionati",
     loading: "Caricamento...",
-    note: "Nota",
-    insight: "Approfondimento",
     newSource: "Nuova fonte",
     newNotebook: "Nuovo quaderno",
     language: "Lingua",
@@ -337,6 +335,9 @@ export const itIT = {
     maxFilesAllowed: "Massimo {count} file consentiti per batch",
   },
   chat: {
+    stop: "Ferma",
+    searchesAll: "Cerca in tutto il quaderno",
+    searchesWithout: "Cerca nel quaderno senza {count} fonte/i deselezionate",
     steps: {
       thinking: "Sto pensando…",
       replying: "Sto rispondendo…",

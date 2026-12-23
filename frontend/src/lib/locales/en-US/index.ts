@@ -16,8 +16,6 @@ export const enUS = {
     system: "System",
     selected: "selected",
     loading: "Loading...",
-    note: "Note",
-    insight: "Insight",
     newSource: "New Source",
     newNotebook: "New Notebook",
     language: "Language",
@@ -337,6 +335,9 @@ export const enUS = {
     maxFilesAllowed: "Maximum {count} files allowed per batch",
   },
   chat: {
+    stop: "Stop",
+    searchesAll: "Searches the whole notebook",
+    searchesWithout: "Searches the notebook without {count} unselected source(s)",
     steps: {
       thinking: "Thinking…",
       replying: "Replying…",

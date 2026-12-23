@@ -82,7 +82,8 @@ Inbound the adapter calls into:
    the agent's DETAILED path; whole-doc summaries route to
    `SummaryService.iter_sections()` (map-reduce over every page, streamed live).
 6. Scope isolation: `retrieval.context.set_document_scope(...)` restricts
-   retrieval to the notebook's (or ticked `source_ids`) documents —
+   retrieval to the notebook's documents, to the ticked ones (`source_ids`) or
+   to all but the un-ticked ones (`excluded_source_ids`, what the web app sends) —
    NotebookLM-style; prevents cross-notebook leakage.
 7. `agent.chat()` / `agent.chat_stream()`; append the assistant turn with
    `citations`, `tool_trace`, `timings_ms`, `reasoning_path`, etc.; generate +
@@ -90,8 +91,8 @@ Inbound the adapter calls into:
 
 **Source-isolated chat** (`POST /on/api/sources/{id}/chat/sessions/{sid}/messages`):
 Bypasses the agent and uses `_direct_rag()` — `ElasticsearchRetriever.search()`
-(mode `hybrid_kg` when `STRUCTMEM_ENABLED` else `hybrid`) with strict
-client-side filter to the source's `document_title`, numbered `[n]` context
+(mode `hybrid_kg` when `STRUCTMEM_ENABLED` else `hybrid`) restricted to the
+source by its document id, numbered `[n]` context
 blocks, then a single `LLMGateway.json_response` returning `{answer, highlights}`.
 Streamed word-by-word over NDJSON; results cached 5 min in a `TTLCache`. Strict
 per-document isolation is the whole point of this path.

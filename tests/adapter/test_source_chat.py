@@ -26,7 +26,8 @@ def ask(monkeypatch):
     hits: list[dict] = []
 
     class _Retriever:
-        async def search(self, **_kw):
+        async def search(self, **kw):
+            ask_.searches.append(kw)
             return {"results": hits}
 
     class _Gateway:
@@ -38,13 +39,13 @@ def ask(monkeypatch):
     monkeypatch.setattr(elasticsearch_retriever, "ElasticsearchRetriever", _Retriever)
     monkeypatch.setattr(llm_gateway, "LLMGateway", _Gateway)
 
-    async def ask_(score, model=None):
+    async def ask_(score, model=None, **kw):
         hits[:] = [] if score is None else [
             {"content_hash": "h", "document_title": "d", "content": "x", "rerank_score": score}]
-        answer, citations, _highlights, _trace = await chat._direct_rag(QUESTION, [], model)
+        answer, citations, _highlights, _trace = await chat._direct_rag(QUESTION, [], model, **kw)
         return answer, citations
 
-    ask_.calls, ask_.replies, ask_.delay = [], [], 0
+    ask_.calls, ask_.searches, ask_.replies, ask_.delay = [], [], [], 0
     yield ask_
     chat._DIRECT_RAG_CACHE.clear()
 
@@ -89,6 +90,14 @@ async def test_each_picked_model_answers_for_itself(ask):
     assert (await ask(0.9))[0] == "by default"
     assert (await ask(0.9, model="deepseek-v4-pro"))[0] == "by pick"  # not the cached one
     assert [c["model"] for c in ask.calls] == [None, "deepseek-v4-pro"]
+
+
+async def test_the_picked_length_decides_how_much_is_read_and_written(ask):
+    ask.replies = ["ngắn", "dài"]
+    assert (await ask(0.9))[0] == "ngắn"
+    assert (await ask(0.9, verbosity="detailed"))[0] == "dài"  # not the cached short one
+    assert [s["top_k"] for s in ask.searches] == [12, 30]
+    assert ["DETAILED request" in c["system_prompt"] for c in ask.calls] == [False, True]
 
 
 @pytest.mark.needs_postgres

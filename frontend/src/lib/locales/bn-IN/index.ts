@@ -16,8 +16,6 @@ export const bnIN = {
     system: "সিস্টেম",
     selected: "নির্বাচিত",
     loading: "লোড হচ্ছে...",
-    note: "নোট",
-    insight: "অন্তর্দৃষ্টি",
     newSource: "নতুন উৎস",
     newNotebook: "নতুন নোটবুক",
     language: "ভাষা",
@@ -337,6 +335,9 @@ export const bnIN = {
     maxFilesAllowed: "ব্যাচে সর্বোচ্চ {count}টি ফাইল অনুমোদিত",
   },
   chat: {
+    stop: "থামান",
+    searchesAll: "পুরো নোটবুকে খোঁজা হয়",
+    searchesWithout: "বাদ দেওয়া {count}টি উৎস ছাড়া নোটবুকে খোঁজা হয়",
     steps: {
       thinking: "ভাবছি…",
       replying: "উত্তর দিচ্ছি…",

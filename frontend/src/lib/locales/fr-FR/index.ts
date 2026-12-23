@@ -16,8 +16,6 @@ export const frFR = {
     system: "Système",
     selected: "sélectionnés",
     loading: "Chargement...",
-    note: "Note",
-    insight: "Aperçu",
     newSource: "Nouvelle Source",
     newNotebook: "Nouveau Carnet",
     language: "Langue",
@@ -337,6 +335,9 @@ export const frFR = {
     maxFilesAllowed: "Maximum {count} fichiers autorisés par lot",
   },
   chat: {
+    stop: "Arrêter",
+    searchesAll: "Recherche dans tout le carnet",
+    searchesWithout: "Recherche dans le carnet sans {count} source(s) désélectionnée(s)",
     steps: {
       thinking: "Réflexion…",
       replying: "Réponse en cours…",

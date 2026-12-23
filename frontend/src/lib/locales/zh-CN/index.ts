@@ -16,8 +16,6 @@ export const zhCN = {
     system: "系统",
     selected: "已选择",
     loading: "加载中...",
-    note: "笔记",
-    insight: "洞察",
     newSource: "新建来源",
     newNotebook: "新建笔记本",
     language: "语言",
@@ -337,6 +335,9 @@ export const zhCN = {
     maxFilesAllowed: "每批最多允许 {count} 个文件",
   },
   chat: {
+    stop: "停止",
+    searchesAll: "搜索整个笔记本",
+    searchesWithout: "搜索笔记本，不含 {count} 个未选来源",
     steps: {
       thinking: "思考中…",
       replying: "回复中…",

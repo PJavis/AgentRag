@@ -11,7 +11,6 @@ import { mergeServerMessages, dropClientFailures } from '@/lib/utils/chat-errors
 import {
   SourceChatSession,
   SourceChatMessage,
-  SourceChatContextIndicator,
   CreateSourceChatSessionRequest,
   UpdateSourceChatSessionRequest
 } from '@/lib/types/api'
@@ -22,7 +21,6 @@ export function useSourceChat(sourceId: string) {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<SourceChatMessage[]>([])
   const [isStreaming, setIsStreaming] = useState(false)
-  const [contextIndicators, setContextIndicators] = useState<SourceChatContextIndicator | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
 
   // Fetch sessions
@@ -105,7 +103,11 @@ export function useSourceChat(sourceId: string) {
   })
 
   // Send message with streaming
-  const sendMessage = useCallback(async (message: string, modelOverride?: string) => {
+  const sendMessage = useCallback(async (
+    message: string,
+    modelOverride?: string,
+    verbosity?: 'concise' | 'detailed' | null
+  ) => {
     let sessionId = currentSessionId
 
     // Auto-create session if none exists
@@ -144,7 +146,8 @@ export function useSourceChat(sourceId: string) {
     try {
       const response = await sourceChatApi.sendMessage(sourceId, sessionId, {
         message,
-        model_override: modelOverride
+        model_override: modelOverride,
+        verbosity: verbosity ?? undefined
       }, abortController.signal)
 
       if (!response) {
@@ -167,9 +170,7 @@ export function useSourceChat(sourceId: string) {
             try {
               const data = JSON.parse(line)
               
-              // Backend emits either `ai_message` (canonical) or `ai` (legacy).
-              // Treat both as streaming-chunk events.
-              if (data.type === 'ai_message' || data.type === 'ai') {
+              if (data.type === 'ai') {
                 // Create AI message on first content chunk to avoid empty bubble
                 if (!aiMessage) {
                   aiMessage = {
@@ -191,8 +192,6 @@ export function useSourceChat(sourceId: string) {
               } else if (data.type === 'user') {
                 // Backend echoes the user message; we already added it
                 // optimistically — nothing to do here.
-              } else if (data.type === 'context_indicators') {
-                setContextIndicators(data.data)
               } else if (data.type === 'context') {
                 // Source chat streams citations + follow-ups on the final context
                 // event. Attach to the AI message so inline [n] render as hover-cards
@@ -272,7 +271,6 @@ export function useSourceChat(sourceId: string) {
   // Switch session
   const switchSession = useCallback((sessionId: string) => {
     setCurrentSessionId(sessionId)
-    setContextIndicators(null)
   }, [])
 
   // Create session
@@ -297,7 +295,6 @@ export function useSourceChat(sourceId: string) {
     currentSessionId,
     messages,
     isStreaming,
-    contextIndicators,
     loadingSessions,
     
     // Actions

@@ -16,8 +16,6 @@ export const zhTW = {
     system: "系統",
     selected: "已選擇",
     loading: "載入中...",
-    note: "筆記",
-    insight: "洞察",
     newSource: "新增來源",
     newNotebook: "新增筆記本",
     language: "語言",
@@ -337,6 +335,9 @@ export const zhTW = {
     maxFilesAllowed: "每批最多允許 {count} 個檔案",
   },
   chat: {
+    stop: "停止",
+    searchesAll: "搜尋整個筆記本",
+    searchesWithout: "搜尋筆記本，不含 {count} 個未選來源",
     steps: {
       thinking: "思考中…",
       replying: "回覆中…",

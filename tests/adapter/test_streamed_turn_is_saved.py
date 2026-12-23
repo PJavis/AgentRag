@@ -153,3 +153,20 @@ async def test_the_pipeline_does_not_guess(turn, router_guess, monkeypatch):
     await turn(_frame("done"))
     assert router_guess == []
     assert [entry for entry in turn.log if entry[0] == "filters"] == [("filters", None)]
+
+
+async def test_left_out_sources_reach_the_search_and_stop_the_name_hint(turn, monkeypatch):
+    asked = []
+
+    async def scope(*args):
+        asked.append(args)
+        return []
+
+    async def hint(*_a):
+        asked.append("hint")
+
+    monkeypatch.setattr(chat, "_resolve_turn_scope", scope)
+    monkeypatch.setattr(chat, "_resolve_document_hint", hint)
+    await turn(_frame("done"), excluded_source_ids=["a"])
+    await turn(_frame("done"), excluded_source_ids=[])  # everything ticked is a choice too
+    assert asked == [(None, None, None, ["a"]), (None, None, None, [])]

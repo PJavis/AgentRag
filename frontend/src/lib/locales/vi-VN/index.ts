@@ -16,8 +16,6 @@ export const viVN = {
     system: "Theo hệ thống",
     selected: "đã chọn",
     loading: "Đang tải...",
-    note: "Ghi chú",
-    insight: "Phân tích",
     newSource: "Tài liệu mới",
     newNotebook: "Notebook mới",
     language: "Ngôn ngữ",
@@ -337,6 +335,9 @@ export const viVN = {
     maxFilesAllowed: "Tối đa {count} tệp mỗi lần",
   },
   chat: {
+    stop: "Dừng",
+    searchesAll: "Tìm trong toàn bộ notebook",
+    searchesWithout: "Tìm trong notebook, trừ {count} tài liệu đã bỏ chọn",
     steps: {
       thinking: "Đang suy nghĩ…",
       replying: "Đang trả lời…",

@@ -16,8 +16,6 @@ export const ptBR = {
     system: "Sistema",
     selected: "selecionados",
     loading: "Carregando...",
-    note: "Nota",
-    insight: "Insight",
     newSource: "Nova Fonte",
     newNotebook: "Novo Caderno",
     language: "Idioma",
@@ -337,6 +335,9 @@ export const ptBR = {
     maxFilesAllowed: "Máximo de {count} arquivos permitidos por lote",
   },
   chat: {
+    stop: "Parar",
+    searchesAll: "Pesquisa em todo o caderno",
+    searchesWithout: "Pesquisa no caderno sem {count} fonte(s) desmarcada(s)",
     steps: {
       thinking: "Pensando…",
       replying: "Respondendo…",

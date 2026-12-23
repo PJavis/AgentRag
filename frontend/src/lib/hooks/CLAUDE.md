@@ -21,7 +21,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh
 - **SSE streaming pattern**: `useAsk` manually parses newline-delimited JSON from `/api/search/ask`; handles incomplete buffers
 - **Status polling**: `useSourceStatus` auto-refetches every 2s while `status === 'running' | 'queued' | 'new'`
-- **Context building**: `useNotebookChat.buildContext()` assembles selected sources + notes with token/char counts
+- **What a question searches**: `useNotebookChat` sends the un-ticked sources; the server searches the rest of the notebook, also what the page has not loaded. Notes are not searched
 - **i18n pattern**: `useTranslation` returns standard react-i18next `t` function; access translations via `t('section.key')`
 
 ## Key Dependencies

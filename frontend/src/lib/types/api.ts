@@ -176,15 +176,8 @@ export interface SourceChatMessage {
   error?: string | null
 }
 
-export interface SourceChatContextIndicator {
-  sources: string[]
-  insights: string[]
-  notes: string[]
-}
-
 export interface SourceChatSessionWithMessages extends SourceChatSession {
   messages: SourceChatMessage[]
-  context_indicators?: SourceChatContextIndicator
 }
 
 export interface CreateSourceChatSessionRequest {
@@ -201,6 +194,7 @@ export interface UpdateSourceChatSessionRequest {
 export interface SendMessageRequest {
   message: string
   model_override?: string
+  verbosity?: 'concise' | 'detailed'
 }
 
 export interface SourceChatStreamEvent {
@@ -326,28 +320,9 @@ export interface DomainFilterValue {
 export interface SendNotebookChatMessageRequest {
   session_id: string
   message: string
-  context: {
-    sources: Array<Record<string, unknown>>
-    notes: Array<Record<string, unknown>>
-  }
+  excluded_source_ids?: string[]
   model_override?: string
   domain_filter?: DomainFilterValue | null
   verbosity?: 'concise' | 'detailed' | null
 }
 
-export interface BuildContextRequest {
-  notebook_id: string
-  context_config: {
-    sources: Record<string, string>
-    notes: Record<string, string>
-  }
-}
-
-export interface BuildContextResponse {
-  context: {
-    sources: Array<Record<string, unknown>>
-    notes: Array<Record<string, unknown>>
-  }
-  token_count: number
-  char_count: number
-}

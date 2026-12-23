@@ -16,8 +16,6 @@ export const jaJP = {
     system: "システム",
     selected: "選択中",
     loading: "読み込み中...",
-    note: "ノート",
-    insight: "インサイト",
     newSource: "新規ソース",
     newNotebook: "新規ノートブック",
     language: "言語",
@@ -337,6 +335,9 @@ export const jaJP = {
     maxFilesAllowed: "一括処理は最大{count}件までです",
   },
   chat: {
+    stop: "停止",
+    searchesAll: "ノートブック全体を検索します",
+    searchesWithout: "選択を外した {count} 件のソースを除いて検索します",
     steps: {
       thinking: "考えています…",
       replying: "返信しています…",

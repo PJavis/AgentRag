@@ -6,8 +6,6 @@ import {
   UpdateNotebookChatSessionRequest,
   SendNotebookChatMessageRequest,
   NotebookChatMessage,
-  BuildContextRequest,
-  BuildContextResponse,
   DomainFilterValue,
 } from '@/lib/types/api'
 
@@ -75,7 +73,7 @@ export const chatApi = {
   regenerate: async (data: {
     session_id: string
     assistant_message_id: string
-    source_ids: string[]
+    excluded_source_ids?: string[]
     domain_filter?: DomainFilterValue | null
     verbosity?: 'concise' | 'detailed' | null
     model_override?: string
@@ -85,14 +83,6 @@ export const chatApi = {
       messages: NotebookChatMessage[]
     }>(
       `/chat/regenerate`,
-      data
-    )
-    return response.data
-  },
-
-  buildContext: async (data: BuildContextRequest) => {
-    const response = await apiClient.post<BuildContextResponse>(
-      `/chat/context`,
       data
     )
     return response.data

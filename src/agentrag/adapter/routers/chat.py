@@ -1570,17 +1570,14 @@ async def submit_chat_feedback(body: dict, request: Request):
             import uuid as _uuid
 
             from src.agentrag.common.langfuse_client import score_trace
+            from src.agentrag.database.models import ChatMessage as _MessageRow
 
             async with AsyncSessionLocal() as s2:
-                msg = (
-                    await s2.execute(
-                        select(ChatMessage).where(ChatMessage.id == _uuid.UUID(str(turn_id)))
-                    )
-                ).scalar_one_or_none()
+                msg = await s2.get(_MessageRow, _uuid.UUID(str(turn_id)))
             trace_id = (msg.extra_metadata or {}).get("langfuse_trace_id") if msg else None
             score_trace(trace_id, name="user_feedback", value=float(rating_int), comment=body.get("comment"))
     except Exception:
-        pass
+        logger.warning("could not send the rating of turn %s to Langfuse", turn_id, exc_info=True)
     # Emit activity event so feedback shows up in user's activity feed.
     try:
         from src.agentrag.observability.activity import record_event

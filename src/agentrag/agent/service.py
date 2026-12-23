@@ -135,15 +135,26 @@ LOW_RELEVANCE_RULE = (
 )
 
 
+# Same shape the UI links ([n] not followed by "(", i.e. not a markdown link).
+_CITATION_MARKER_RE = re.compile(r"[ \t]*\[\d{1,3}\](?!\()")
+# Up to a full stop or the end of the line. Markers written after the full stop
+# belong to the sentence before them.
+_SENTENCE_RE = re.compile(rf"""[^\n]+?(?:[.!?…][*_)"”]*(?:{_CITATION_MARKER_RE.pattern})*(?=\s|$)|$)""", re.MULTILINE)
+
+
 def _should_drop_abstention_citations(answer: str, packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
     """A clean abstention over thin context should cite nothing — drop the
     distractor citations so the refusal is clean. Same trigger as the
-    LOW_RELEVANCE_RULE that asked for it."""
-    return _has_uncertainty(answer or "") and _low_relevance(packed_context, floor)
-
-
-# Same shape the UI links ([n] not followed by "(", i.e. not a markdown link).
-_CITATION_MARKER_RE = re.compile(r"[ \t]*\[\d{1,3}\](?!\()")
+    LOW_RELEVANCE_RULE that asked for it. An answer that states something with a
+    source and only adds what is missing is not a refusal: it keeps them."""
+    return (
+        _has_uncertainty(answer or "")
+        and _low_relevance(packed_context, floor)
+        and not any(
+            _CITATION_MARKER_RE.search(sentence) and not _has_uncertainty(sentence)
+            for sentence in _SENTENCE_RE.findall(answer)
+        )
+    )
 
 
 def _strip_citation_markers(answer: str) -> str:

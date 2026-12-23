@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from src.agentrag.agent import graph_service as gs
 from src.agentrag.agent.service import _strip_citation_markers
 
@@ -45,3 +47,27 @@ def test_strip_leaves_markdown_links_and_other_brackets():
         "Xem [tài liệu](http://x/1) và [Hình 2]."
     assert _strip_citation_markers("Không tìm thấy [12] trong tài liệu.") == "Không tìm thấy trong tài liệu."
     assert _strip_citation_markers("Câu một [1].\nCâu hai [2]") == "Câu một.\nCâu hai"
+
+
+@pytest.mark.parametrize("answer", [
+    # A summary scores low against every passage, and may say what is missing.
+    "## Tổng quan\nInsulin khởi đầu 10 đơn vị [1].\n\n## Trẻ em\nLiều cho trẻ em không được đề cập trong tài liệu.",
+    "Liều khởi đầu là 10 đơn vị. [1] Liều cho trẻ em không được đề cập trong tài liệu.",
+    "**Liều khởi đầu là 10 đơn vị.** [1][2] Liều cho trẻ em không được đề cập trong tài liệu [3].",
+    "- Người lớn: 10 đơn vị [1]\n- Trẻ em: không có thông tin",
+])
+def test_a_sourced_answer_that_mentions_a_gap_keeps_its_sources(monkeypatch, answer):
+    out = _ground(answer, _THIN, monkeypatch)
+    assert out["citations"]
+    assert out.get("answer", answer) == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "Tài liệu không có thông tin về vấn đề này. [1][5]",
+    "Tài liệu không có thông tin về vấn đề này [1].\nKhông tìm thấy liều cho trẻ em. [2]",
+    "Tài liệu không có thông tin. Vui lòng hỏi bác sĩ.",
+])
+def test_a_refusal_in_any_form_cites_nothing(monkeypatch, answer):
+    out = _ground(answer, _THIN, monkeypatch)
+    assert out["citations"] == []
+    assert "[" not in out["answer"]

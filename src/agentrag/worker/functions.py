@@ -126,9 +126,14 @@ async def chat_memory(
     turn_timestamp: str,
 ) -> None:
     """Extract dual-perspective memory entries from a chat turn and trigger consolidation if needed."""
+    from src.agentrag.chat.history import ConversationStore
     from src.agentrag.chat.structmem import ChatMemoryService
     from src.agentrag.config import settings
 
+    store = ConversationStore()
+    if await store.get_conversation(conversation_id) is None:
+        logger.info("chat_memory: conversation %s was deleted; skipped", conversation_id)
+        return
     svc = ChatMemoryService()
     await svc.process_turn(
         conversation_id=conversation_id,
@@ -145,3 +150,6 @@ async def chat_memory(
             count,
         )
         await svc.consolidate(conversation_id)
+    if await store.get_conversation(conversation_id) is None:
+        # Deleted while this job ran: remove what it just wrote.
+        await store.purge_artifacts([conversation_id])

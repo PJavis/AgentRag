@@ -38,6 +38,15 @@ def image_dir_for(title: str) -> Path:
     return Path(settings.IMAGE_STORAGE_DIR) / re.sub(r"[^\w\-]", "_", title)[:80]
 
 
+def delete_original(document_id: str) -> None:
+    """Remove the uploaded file kept for "Open original":
+    `<ORIGINALS_DIR>/<document id>.<ext>`."""
+    if not settings.ORIGINALS_DIR:
+        return
+    for path in Path(settings.ORIGINALS_DIR).glob(f"{uuid.UUID(document_id)}*"):
+        path.unlink(missing_ok=True)
+
+
 @dataclass(frozen=True)
 class PurgeRef:
     """What purging needs from a deleted Document row (read before the delete)."""

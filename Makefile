@@ -370,6 +370,12 @@ health:
 test:
 	uv run pytest -q
 
+# Give an existing account admin rights: make admin EMAIL=you@example.com
+# In docker: docker compose exec api python cli.py users make-admin <email>
+.PHONY: admin
+admin:
+	uv run python cli.py users make-admin "$(EMAIL)"
+
 # Separate database for tests that write rows; tests/conftest.py never uses the
 # app's own. Needs the postgres container up.
 .PHONY: test-db

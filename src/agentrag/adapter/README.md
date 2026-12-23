@@ -120,9 +120,9 @@ Read directly by this module (real names from `src/agentrag/config.py`):
 | `AUTH_ENABLED` | `True` | `auth.py` — `False` ⇒ anonymous identity, no token required |
 | `AUTH_ALLOW_SIGNUP` | `True` | `routers/auth.py` signup gate |
 | `OPEN_NOTEBOOK_PASSWORD` | `None` | legacy shared bearer password (still accepted) |
-| `JWT_SECRET` | `None` | JWT signing (auto-derived from PG creds in dev if unset) |
+| `JWT_SECRET` | `None` | JWT signing. Unset = a random secret created in `.cache/jwt_secret`; the api refuses to start if it can do neither |
 | `JWT_TTL_DAYS` | `7` | token lifetime |
-| `ADMIN_EMAILS` | `""` | comma-list auto-promoted to admin on signup/login |
+| `ADMIN_EMAILS` | `""` | comma-list promoted to admin on Google sign-in (verified address). Password accounts: `make admin EMAIL=...` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | `None` | Google OAuth |
 | `FRONTEND_URL` | `http://localhost:3000` | OAuth post-login redirect target |
 | `ADAPTER_ADMIN_TOKEN` | `None` | `X-Admin-Token` for `/admin/api/*` and admin activity |

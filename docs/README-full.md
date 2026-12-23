@@ -1427,7 +1427,7 @@ Cấu hình:
 ```env
 AUTH_ENABLED=true
 AUTH_ALLOW_SIGNUP=true                    # cho phép signup mở (false: chỉ admin tạo user)
-JWT_SECRET=<long-random-string>           # auto-derived ở dev nếu để trống
+JWT_SECRET=<long-random-string>           # để trống = tự sinh ngẫu nhiên vào .cache/jwt_secret
 JWT_TTL_DAYS=7
 
 GOOGLE_CLIENT_ID=

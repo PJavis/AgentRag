@@ -32,6 +32,7 @@ from src.agentrag.adapter.db import create_adapter_tables
 from src.agentrag.adapter.app import adapter
 from src.agentrag.adapter import admin as adapter_admin
 from src.agentrag.adapter.auth import RootAuthMiddleware
+from src.agentrag.adapter.auth_service import jwt_secret
 from src.agentrag.common.build_info import log_build_banner
 
 
@@ -42,6 +43,8 @@ async def lifespan(app: FastAPI):
     # error, so provenance has to be visible without anyone opening a doc.
     log_build_banner("api")
     validate_settings(settings)
+    if settings.AUTH_ENABLED:
+        jwt_secret()  # refuse to start without a usable signing secret
     await check_embedding_dims_at_startup(settings)
     init_langfuse()
     init_phoenix()

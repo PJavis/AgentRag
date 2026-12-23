@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import uuid
+from pathlib import Path
 from typing import Any
 
 from redis.asyncio import Redis
@@ -10,7 +13,14 @@ from sqlalchemy import delete, select
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import ChatMessage, Conversation
+from src.agentrag.database.models import ChatMessage, Conversation, EventLog
+
+logger = logging.getLogger(__name__)
+
+
+def chat_upload_dir(conversation_id: str) -> Path:
+    """Where the images attached to one chat are kept."""
+    return Path(settings.IMAGE_STORAGE_DIR) / "chat-uploads" / conversation_id
 
 
 class ConversationStore:
@@ -231,10 +241,43 @@ class ConversationStore:
             await session.execute(
                 delete(ChatMessage).where(ChatMessage.conversation_id == conversation_uuid)
             )
+            # The activity feed keeps the turn, not what was asked.
+            events = await session.execute(
+                select(EventLog).where(
+                    EventLog.target_kind == "conversation",
+                    EventLog.target_id == conversation_uuid,
+                )
+            )
+            for event in events.scalars():
+                event.payload = {k: v for k, v in (event.payload or {}).items() if k != "message"}
             await session.delete(conversation)
             await session.commit()
-        await self._delete_messages_cache(conversation_id)
+        await self.purge_artifacts([str(conversation_uuid)])
         return True
+
+    async def purge_artifacts(self, conversation_ids: list[str]) -> None:
+        """Delete what chats leave outside Postgres: cached messages, the facts
+        extracted from them (Elasticsearch) and attached images. Best effort;
+        call it after the rows are gone."""
+        if not conversation_ids:
+            return
+        for conversation_id in conversation_ids:
+            await self._delete_messages_cache(conversation_id)
+            shutil.rmtree(chat_upload_dir(conversation_id), ignore_errors=True)
+        try:
+            from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+
+            client = ElasticsearchStore().client
+            # Entries written in the last second are not searchable yet, and
+            # delete_by_query only sees what is.
+            await client.indices.refresh(index=settings.CHAT_MEMORY_INDEX, ignore_unavailable=True)
+            await client.delete_by_query(
+                index=settings.CHAT_MEMORY_INDEX,
+                body={"query": {"terms": {"conversation_id": conversation_ids}}},
+                conflicts="proceed", refresh=True, ignore_unavailable=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — the chat itself is already deleted
+            logger.warning("chat memory purge failed for %s: %s", conversation_ids, exc)
 
     async def list_conversations(self, limit: int = 20) -> list[dict[str, Any]]:
         async with AsyncSessionLocal() as session:

@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from src.agentrag.adapter import auth_service as auth_svc
+from src.agentrag.adapter.rate_limit import login_attempt_allowed
 from src.agentrag.config import settings
 
 router = APIRouter(prefix="/auth")
@@ -81,6 +82,8 @@ async def signup(body: SignupRequest):
 
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest):
+    if not await login_attempt_allowed(body.email):
+        raise HTTPException(429, "Too many attempts for this account. Try again in a minute.")
     user = await auth_svc.authenticate(body.email, body.password)
     if user is None:
         raise HTTPException(401, "Invalid email or password")

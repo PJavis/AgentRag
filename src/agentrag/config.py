@@ -449,7 +449,7 @@ class Settings(BaseSettings):
     # ── User auth (JWT) ────────────────────────────────────────────────────────
     AUTH_ENABLED: bool = True                   # require login if true (else open access)
     AUTH_ALLOW_SIGNUP: bool = True              # allow public signup
-    ADMIN_EMAILS: str = ""                      # comma-separated; matching emails auto-promoted on signup/login
+    ADMIN_EMAILS: str = ""                      # comma-separated; promoted on Google sign-in (password accounts: `make admin`)
     # Fallback model when AGENT_MODEL / EXTRACTION_MODEL returns "model not
     # found" at runtime (e.g. qwen-agentrag absent because finetune never
     # ran). Set blank to disable. Default = qwen2.5:7b-instruct, the base
@@ -458,7 +458,7 @@ class Settings(BaseSettings):
     # Ollama num_ctx override (default 8192 truncates long prompts silently).
     # 32768 = 32k tokens, fits qwen2.5 7B Q4 within 16GB VRAM.
     LLM_OLLAMA_NUM_CTX: int = 32768
-    JWT_SECRET: str | None = None               # signing secret; auto-derived in dev
+    JWT_SECRET: str | None = None               # signing secret; blank = random one kept in .cache/jwt_secret
     JWT_TTL_DAYS: int = 7
 
     # Google OAuth — leave blank to disable Google sign-in

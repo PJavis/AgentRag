@@ -30,7 +30,7 @@ from src.agentrag.adapter.models import (
     UpdateSessionRequest,
 )
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.chat.history import ConversationStore
+from src.agentrag.chat.history import ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import attach_follow_ups, load_history, record_turn_memory
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -1409,7 +1409,7 @@ async def chat_with_image(
     if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
         ext = "jpg"
     fname = f"{_uuid.uuid4().hex}.{ext}"
-    upload_dir = _Path(settings.IMAGE_STORAGE_DIR) / "chat-uploads" / session_id
+    upload_dir = chat_upload_dir(session_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
     save_path = upload_dir / fname
     save_path.write_bytes(raw)

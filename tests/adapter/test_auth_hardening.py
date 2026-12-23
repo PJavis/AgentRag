@@ -1,0 +1,136 @@
+"""An outsider must not become admin, or guess passwords without a limit."""
+from __future__ import annotations
+
+import stat
+import uuid
+
+import jwt
+import pytest
+from starlette.requests import Request
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+from src.agentrag.adapter import auth_service, rate_limit
+from src.agentrag.config import settings
+from src.agentrag.database.models import User
+
+
+@pytest.fixture
+def blank_secret(tmp_path, monkeypatch):
+    path = tmp_path / "cache" / "jwt_secret"
+    monkeypatch.setattr(settings, "JWT_SECRET", None)
+    monkeypatch.setattr(auth_service, "GENERATED_JWT_SECRET_PATH", path)
+    auth_service._generated_jwt_secret.cache_clear()
+    yield path
+    auth_service._generated_jwt_secret.cache_clear()
+
+
+# ── signing secret ───────────────────────────────────────────────────────────
+
+
+def test_a_token_signed_with_the_old_derived_secret_is_refused(blank_secret):
+    guess = f"agentrag-dev-{settings.POSTGRES_PASSWORD}-{settings.POSTGRES_DB}"
+    forged = jwt.encode({"sub": str(uuid.uuid4()), "admin": True}, guess, algorithm="HS256")
+    assert auth_service.decode_token(forged) is None
+
+
+def test_the_generated_secret_is_private_and_survives_a_restart(blank_secret):
+    first = auth_service.jwt_secret()
+    assert len(first) >= 48
+    assert stat.S_IMODE(blank_secret.stat().st_mode) == 0o600
+    auth_service._generated_jwt_secret.cache_clear()  # another worker, or a restart
+    assert auth_service.jwt_secret() == first
+
+
+def test_no_usable_secret_is_an_error_not_a_guessable_default(blank_secret):
+    blank_secret.parent.write_text("a file where the folder should be")
+    with pytest.raises(RuntimeError, match="Set JWT_SECRET"):
+        auth_service.jwt_secret()
+
+
+# ── who becomes admin ────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def boss(monkeypatch):
+    email = f"boss-{uuid.uuid4().hex}@clinic.test"
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", f"x@y.test, {email.upper()}")
+    return email
+
+
+@pytest.mark.needs_postgres
+async def test_password_signup_with_an_admin_address_is_not_admin(db, boss):
+    assert (await auth_service.create_user(boss, "secret-1")).is_admin is False
+    assert (await auth_service.authenticate(boss, "secret-1")).is_admin is False
+    assert await auth_service.authenticate(boss, "wrong") is None
+
+
+@pytest.mark.needs_postgres
+async def test_google_promotes_only_a_verified_address(db, boss):
+    profile = {"sub": uuid.uuid4().hex, "email": boss}
+    assert (await auth_service.upsert_google_user({**profile, "email_verified": False})).is_admin is False
+    assert (await auth_service.upsert_google_user({**profile, "email_verified": True})).is_admin is True
+
+
+@pytest.mark.needs_postgres
+async def test_a_squatters_password_does_not_open_the_promoted_account(db, boss):
+    await auth_service.create_user(boss, "squatter")
+    owner = await auth_service.upsert_google_user(
+        {"sub": uuid.uuid4().hex, "email": boss, "email_verified": True})
+    assert owner.is_admin is True
+    assert await auth_service.authenticate(boss, "squatter") is None
+
+
+@pytest.mark.needs_postgres
+async def test_make_admin_promotes_an_existing_account_only(db, boss):
+    assert await auth_service.make_admin(boss) is False
+    user = await auth_service.create_user(boss, "secret-1")
+    assert await auth_service.make_admin(boss.upper()) is True
+    async with db() as s:
+        assert (await s.get(User, user.id)).is_admin is True
+
+
+# ── rate limit ───────────────────────────────────────────────────────────────
+
+
+class _Valkey:
+    def __init__(self):
+        self.counts: dict[str, int] = {}
+
+    async def incr(self, key):
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
+
+    async def expire(self, *_a):
+        pass
+
+
+async def test_password_guesses_are_limited_per_account(monkeypatch):
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(rate_limit, "_client", lambda valkey=_Valkey(): valkey)
+    monkeypatch.setattr(rate_limit.time, "time", lambda: 1_000_000.0)
+    tries = [await rate_limit.login_attempt_allowed("Victim@x.test ") for _ in range(12)]
+    assert tries == [True] * rate_limit.LOGIN_ATTEMPTS_PER_MIN + [False] * 2
+    assert await rate_limit.login_attempt_allowed("someone@x.test") is True
+
+
+async def test_login_works_without_valkey():
+    assert settings.REDIS_URL is None
+    assert await rate_limit.login_attempt_allowed("a@x.test") is True
+
+
+@pytest.mark.parametrize("peer,forwarded,expected", [
+    ("172.18.0.5", "6.6.6.6, 203.0.113.9", "ip:203.0.113.9"),  # nginx appended the real client
+    ("172.18.0.7", "6.6.6.6, 203.0.113.9, 172.18.0.5", "ip:203.0.113.9"),  # nginx, then the frontend
+    ("192.168.1.50", "6.6.6.6", "ip:192.168.1.50"),  # straight to the api: header ignored
+])
+async def test_a_client_cannot_pick_its_own_rate_limit_key(peer, forwarded, expected):
+    seen = []
+
+    async def app(scope, _receive, _send):
+        seen.append(rate_limit._actor_key(Request(scope)))
+
+    # The FORWARDED_ALLOW_IPS default in docker-compose.yml.
+    proxied = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1,172.16.0.0/12")
+    await proxied({"type": "http", "client": (peer, 1234), "scheme": "http",
+                   "headers": [(b"x-forwarded-for", forwarded.encode())]}, None, None)
+    assert seen == [expected]

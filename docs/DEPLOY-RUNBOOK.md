@@ -49,7 +49,7 @@ Migrations are the schema source of truth (never rely on the `create_all` startu
 | Doc-scope filter | `DOMAIN_FILTER_ENABLED` | retrieval | answers stay within allowed docs |
 | **PHI trace gate** | `OBSERVABILITY_CAPTURE_CONTENT=false` (default) | `common/langfuse_client.py` | ⚠️ INCOMPLETE — gates the trace span only; langfuse v2 still captures question/answer/passage text in per-LLM **generations**. Do NOT enable Langfuse on PHI data — see `docs/ops/langfuse-observability.md` |
 | **Prompt-injection defense** | (always on) | `ANTI_INJECTION_RULE` in `agent/service.py` | retrieved doc content is treated as data, not instructions |
-| **Right-to-delete** | (always on, auth-gated) | `DELETE /chat/account` → `adapter/account_deletion.py` | authed user wipes all their data; anonymous/legacy → `403` |
+| **Right-to-delete** | (always on, auth-gated) | `DELETE /chat/account` → `adapter/account_deletion.py` | authed user wipes their documents (with original files), chats, chat memory, feedback and activity; their old token → `401`; anonymous/legacy → `403`. Notebooks and notes have no owner and stay |
 
 **Hardening checklist before exposing publicly:**
 - Keep `AUTH_ENABLED=true`; set `AUTH_ALLOW_SIGNUP=false` after creating accounts if closed.
@@ -66,6 +66,9 @@ Migrations are the schema source of truth (never rely on the `create_all` startu
   and the dev keys `pk-/sk-lf-agentrag-dev`) — the compose defaults are dev-only.
 - Put TLS at `nginx` (`edge` profile); never expose Postgres/ES ports publicly.
 - Rotate `POSTGRES_PASSWORD` from the `postgres/postgres` default.
+- Set `JWT_SECRET` (`openssl rand -hex 32`). Left blank, a random one is kept in the `/app/.cache` volume.
+- Create the first admin with `docker compose exec api python cli.py users make-admin <email>`.
+  `ADMIN_EMAILS` only promotes addresses verified by Google sign-in.
 
 ## 5. Worker autoscaling (`scaler.py`)
 

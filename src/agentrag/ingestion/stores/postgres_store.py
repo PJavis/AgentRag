@@ -39,6 +39,19 @@ class PostgresStore:
                 version=1,
             ))
 
+    async def unchanged_document(self, session: AsyncSession, doc_data: Dict) -> uuid.UUID | None:
+        """The document this file is already stored as, when saving it would answer
+        "skipped". Asked before the file is parsed, contextualized and embedded."""
+        docs = (await session.execute(
+            select(Document)
+            .where(Document.source_id == doc_data["source_id"])
+            .order_by(Document.created_at, Document.id)
+        )).scalars().all()
+        if any(d.graph_status in ("pending", "parsing") for d in docs):
+            return None  # a run in flight: save_document_and_segments decides
+        same = next((d for d in docs if d.content_hash == doc_data["content_hash"]), None)
+        return same.id if same and same.graph_status != "failed" else None
+
     async def save_document_and_segments(
         self,
         session: AsyncSession,

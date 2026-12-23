@@ -286,6 +286,17 @@ async def ingest_folder(
                     doc_reports.append(report)
                     continue
 
+            unchanged = await pg_store.unchanged_document(session, doc)
+            if unchanged:
+                report["status"] = "skipped"
+                report["document_id"] = str(unchanged)
+                report["skip_reason"] = (
+                    "This file is indexed already. New chunk, context or embedding settings "
+                    "reach it only after you delete the document and ingest it again."
+                )
+                doc_reports.append(report)
+                continue
+
             # ── Parse theo source_type ─────────────────────────────────────
             source_type = doc.get("source_type", "markdown")
             await _mark_ingest_progress(doc["source_id"], 0, 0)

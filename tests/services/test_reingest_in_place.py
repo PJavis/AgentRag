@@ -219,3 +219,30 @@ async def test_a_document_renamed_while_it_is_read_is_indexed_under_its_new_name
     FakeES.titles.clear()
     await ingest(ingest.new)
     assert FakeES.titles == {"Phác đồ 2026"}
+
+
+async def test_an_unchanged_file_is_skipped_before_the_expensive_steps(ingest, monkeypatch):
+    embedded = []
+
+    class _Counting(_Embedder):
+        async def embed(self, texts):
+            embedded.extend(texts)
+            return await super().embed(texts)
+
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Counting())
+    first = await ingest(ingest.old)
+    second = await ingest(ingest.old)
+
+    assert (second["status"], second["document_id"]) == ("skipped", first["document_id"])
+    assert embedded == [ingest.old]
+    # It said "skipped" after a changed chunk size too, and nobody knew the index was the old one.
+    assert "delete" in second["skip_reason"]
+
+
+async def test_an_unchanged_file_whose_ingest_failed_is_read_again(db, ingest):
+    first = await ingest(ingest.old)
+    async with db() as s:
+        (await s.get(Document, uuid.UUID(first["document_id"]))).graph_status = "failed"
+        await s.commit()
+
+    assert (await ingest(ingest.old))["status"] == "ingested"

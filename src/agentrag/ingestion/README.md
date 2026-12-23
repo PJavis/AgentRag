@@ -54,6 +54,7 @@ ingest_folder(folder_path, graph_ingest_mode)
   mode = graph_ingest_mode or settings.STRUCTMEM_INGEST_MODE
   FolderConnector.list_documents()        → [{source_id, title, file_path, content_hash, source_type}]
   for each doc:
+    ── PostgresStore.unchanged_document()  → file đã index, hash không đổi: skipped → next doc
     ── parse theo source_type ──
       image  → ImageParser.parse()            (skip nếu VISION_PROVIDER=None)
       pdf    → PDFParser.parse() (+ extract_images() nếu vision bật)
@@ -67,7 +68,6 @@ ingest_folder(folder_path, graph_ingest_mode)
     ── [CONTEXTUAL_RETRIEVAL_ENABLED] Contextualizer         → chunk["context_text"]
     ── embed: _embed_input_for_chunk(c) → embedder.embed()   → chunk["embedding"]
     ── PostgresStore.save_document_and_segments() → (doc_id, status)
-       skipped → next doc
     ── ElasticsearchStore.index_segments(chunks_search)
     ── [RAPTOR_ENABLED] RaptorBuilder.build() → index summary nodes
     ── mode=sync : StructMemService.sync_chunks() + index_structmem_views() → graph_status=done
@@ -169,10 +169,11 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   tail (ARQ → `enriching` → `done`). RAPTOR + contextualize vẫn chạy **inline** ngay
   cả async (chúng nằm trên đường chính của `ingest_folder`, không phải trong worker).
 - **Dedupe & skeleton**: `PostgresStore` so `content_hash` cấp document. Hash trùng +
-  đã extract → `"skipped"` (bỏ qua cả ES re-index). Skeleton (`graph_status="pending"`,
+  đã extract → `"skipped"` trước khi parse/embed (bỏ qua cả ES re-index); đổi chunk
+  size, contextual retrieval hay embedding model thì phải xóa document rồi ingest lại. Skeleton (`graph_status="pending"`,
   chưa có segment, tạo trước bởi `/sources` upload) hoặc doc `"failed"` → được
-  populate/reset thay vì tạo mới. Hash khác → **xóa toàn bộ** doc cũ cùng `source_id`
-  rồi re-ingest.
+  populate/reset thay vì tạo mới. Hash khác → cập nhật
+  document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`
   raise `EmbeddingDimMismatch` (trước đây DROP index → một embedder sai là mất cả corpus).
   Đổi model có chủ đích: set `ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE=true`, rồi re-ingest. CLIP `image_embedding` dims cố định

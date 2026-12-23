@@ -20,9 +20,10 @@ import shutil
 import time
 import uuid
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from src.agentrag.adapter.db import adapter_notebook_sources
+from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
@@ -41,6 +42,30 @@ async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str])
             .values(notebook_id=nb_uuid, document_id=doc_id)
             .on_conflict_do_nothing()
         )
+
+
+async def move_document_links(session, from_id: uuid.UUID, to_id: uuid.UUID) -> dict[str, list]:
+    """Point one document's notebook links and insights at another document.
+
+    Call before deleting `from_id`: both foreign keys cascade, so the links and
+    the insights would be deleted with the row. Returns what was moved."""
+    notebooks = [str(n) for n in (await session.execute(
+        select(adapter_notebook_sources.c.notebook_id)
+        .where(adapter_notebook_sources.c.document_id == from_id)
+    )).scalars()]
+    await link_to_notebooks(session, to_id, notebooks)
+    insights = (await session.execute(
+        select(AdapterSourceInsight).where(AdapterSourceInsight.source_id == from_id)
+    )).scalars().all()
+    for insight in insights:
+        insight.source_id = to_id
+    await session.flush()
+    return {
+        "notebooks": notebooks,
+        "insights": [
+            {"id": str(i.id), "insight_type": i.insight_type, "content": i.content} for i in insights
+        ],
+    }
 
 
 async def _skeleton_exists(skeleton_id: str) -> bool:

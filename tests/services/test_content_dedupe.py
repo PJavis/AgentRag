@@ -271,8 +271,10 @@ def test_skeleton_populated_despite_hash_drift_but_not_an_inflight_run(monkeypat
     assert skel.content_hash == "worker-key" and skel.source_bytes_sha == "b"
 
     inflight = _Doc("pending", "older-key", "RUN")
-    _doc_id, _status, decided = asyncio.run(run([inflight], has_segments=True))
-    assert decided.get("deleted") is inflight  # old replace behaviour, not hijacked
+    doc_id, status, decided = asyncio.run(run([inflight], has_segments=True))
+    # Changed content: updated in place, so its owner, links and insights stay.
+    assert (doc_id, status) == ("RUN", "ingested") and "deleted" not in decided
+    assert inflight.content_hash == "worker-key"
 
     # a "done" twin under the same source_id must not short-circuit the skeleton
     done = _Doc("done", "worker-key", "DONE")

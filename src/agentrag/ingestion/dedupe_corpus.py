@@ -173,13 +173,10 @@ async def _backup(es_store: Any, session: Any, document_id: str, out_dir: Path) 
 async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
     """Back up, relink, delete — one copy at a time. Stops at the first copy
     whose ES purge reports an error (its chunks would stay retrievable)."""
-    from sqlalchemy import select
-
-    from src.agentrag.adapter.db import adapter_notebook_sources
     from src.agentrag.database import AsyncSessionLocal
     from src.agentrag.database.models import Document
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-    from src.agentrag.ingestion.upload_jobs import link_to_notebooks
+    from src.agentrag.ingestion.upload_jobs import move_document_links
     from src.agentrag.services.document_service import delete_document
 
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -202,22 +199,19 @@ async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
                             stats["skipped"].append((d["id"], "ingest in flight"))
                             continue
                         pg_row = {c.name: getattr(row, c.name) for c in Document.__table__.columns}
-                        nbs = [str(n) for n in (await session.execute(
-                            select(adapter_notebook_sources.c.notebook_id)
-                            .where(adapter_notebook_sources.c.document_id == row.id)
-                        )).scalars()]
                         n = await _backup(es, session, d["id"], backup_dir)
                         # Keep the content reachable from every notebook the
-                        # copy was in (same owner: groups are per owner).
-                        await link_to_notebooks(session, keeper.id, nbs)
+                        # copy was in, and keep the insights written on it
+                        # (same owner: groups are per owner).
+                        moved = await move_document_links(session, row.id, keeper.id)
                         await session.commit()
                     with manifest.open("a", encoding="utf-8") as f:
-                        f.write(json.dumps({"document": pg_row, "notebooks": nbs, "kept": g.keep["id"],
+                        f.write(json.dumps({"document": pg_row, **moved, "kept": g.keep["id"],
                                             "es_docs": n}, ensure_ascii=False, default=str) + "\n")
                     result = await delete_document(uuid.UUID(d["id"]))
                     purge = (result or {}).get("purged")
                     stats["backed_up_es_docs"] += n
-                    stats["relinked"] += len(nbs)
+                    stats["relinked"] += len(moved["notebooks"])
                     stats["deleted"] += 1
                     if isinstance(purge, str) and purge.startswith("error"):
                         stats["errors"].append((d["id"], f"ES purge: {purge}"))

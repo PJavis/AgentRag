@@ -16,13 +16,44 @@ class PostgresStore:
         )
         return found.scalar_one_or_none() is not None
 
+    @staticmethod
+    async def _repopulate(session: AsyncSession, doc, doc_data: Dict, chunks: List[Dict]) -> None:
+        """Give an existing row this version's content. The row keeps its id, so
+        its owner, notebook links, insights, chats and stored citations stay."""
+        await session.execute(delete(Segment).where(Segment.document_id == doc.id))
+        doc.title = doc_data.get("title") or doc.title
+        doc.source_type = doc_data.get("source_type") or doc.source_type
+        doc.content_hash = doc_data["content_hash"]
+        doc.source_bytes_sha = doc_data.get("source_bytes_sha") or getattr(doc, "source_bytes_sha", None)
+        doc.graph_status = "pending"
+        doc.graph_synced = False
+        doc.graph_last_error = None
+        doc.graph_failed_chunks = 0
+        await session.flush()
+        for chunk in chunks:
+            session.add(Segment(
+                document_id=doc.id,
+                content=chunk["content"],
+                content_hash=chunk["content_hash"],
+                segment_type=chunk["segment_type"],
+                section_path=chunk["section_path"],
+                position=chunk["position"],
+                extra_metadata=chunk["metadata"],
+                version=1,
+            ))
+
     async def save_document_and_segments(
         self,
         session: AsyncSession,
         doc_data: Dict,
         chunks: List[Dict],
         project_id: uuid.UUID = None,
+        merged_ids: List[str] | None = None,
     ):
+        """Save one parsed file. Returns (document id, "ingested" | "skipped").
+
+        `merged_ids`, when given, receives the ids of duplicate rows folded into
+        the returned document: the caller must purge their Elasticsearch docs."""
         try:
             # Tìm hoặc tạo Project nếu cần (tạm dùng project mặc định hoặc tạo mới)
             if project_id is None:
@@ -33,7 +64,11 @@ class PostgresStore:
                 project_id = project.id
 
             # 1. Tìm tất cả documents có cùng source_id
-            stmt = select(Document).where(Document.source_id == doc_data["source_id"])
+            stmt = (
+                select(Document)
+                .where(Document.source_id == doc_data["source_id"])
+                .order_by(Document.created_at, Document.id)
+            )
             result = await session.execute(stmt)
             existing_docs = result.scalars().all()  # Dùng .all() thay vì .scalar_one_or_none()
             # In-flight rows first: a matching "done" row must not short-circuit
@@ -67,46 +102,36 @@ class PostgresStore:
                         # row stuck in pending/parsing for good.
                         is_skeleton = doc.graph_status in ("pending", "parsing")
                         if doc.graph_status == "failed" or is_skeleton:
-                            # Reset + (re)populate. Clear any stale segments first.
-                            await session.execute(
-                                delete(Segment).where(Segment.document_id == doc.id)
-                            )
-                            doc.title = doc_data.get("title") or doc.title
-                            doc.source_type = doc_data.get("source_type") or doc.source_type
-                            doc.content_hash = doc_data["content_hash"]
-                            doc.source_bytes_sha = doc_data.get("source_bytes_sha") or getattr(doc, "source_bytes_sha", None)
-                            doc.graph_status = "pending"
-                            doc.graph_synced = False
-                            doc.graph_last_error = None
-                            doc.graph_failed_chunks = 0
-                            await session.flush()
-                            for chunk in chunks:
-                                session.add(Segment(
-                                    document_id=doc.id,
-                                    content=chunk["content"],
-                                    content_hash=chunk["content_hash"],
-                                    segment_type=chunk["segment_type"],
-                                    section_path=chunk["section_path"],
-                                    position=chunk["position"],
-                                    extra_metadata=chunk["metadata"],
-                                    version=1,
-                                ))
+                            # Reset + (re)populate. Clears stale segments first.
+                            await self._repopulate(session, doc, doc_data, chunks)
                             await session.commit()
                             return doc.id, "ingested"
                         # Hash same, extraction already done or in-progress — skip
                         return doc.id, "skipped"
                 
-                # 3. Hash khác nhau (hoặc toàn là rác) -> Xóa TẤT CẢ các bản ghi cũ để re-ingest
-                for doc in existing_docs:
-                    # Xóa segments liên kết
+                # 3. The file (or a parse setting) changed: update the row in
+                # place. Deleting it and creating a new one dropped its owner,
+                # notebook links and insights, and left the old version's
+                # segments in Elasticsearch under an id nobody could delete.
+                keep = existing_docs[0]
+                owner = getattr(keep, "user_id", None)
+                for extra in existing_docs[1:]:
+                    # Legacy uploads used the bare filename as source_id, so
+                    # another user's document can match: leave it alone.
+                    if getattr(extra, "user_id", None) != owner:
+                        continue
+                    from src.agentrag.ingestion.upload_jobs import move_document_links
+
+                    await move_document_links(session, extra.id, keep.id)
                     await session.execute(
-                        delete(Segment).where(Segment.document_id == doc.id)
+                        delete(Segment).where(Segment.document_id == extra.id)
                     )
-                    # Xóa document
-                    await session.delete(doc)
-                
-                # Flush để đẩy lệnh xóa xuống DB ngay
-                await session.flush()
+                    await session.delete(extra)
+                    if merged_ids is not None:
+                        merged_ids.append(str(extra.id))
+                await self._repopulate(session, keep, doc_data, chunks)
+                await session.commit()
+                return keep.id, "ingested"
             # Tạo Document mới
             doc = Document(
                 project_id=project_id,

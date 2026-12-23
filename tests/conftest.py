@@ -64,3 +64,13 @@ def pytest_collection_modifyitems(items):
     )
     for item in marked:
         item.add_marker(skip)
+
+
+@pytest.fixture
+async def db():
+    """Session factory on the test database. Pooled connections belong to one
+    event loop and every test has its own, so they are dropped afterwards."""
+    from src.agentrag.database import AsyncSessionLocal, engine
+
+    yield AsyncSessionLocal
+    await engine.dispose()

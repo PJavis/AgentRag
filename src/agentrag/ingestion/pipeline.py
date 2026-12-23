@@ -447,8 +447,9 @@ async def ingest_folder(
                 c["embedding"] = emb
             timings["embed_ms"] = (time.perf_counter() - t0) * 1000
 
+            merged_ids: list[str] = []
             doc_id, status = await pg_store.save_document_and_segments(
-                session, doc, chunks_search
+                session, doc, chunks_search, merged_ids=merged_ids
             )
             report["document_id"] = str(doc_id)
             report["status"] = status
@@ -478,6 +479,10 @@ async def ingest_folder(
                         ),
                         title_shared=await _title_shared(session, doc["title"], doc_id),
                     )
+                    for merged_id in merged_ids:
+                        await es_store.delete_document(
+                            doc["title"], document_id=merged_id, title_shared=True
+                        )
                 except Exception:
                     logger.exception(
                         "ES purge before re-index failed for %r", doc["title"]

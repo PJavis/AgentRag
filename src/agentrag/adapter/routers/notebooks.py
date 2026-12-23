@@ -101,17 +101,32 @@ async def update_notebook(notebook_id: str, body: NotebookUpdate):
         return _fmt(nb)
 
 
+async def _linked_documents(session, notebook_id: uuid.UUID) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """Document ids linked to the notebook: (only here, also in another one)."""
+    links = adapter_notebook_sources
+    other = links.alias()
+    shared = (
+        select(other.c.document_id)
+        .where(other.c.document_id == links.c.document_id, other.c.notebook_id != notebook_id)
+        .exists()
+    )
+    rows = (
+        await session.execute(
+            select(links.c.document_id, shared).where(links.c.notebook_id == notebook_id)
+        )
+    ).all()
+    return [d for d, s in rows if not s], [d for d, s in rows if s]
+
+
 @router.get("/{notebook_id}/delete-preview")
 async def delete_preview(notebook_id: str):
     async with AsyncSessionLocal() as session:
-        sc = (
-            await session.execute(
-                select(func.count()).select_from(adapter_notebook_sources).where(
-                    adapter_notebook_sources.c.notebook_id == uuid.UUID(notebook_id)
-                )
-            )
-        ).scalar() or 0
-        return {"source_count": sc, "exclusive_source_count": sc}
+        exclusive, shared = await _linked_documents(session, uuid.UUID(notebook_id))
+        return {
+            "source_count": len(exclusive) + len(shared),
+            "exclusive_source_count": len(exclusive),
+            "shared_source_count": len(shared),
+        }
 
 
 @router.delete("/{notebook_id}")
@@ -122,13 +137,8 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
     async with AsyncSessionLocal() as session:
         nb_uuid = uuid.UUID(notebook_id)
         if delete_exclusive_sources:
-            doc_ids = (
-                await session.execute(
-                    select(adapter_notebook_sources.c.document_id).where(
-                        adapter_notebook_sources.c.notebook_id == nb_uuid
-                    )
-                )
-            ).scalars().all()
+            # Shared documents are only unlinked (the link rows cascade).
+            doc_ids, _shared = await _linked_documents(session, nb_uuid)
             docs = [d for d in [await session.get(Document, i) for i in doc_ids] if d]
             purge_refs = await document_service.delete_documents_in_session(session, docs)
         await session.execute(

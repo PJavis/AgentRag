@@ -1,0 +1,189 @@
+"""A changed file must replace its document, not sit next to the old version.
+
+Re-ingest used to delete the row and create one with a new id. The owner,
+notebook links and insights went with the old row, and its Elasticsearch
+segments stayed searchable under an id no delete could reach: a corrected
+guideline kept serving the superseded dose.
+"""
+from __future__ import annotations
+
+import hashlib
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
+from src.agentrag.database.models import Document, Project, Segment, User
+from src.agentrag.ingestion import dedupe_corpus, pipeline
+from src.agentrag.ingestion.stores import elasticsearch_store
+
+pytestmark = pytest.mark.needs_postgres
+
+
+class FakeES:
+    """Segments as (document id, text). Appends on index, like the real store."""
+
+    rows: list[tuple[str, str]] = []
+
+    def __init__(self):
+        async def _count(**_kw):
+            return {"count": 0}
+
+        async def _search(**_kw):
+            return {"hits": {"hits": []}}
+
+        self.index_name = "segments"
+        self.client = SimpleNamespace(count=_count, search=_search)
+
+    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
+        FakeES.rows = [r for r in FakeES.rows if r[0] != document_id]
+        return {}
+
+    async def index_segments(self, chunks, title, document_id=None):
+        FakeES.rows += [(document_id, c["content"]) for c in chunks]
+
+
+class _Chunker:
+    def __init__(self, **_kw):
+        pass
+
+    def chunk(self, content, metadata=None):
+        return [{"content": content, "content_hash": hashlib.sha256(content.encode()).hexdigest(),
+                 "segment_type": "text", "section_path": "", "position": 0, "metadata": {}}]
+
+
+class _Embedder:
+    async def embed(self, texts):
+        return [[0.0] for _ in texts]
+
+
+class _Pool:
+    async def enqueue_job(self, *_a, **_kw):
+        return None
+
+
+@pytest.fixture
+def ingest(tmp_path, monkeypatch):
+    """ingest(text) writes the one guideline file and runs the real pipeline."""
+    FakeES.rows = []
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", FakeES)
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", FakeES)
+    monkeypatch.setattr(pipeline, "HybridChunker", _Chunker)
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Embedder())
+    monkeypatch.setattr(pipeline, "get_pool", lambda: _Pool())
+    for name, value in {"VISION_PROVIDER": None, "TAGGING_ENABLED": False, "RAPTOR_ENABLED": False,
+                        "CONTEXTUAL_RETRIEVAL_ENABLED": False,
+                        "STRUCTMEM_CACHE_DIR": str(tmp_path / "cache")}.items():
+        monkeypatch.setattr(pipeline.settings, name, value)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    name = f"metformin-{uuid.uuid4().hex}.md"
+
+    async def _run(text: str) -> dict:
+        (folder / name).write_text(text, encoding="utf-8")
+        report = await pipeline.ingest_folder(str(folder), graph_ingest_mode="async")
+        return report["documents"][0]
+
+    _run.source_id = name
+    # Unique per test: a file whose bytes are already indexed is skipped.
+    _run.old = f"Liều tối đa của metformin khi eGFR 30 đến 45 là 2550 mg mỗi ngày, chia ba lần. [{name}]"
+    _run.new = f"Liều tối đa của metformin khi eGFR 30 đến 45 là 1000 mg mỗi ngày, ngừng khi dưới 30. [{name}]"
+    return _run
+
+
+async def _attach(s, document_id: uuid.UUID, insight: str) -> uuid.UUID:
+    notebook = AdapterNotebook(name="Phác đồ")
+    s.add(notebook)
+    await s.flush()
+    await s.execute(adapter_notebook_sources.insert().values(
+        notebook_id=notebook.id, document_id=document_id))
+    s.add(AdapterSourceInsight(source_id=document_id, insight_type="summary", content=insight))
+    return notebook.id
+
+
+async def _links(s, document_id) -> tuple[set, set]:
+    notebooks = await s.execute(select(adapter_notebook_sources.c.notebook_id).where(
+        adapter_notebook_sources.c.document_id == document_id))
+    insights = await s.execute(select(AdapterSourceInsight.content).where(
+        AdapterSourceInsight.source_id == document_id))
+    return set(notebooks.scalars()), set(insights.scalars())
+
+
+async def test_a_changed_file_keeps_its_document_and_drops_the_old_text(db, ingest):
+    first = await ingest(ingest.old)
+    doc_id = uuid.UUID(first["document_id"])
+    async with db() as s:
+        owner = User(email=f"{uuid.uuid4()}@t.test")
+        s.add(owner)
+        await s.flush()
+        (await s.get(Document, doc_id)).user_id = owner.id
+        notebook = await _attach(s, doc_id, "Tóm tắt")
+        await s.commit()
+
+    second = await ingest(ingest.new)
+
+    assert second["status"] == "ingested"
+    assert second["document_id"] == str(doc_id)
+    assert FakeES.rows == [(str(doc_id), ingest.new)]  # the 2550 mg text is gone from search
+    async with db() as s:
+        assert (await s.get(Document, doc_id)).user_id == owner.id
+        assert await _links(s, doc_id) == ({notebook}, {"Tóm tắt"})
+        texts = (await s.execute(select(Segment.content).where(Segment.document_id == doc_id))).scalars().all()
+        assert texts == [ingest.new]
+
+
+async def test_duplicate_rows_are_merged_but_another_users_document_is_not(db, ingest):
+    first = await ingest(ingest.old)
+    keep = uuid.UUID(first["document_id"])
+    async with db() as s:
+        project = Project(name="p")
+        other_user = User(email=f"{uuid.uuid4()}@t.test")
+        s.add_all([project, other_user])
+        await s.flush()
+        twin, foreign = (
+            Document(project_id=project.id, source_type="markdown", source_id=ingest.source_id,
+                     title="t", content_hash="older", graph_status="done", user_id=user_id)
+            for user_id in (None, other_user.id)
+        )
+        s.add_all([twin, foreign])
+        await s.flush()
+        twin_id, foreign_id = twin.id, foreign.id
+        notebook = await _attach(s, twin_id, "Ghi trên bản sao")
+        await s.commit()
+    FakeES.rows += [(str(twin_id), ingest.old), (str(foreign_id), "của người khác")]
+
+    second = await ingest(ingest.new)
+
+    assert second["document_id"] == str(keep)
+    assert sorted(FakeES.rows) == sorted([(str(keep), ingest.new), (str(foreign_id), "của người khác")])
+    async with db() as s:
+        assert await s.get(Document, twin_id) is None
+        assert await s.get(Document, foreign_id) is not None
+        assert await _links(s, keep) == ({notebook}, {"Ghi trên bản sao"})
+
+
+async def test_the_dedupe_tool_keeps_insights_written_on_the_dropped_copy(db, ingest, tmp_path):
+    first = await ingest(ingest.old)
+    keep = first["document_id"]
+    async with db() as s:
+        project = Project(name="p")
+        s.add(project)
+        await s.flush()
+        copy = Document(project_id=project.id, source_type="markdown", source_id=f"{uuid.uuid4()}.md",
+                        title="copy", graph_status="done")
+        s.add(copy)
+        await s.flush()
+        copy_id = copy.id
+        notebook = await _attach(s, copy_id, "Chỉ có trên bản sao")
+        await s.commit()
+
+    stats = await dedupe_corpus.apply(
+        [dedupe_corpus.Group("sha", None, {"id": keep}, [{"id": str(copy_id)}])], tmp_path / "backup")
+
+    assert (stats["deleted"], stats["errors"]) == (1, [])
+    async with db() as s:
+        assert await s.get(Document, copy_id) is None
+        assert await _links(s, uuid.UUID(keep)) == ({notebook}, {"Chỉ có trên bản sao"})
+    assert "Chỉ có trên bản sao" in (tmp_path / "backup" / "manifest.jsonl").read_text(encoding="utf-8")

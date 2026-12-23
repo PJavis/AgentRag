@@ -12,11 +12,14 @@ from pathlib import Path
 from typing import Dict, List
 
 # Mapping ext → source_type
-_EXT_TO_SOURCE_TYPE: dict[str, str] = {
+SOURCE_TYPE_BY_EXT: dict[str, str] = {
     ".md":   "markdown",
+    ".txt":  "markdown",
     ".pdf":  "pdf",
     ".docx": "word",
-    ".doc":  "word",
+    ".pptx": "slides",
+    ".html": "html",
+    ".epub": "epub",
     ".xlsx": "excel",
     ".xls":  "excel",
     ".csv":  "csv",
@@ -37,7 +40,7 @@ _EXT_TO_SOURCE_TYPE: dict[str, str] = {
     ".opus": "audio",
 }
 
-SUPPORTED_EXTENSIONS = set(_EXT_TO_SOURCE_TYPE.keys())
+SUPPORTED_EXTENSIONS = set(SOURCE_TYPE_BY_EXT.keys())
 
 
 #: Settings that change what a PDF parse PRODUCES. Any of these differing from
@@ -139,7 +142,7 @@ class FolderConnector:
                     # contextualizer's per-chunk blurb) key on this instead, so
                     # a parser-flag flip does not discard them.
                     "source_bytes_sha": raw_sha,
-                    "source_type": _EXT_TO_SOURCE_TYPE.get(path.suffix.lower(), "unknown"),
+                    "source_type": SOURCE_TYPE_BY_EXT.get(path.suffix.lower(), "unknown"),
                 }
             )
         return documents

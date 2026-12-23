@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 import main
 from src.agentrag.config import settings
-from src.agentrag.database.models import Document
+from src.agentrag.database.models import Document, Project
 from src.agentrag.ingestion import pipeline
 from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
 
@@ -83,3 +83,65 @@ async def test_a_long_vietnamese_file_name_is_accepted(ui):
         title = (await ui.get(f"/sources/{source}")).json()["title"]
     assert title.startswith("Hướng dẫn chẩn đoán") and name.startswith(title)
     assert (source, text) in FakeES.rows
+
+
+@pytest.mark.parametrize("name, vision, why", [
+    ("phim.mp4", "gemini", "not supported"), ("xquang.jpg", None, "vision model"), ("khong_duoi", "gemini", "not supported")])
+async def test_a_file_that_cannot_be_read_is_refused_at_once(ui, monkeypatch, name, vision, why):
+    """It was accepted, shown as processing, and failed later without a reason."""
+    monkeypatch.setattr(settings, "VISION_PROVIDER", vision)
+    async with ui:
+        sent = await ui.post("/sources", files={"file": (name, b"x")}, data={"type": "upload"})
+    assert sent.status_code == 415
+    assert why in sent.json()["detail"]
+
+
+async def test_the_reason_of_a_failure_is_shown(ui, monkeypatch):
+    class _Down:
+        async def embed(self, _texts):
+            raise ConnectionError("embedding server is down")
+
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Down())
+    async with ui:
+        source, _ = await _upload(ui, f"{uuid.uuid4().hex}.md")
+        status = (await ui.get(f"/sources/{source}/status")).json()
+    assert (status["status"], "embedding server is down" in status["message"]) == ("failed", True)
+
+
+async def test_an_upload_keeps_the_title_it_was_given_and_its_original(ui):
+    """The title came back as the file name, and after the ingest only PDFs could be opened again."""
+    text = f"Liều tối đa của metformin khi eGFR 30 đến 45 là 1000 mg mỗi ngày, chia hai lần. {uuid.uuid4()}"
+    async with ui:
+        sent = await ui.post("/sources", files={"file": ("scan_0412.md", text.encode())},
+                             data={"type": "upload", "title": "Phác đồ 1/2"})
+        source = (await ui.get(f"/sources/{sent.json()['id']}")).json()
+        original = await ui.get(f"/sources/{source['id']}/download")
+    assert (source["status"], source["title"]) == ("completed", "Phác đồ 1/2")
+    assert source["asset"]["file_path"] == "Phác đồ 1/2.md"
+    assert (original.status_code, original.text) == (200, text)
+    assert FakeES.titles == {"Phác đồ 1/2"}
+
+
+async def test_a_file_without_readable_text_is_not_completed(ui):
+    """A scan without OCR was shown as completed, and no answer ever used it."""
+    async with ui:
+        sent = await ui.post("/sources", files={"file": ("scan.md", b"# Scan")}, data={"type": "upload"})
+        status = (await ui.get(f"/sources/{sent.json()['id']}/status")).json()
+    assert (status["status"], "No readable text" in status["message"]) == ("failed", True)
+
+
+async def test_the_original_of_a_file_ingested_from_the_originals_folder_opens(ui, db):
+    """Such a document has an id of its own; its file is stored under the source id."""
+    name = f"{uuid.uuid4()}.pdf"
+    async with db() as s:
+        project = Project(name="p")
+        s.add(project)
+        await s.flush()
+        doc = Document(id=uuid.uuid4(), project_id=project.id, title="Phác đồ", source_type="pdf", source_id=name)
+        s.add(doc)
+        await s.commit()
+    Path(settings.ORIGINALS_DIR).mkdir(parents=True)
+    (Path(settings.ORIGINALS_DIR) / name).write_bytes(b"%PDF-1.4")
+    async with ui:
+        original = await ui.get(f"/sources/{doc.id}/download")
+    assert (original.status_code, original.content) == (200, b"%PDF-1.4")

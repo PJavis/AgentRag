@@ -41,7 +41,7 @@ def ask(monkeypatch):
     async def ask_(score, model=None):
         hits[:] = [] if score is None else [
             {"content_hash": "h", "document_title": "d", "content": "x", "rerank_score": score}]
-        answer, citations, _highlights, _trace = await chat._direct_rag(QUESTION, "d", [], model)
+        answer, citations, _highlights, _trace = await chat._direct_rag(QUESTION, [], model)
         return answer, citations
 
     ask_.calls, ask_.replies, ask_.delay = [], [], 0

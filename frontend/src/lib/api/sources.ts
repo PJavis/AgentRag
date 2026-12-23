@@ -43,14 +43,8 @@ export const sourcesApi = {
     if (data.title) {
       formData.append('title', data.title)
     }
-    if (data.url) {
-      formData.append('url', data.url)
-    }
     if (data.content) {
       formData.append('content', data.content)
-    }
-    if (data.transformations !== undefined) {
-      formData.append('transformations', JSON.stringify(data.transformations))
     }
     
     const dataWithFile = data as CreateSourceRequest & { file?: File }
@@ -58,8 +52,6 @@ export const sourcesApi = {
       formData.append('file', dataWithFile.file)
     }
     
-    formData.append('embed', String(data.embed ?? false))
-    formData.append('delete_source', String(data.delete_source ?? false))
     formData.append('async_processing', String(data.async_processing ?? false))
     
     const response = await apiClient.post<SourceResponse>('/sources', formData)

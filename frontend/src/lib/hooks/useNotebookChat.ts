@@ -583,6 +583,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
       const response = await chatApi.regenerate({
         session_id: currentSessionId,
         assistant_message_id: assistantMessageId,
+        source_ids: sources.filter(s => contextSelections.sources[s.id] === 'full').map(s => s.id),
         domain_filter: normalizedDomainFilter,
         verbosity: verbosity ?? undefined,
         model_override: currentSession?.model_override ?? undefined
@@ -600,7 +601,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     } finally {
       setIsSending(false)
     }
-  }, [currentSessionId, currentSession, refetchCurrentSession, t]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentSessionId, currentSession, refetchCurrentSession, sources, contextSelections, t]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Switch session
   const switchSession = useCallback((sessionId: string) => {

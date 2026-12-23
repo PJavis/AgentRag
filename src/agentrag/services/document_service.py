@@ -1,4 +1,4 @@
-"""Deleting a document — the one implementation every delete path uses.
+"""Deleting and renaming a document — the one implementation every path uses.
 
 Before this, four routes deleted documents four different ways:
 
@@ -26,6 +26,7 @@ from typing import Any
 
 from sqlalchemy import delete, select
 
+from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
@@ -33,9 +34,9 @@ from src.agentrag.database.models import Document, Segment
 logger = logging.getLogger(__name__)
 
 
-def image_dir_for(title: str) -> Path:
-    """Same sanitiser image_parser uses when it writes a document's images."""
-    return Path(settings.IMAGE_STORAGE_DIR) / re.sub(r"[^\w\-]", "_", title)[:80]
+def legacy_picture_folder(title: str) -> str:
+    """The folder of pictures ingested before 2026-12-23. Now: `picture_folder`."""
+    return re.sub(r"[^\w\-]", "_", title)[:80]
 
 
 def delete_original(document_id: str) -> None:
@@ -63,8 +64,8 @@ class PurgeRef:
 async def _titles_still_used(titles: list[str]) -> set[str]:
     """Titles another document still carries. Segments are purged by
     document_id, but legacy segments (indexed before that field), entities,
-    relationships and the image folder are keyed by title only, and must not be
-    purged while another document uses the title. One query for all titles."""
+    relationships and older picture folders are keyed by title only, and must
+    not be purged while another document uses the title. One query for all titles."""
     if not titles:
         return set()
     async with AsyncSessionLocal() as session:
@@ -120,8 +121,11 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("ES purge failed for %s (%r): %s", ref.document_id, ref.title, exc)
             purged[ref.document_id] = f"error: {type(exc).__name__}"
+        pictures = Path(settings.IMAGE_STORAGE_DIR)
+        if ref.source_id and ref.source_id not in groups_used:
+            shutil.rmtree(pictures / picture_folder(ref.source_id), ignore_errors=True)
         if ref.title and not shared:
-            shutil.rmtree(image_dir_for(ref.title), ignore_errors=True)
+            shutil.rmtree(pictures / legacy_picture_folder(ref.title), ignore_errors=True)
     if removed_any:
         try:
             from src.agentrag.common.corpus_version import bump_corpus_version
@@ -131,6 +135,29 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("corpus version bump failed after delete: %s", exc)
     return purged
+
+
+async def current_title(document_id: Any, otherwise: str) -> str:
+    """For work that takes minutes: people rename a document right after uploading it."""
+    async with AsyncSessionLocal() as session:
+        title = await session.scalar(select(Document.title).where(Document.id == document_id))
+    return title or otherwise
+
+
+async def rename_document(session: Any, doc: Document, title: str) -> None:
+    """Rename in the search index and on the row; the caller commits.
+
+    The index comes first and may raise. Searches match on its title, so a new
+    name in Postgres only made the document impossible to find."""
+    from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+
+    namesake = await session.scalar(
+        select(Document.id).where(Document.title == doc.title, Document.id != doc.id).limit(1)
+    )
+    await ElasticsearchStore().rename_document(
+        str(doc.id), None if namesake else doc.title, title
+    )
+    doc.title = title
 
 
 async def delete_document(document_id: uuid.UUID) -> dict[str, Any] | None:

@@ -75,6 +75,7 @@ export const chatApi = {
   regenerate: async (data: {
     session_id: string
     assistant_message_id: string
+    source_ids: string[]
     domain_filter?: DomainFilterValue | null
     verbosity?: 'concise' | 'detailed' | null
     model_override?: string

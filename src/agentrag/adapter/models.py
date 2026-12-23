@@ -90,6 +90,7 @@ class SourceStatusResponse(BaseModel):
     status: str
     embedded: bool
     embedded_chunks: int
+    message: str = ""  # why it failed
 
 
 # ── Chat ──────────────────────────────────────────────────────────────────────
@@ -158,6 +159,7 @@ class ExecuteChatResponse(BaseModel):
 class RegenerateChatRequest(BaseModel):
     session_id: str
     assistant_message_id: str
+    source_ids: list[str] | None = None  # as in ExecuteChatRequest
     domain_filter: dict[str, Any] | None = None
     verbosity: Literal["concise", "detailed"] | None = None
     model_override: str | None = None

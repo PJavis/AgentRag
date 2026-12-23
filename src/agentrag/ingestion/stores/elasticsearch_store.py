@@ -192,6 +192,28 @@ class ElasticsearchStore:
                 result[idx] = f"skip:{type(exc).__name__}"
         return result
 
+    async def rename_document(self, document_id: str, old_title: str | None, title: str) -> None:
+        """Give everything indexed for a document its new title.
+
+        `old_title` finds segments and memory without a document id. Pass None
+        when another document has that title: they may be its."""
+        from src.agentrag.config import settings as _settings
+
+        should: list[dict[str, Any]] = [{"term": {"document_id": document_id}}]
+        if old_title:
+            should.append({"bool": {
+                "filter": [{"term": {"document_title.keyword": old_title}}],
+                "must_not": [{"exists": {"field": "document_id"}}],
+            }})
+        await self.client.update_by_query(
+            index=f"{self.index_name},{_settings.STRUCTMEM_INDEX}",
+            body={
+                "query": {"bool": {"should": should, "minimum_should_match": 1}},
+                "script": {"source": "ctx._source.document_title = params.title", "params": {"title": title}},
+            },
+            refresh=True, ignore_unavailable=True,
+        )
+
     async def ensure_index(self, embedding_dims: int) -> None:
         await self._recreate_index_if_dims_changed(self.index_name, embedding_dims)
         exists = await self.client.indices.exists(index=self.index_name)

@@ -20,7 +20,6 @@ class PostgresStore:
         """Give an existing row this version's content. The row keeps its id, so
         its owner, notebook links, insights, chats and stored citations stay."""
         await session.execute(delete(Segment).where(Segment.document_id == doc.id))
-        doc.title = doc_data.get("title") or doc.title
         doc.source_type = doc_data.get("source_type") or doc.source_type
         doc.content_hash = doc_data["content_hash"]
         doc.source_bytes_sha = doc_data.get("source_bytes_sha") or getattr(doc, "source_bytes_sha", None)

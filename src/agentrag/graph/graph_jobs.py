@@ -77,7 +77,7 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
         elif suffix == ".csv":
             parse_result = ExcelParser().parse(str(path), mode="markdown")
             content = parse_result["parsed_content"]
-        elif suffix in (".pdf", ".docx", ".doc", ".pptx", ".ppt", ".html", ".htm"):
+        elif suffix in (".pdf", ".docx", ".pptx", ".html", ".epub"):
             parse_result = MarkItDownParser().parse(str(path))
             content = parse_result["parsed_content"]
         else:

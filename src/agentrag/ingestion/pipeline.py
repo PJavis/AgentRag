@@ -25,7 +25,7 @@ from src.agentrag.graph.structmem_service import StructMemService
 
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
-from src.agentrag.graph.graph_jobs import GraphIngestJob
+from src.agentrag.services.document_service import current_title
 from src.agentrag.worker.pool import get_pool
 
 # Định dạng parse qua PyMuPDF (page-aware, trả về page_data cho image extraction)
@@ -45,7 +45,7 @@ def build_chunk_metadata(source_type: str, document_title: str) -> dict:
         meta["pdf_preserve_tables"] = bool(settings.PDF_PRESERVE_TABLES)
     return meta
 # Định dạng parse qua MarkItDown (Word, PPTX, HTML)
-_MARKITDOWN_SOURCE_TYPES = {"word"}
+_MARKITDOWN_SOURCE_TYPES = {"word", "slides", "html", "epub"}
 # Định dạng Excel/CSV
 _EXCEL_SOURCE_TYPES = {"excel", "csv"}
 # Standalone image files — described via Vision LLM
@@ -123,6 +123,22 @@ async def _mark_ingest_progress(source_id: str, done: int, total: int) -> None:
             await s.commit()
     except Exception:  # noqa: BLE001 — progress is cosmetic
         logger.debug("ingest progress update failed for %s", source_id, exc_info=True)
+
+
+async def _kept_title(session: Any, doc: dict[str, Any]) -> str | None:
+    """The name this document already has: given at upload, or by a rename. A
+    file only knows its file name. Rows are preferred as in PostgresStore."""
+    rows = await session.execute(
+        select(Document.title)
+        .where(Document.source_id == doc["source_id"])
+        .order_by(
+            Document.graph_status.in_(("pending", "parsing")).desc(),
+            (Document.content_hash == doc["content_hash"]).desc(),
+            Document.created_at,
+        )
+        .limit(1)
+    )
+    return rows.scalar()
 
 
 async def _title_shared(session: Any, title: str, document_id: Any) -> bool:
@@ -250,6 +266,7 @@ async def ingest_folder(
 
     async with AsyncSessionLocal() as session:
         for doc in documents:
+            doc["title"] = await _kept_title(session, doc) or doc["title"]
             file_path = doc["file_path"]
             report: dict[str, Any] = {
                 "source_id": doc["source_id"],
@@ -280,7 +297,7 @@ async def ingest_folder(
                     report["skip_reason"] = "VISION_PROVIDER not configured"
                     doc_reports.append(report)
                     continue
-                parse_result = await image_parser.parse(file_path, doc["title"])
+                parse_result = await image_parser.parse(file_path, doc["source_id"])
                 content = parse_result["parsed_content"]
                 report["pages"] = 1
                 # Inject image URL into metadata so it survives chunking → ES
@@ -292,7 +309,7 @@ async def ingest_folder(
                 content = parse_result["parsed_content"]
                 report["pages"] = parse_result.get("pages", 1)
                 if image_parser is not None:
-                    _pdf_images = pdf_parser.extract_images(file_path, doc["title"])
+                    _pdf_images = pdf_parser.extract_images(file_path, doc["source_id"])
 
             elif source_type in _MARKITDOWN_SOURCE_TYPES:
                 parse_result = markitdown_parser.parse(file_path)
@@ -389,6 +406,16 @@ async def ingest_folder(
                     ]
                 report["pdf_images"] = len(_pdf_images)
 
+            if not chunks_search and not _pending_vision_records:
+                # Saving it would replace what is indexed with nothing and call it done.
+                report["status"] = "skipped"
+                report["skip_reason"] = (
+                    "No readable text was found: nothing in this file is at least 80 characters long. "
+                    "A scan needs OCR."
+                )
+                doc_reports.append(report)
+                continue
+
             t0 = time.perf_counter()
             chunks_graph = graph_chunker.chunk(
                 content, metadata={"document_title": doc["title"]}
@@ -462,6 +489,7 @@ async def ingest_folder(
 
             if status != "retry":
                 t0 = time.perf_counter()
+                doc["title"] = await current_title(doc_id, doc["title"])
                 # index_segments assigns a fresh uuid4 _id per chunk, so it
                 # APPENDS — re-ingesting a document leaves its previous chunks in
                 # place and retrieval then serves both generations at once. Purge

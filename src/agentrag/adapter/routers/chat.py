@@ -591,10 +591,9 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
 
 @notebook_router.post("/regenerate")
 async def regenerate_chat(body: RegenerateChatRequest, request: Request):
-    """Re-run the agent for the user message that produced the given assistant
-    turn. Deletes the stale assistant message, runs `agent.chat()` again with
-    the same question + truncated history, appends the fresh assistant turn,
-    returns full message list."""
+    """Answer the user message behind an assistant turn again. The new answer
+    replaces that turn and all later ones, which were built on it. Until there is
+    a new answer nothing is deleted; without one the reply is a 503."""
     import logging
     _log = logging.getLogger(__name__)
     store = ConversationStore()
@@ -623,16 +622,6 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # same as a fresh turn — previously this sent the whole conversation.
     history = msgs[:user_idx][-settings.CHAT_HISTORY_WINDOW:] if settings.CHAT_HISTORY_WINDOW > 0 else []
 
-    # Drop the stale assistant turn + ALL subsequent turns (user + assistant).
-    # Regenerating from an old turn invalidates the downstream conversation
-    # branch — keeping orphaned follow-ups produces broken history on the next
-    # turn (agent thinks user already asked X when they did not).
-    for stale in msgs[target_idx:]:
-        try:
-            await store.delete_message(body.session_id, stale["message_id"])
-        except Exception:
-            _log.exception("regenerate: delete_message failed for %s", stale.get("message_id"))
-
     # Resolve document hint + domain filter (same as execute_chat)
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
     document_title: str | None = None
@@ -659,7 +648,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # Same isolation as a fresh turn (see execute_chat).
     from src.agentrag.retrieval.context import set_document_scope
 
-    turn_scope = await _resolve_turn_scope(notebook_id, document_title)
+    turn_scope = await _resolve_turn_scope(notebook_id, document_title, body.source_ids)
     set_document_scope(turn_scope)
 
     result: dict | None = None
@@ -672,6 +661,8 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             from src.agentrag.generation.summary_service import SummaryService
 
             _full = await SummaryService().generate_full(_summary_doc)
+            if not _full["sections"]:
+                raise RuntimeError("no part of the document could be summarized")
             result = {
                 "answer": _summary_full_to_markdown(_full),
                 "citations": [],
@@ -698,35 +689,27 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
         )
       except Exception as exc:
         _log.exception("regenerate: agent.chat failed")
-        result = {
-            "answer": f"⚠️ Agent failed: {type(exc).__name__}: {str(exc)[:300]}",
-            "citations": [],
-            "tool_trace": [],
-            "timings_ms": {},
-            "reasoning_path": "error",
-            "plan_subqueries": [],
-            "sql_query": None,
-        }
+        raise HTTPException(503, f"No new answer: {type(exc).__name__}: {str(exc)[:200]}") from None
+    if result.get("reasoning_path") in ("error", "timeout") or not (result.get("answer") or "").strip():
+        raise HTTPException(503, result.get("answer") or "No new answer. Try again.")
 
-    appended: dict | None = None
-    try:
-        appended = await store.append_message(
-            body.session_id,
-            role="assistant",
-            content=result.get("answer", ""),
-            citations=result.get("citations", []),
-            tool_trace=result.get("tool_trace", []),
-            timings_ms=result.get("timings_ms", {}),
-            extra_metadata={
-                "reasoning_path": result.get("reasoning_path"),
-                "plan_subqueries": result.get("plan_subqueries") or [],
-                "sql_query": result.get("sql_query"),
-                "regenerated": True,
-                "langfuse_trace_id": result.get("langfuse_trace_id"),
-            },
-        )
-    except Exception:
-        _log.exception("regenerate: append_message failed")
+    appended = await store.append_message(
+        body.session_id,
+        role="assistant",
+        content=result["answer"],
+        citations=result.get("citations", []),
+        tool_trace=result.get("tool_trace", []),
+        timings_ms=result.get("timings_ms", {}),
+        extra_metadata={
+            "reasoning_path": result.get("reasoning_path"),
+            "plan_subqueries": result.get("plan_subqueries") or [],
+            "sql_query": result.get("sql_query"),
+            "regenerated": True,
+            "langfuse_trace_id": result.get("langfuse_trace_id"),
+        },
+    )
+    for stale in msgs[target_idx:]:
+        await store.delete_message(body.session_id, stale["message_id"])
 
     # Follow-ups (best-effort, mirrors execute_chat)
     follow_ups: list[str] = []
@@ -981,15 +964,13 @@ async def send_message(
         raise HTTPException(404, "Session not found")
 
     meta = conv.get("extra_metadata") or {}
-    document_title = meta.get("document_title")
 
     history = await load_history(store, session_id)
     await store.append_message(session_id, role="user", content=body.message)
 
     admin = is_admin(request)
 
-    # The document this session chats with, by id: `document_title` alone also
-    # matched other users' documents with the same filename.
+    # The document this session chats with, by id: titles are not unique and change.
     scope_doc = meta.get("source_id") or source_id
 
     async def event_stream():
@@ -1003,7 +984,6 @@ async def send_message(
         try:
             answer, citations, highlights, tool_trace = await _direct_rag(
                 question=body.message,
-                document_title=document_title,
                 history=history,
                 model=_picked_model(body.model_override),
             )
@@ -1096,15 +1076,11 @@ _DIRECT_RAG_CACHE: TTLCache[str, tuple] = TTLCache(maxsize=512, ttl=300)
 
 
 def _direct_rag_cache_key(
-    question: str, document_title: str | None, history: list[dict], model: str | None = None
+    question: str, history: list[dict], model: str | None = None
 ) -> str:
     h = hashlib.sha256()
     h.update((question or "").strip().lower().encode("utf-8"))
     h.update(b"|")
-    h.update((document_title or "").encode("utf-8"))
-    h.update(b"|")
-    # The turn's document ids: titles collide across users, and a title-only
-    # key served one user's cached answer to another's same-named document.
     from src.agentrag.retrieval.context import get_document_scope
 
     h.update(json.dumps(get_document_scope()).encode("utf-8"))
@@ -1120,24 +1096,23 @@ def _direct_rag_cache_key(
 
 async def _direct_rag(
     question: str,
-    document_title: str | None,
     history: list[dict],
     model: str | None = None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
-    """Answer about one document: (answer, citations, highlights, tool_trace).
+    """Answer from the turn's document scope: (answer, citations, highlights, tool_trace).
 
     Cached for identical questions and bounded by AGENT_TOTAL_TIMEOUT_S, like
     notebook chat. Raises with a message for the user when there is no answer;
     a failure is never cached."""
     from src.agentrag.agent.service import BUSY_MESSAGE
 
-    cache_key = _direct_rag_cache_key(question, document_title, history, model)
+    cache_key = _direct_rag_cache_key(question, history, model)
     cached = _DIRECT_RAG_CACHE.get(cache_key)
     if cached is not None:
         return cached
     try:
         async with asyncio.timeout(settings.AGENT_TOTAL_TIMEOUT_S):
-            payload = await _answer_from_document(question, document_title, history, model)
+            payload = await _answer_from_document(question, history, model)
     except TimeoutError:
         raise TimeoutError(BUSY_MESSAGE) from None
     if not payload[0].strip():
@@ -1148,16 +1123,11 @@ async def _direct_rag(
 
 async def _answer_from_document(
     question: str,
-    document_title: str | None,
     history: list[dict],
     model: str | None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
-    """Retrieve filtered chunks then answer with a single LLM call.
-
-    Uses `hybrid_kg` retrieval (so StructMem entries enrich the context) but
-    strictly client-filters to `document_title` — preserves the per-source
-    isolation the UI promises while still benefiting from richer signals.
-    """
+    """Retrieve, then answer with a single LLM call. `hybrid_kg` retrieval lets
+    StructMem entries enrich the context."""
     from src.agentrag.agent.service import (
         ANTI_INJECTION_RULE,
         LOW_RELEVANCE_RULE,
@@ -1188,14 +1158,9 @@ async def _answer_from_document(
         query=question,
         mode=retrieval_mode,
         top_k=30 if detailed else 12,  # detailed asks need broad coverage
-        document_title=document_title,
         rerank=settings.RETRIEVAL_RERANK_ENABLED,
     )
     hits = result.get("results", [])
-
-    if document_title:
-        filtered = [h for h in hits if h.get("document_title") == document_title]
-        hits = filtered if filtered else hits  # fall back if filter empties list
 
     # Trim to keep the LLM context tight. Detailed/summary asks get a larger cap
     # so the answer can cover the whole document, not just the top few chunks.
@@ -1209,7 +1174,7 @@ async def _answer_from_document(
     tool_trace = [
         {
             "tool_name": retrieval_mode + "_search",
-            "tool_input": {"query": question, "document_title": document_title},
+            "tool_input": {"query": question},
             "result_count": len(hits),
             "rerank_reason": result.get("rerank_reason"),
         }

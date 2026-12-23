@@ -26,6 +26,7 @@ class FakeES:
     """Segments as (document id, text). Appends on index, like the real store."""
 
     rows: list[tuple[str, str]] = []
+    titles: set[str] = set()
 
     def __init__(self):
         async def _count(**_kw):
@@ -43,6 +44,7 @@ class FakeES:
 
     async def index_segments(self, chunks, title, document_id=None):
         FakeES.rows += [(document_id, c["content"]) for c in chunks]
+        FakeES.titles.add(title)
 
 
 class _Chunker:
@@ -67,7 +69,7 @@ class _Pool:
 @pytest.fixture
 def ingest(tmp_path, monkeypatch):
     """ingest(text) writes the one guideline file and runs the real pipeline."""
-    FakeES.rows = []
+    FakeES.rows, FakeES.titles = [], set()
     monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", FakeES)
     monkeypatch.setattr(pipeline, "ElasticsearchStore", FakeES)
     monkeypatch.setattr(pipeline, "HybridChunker", _Chunker)
@@ -187,3 +189,33 @@ async def test_the_dedupe_tool_keeps_insights_written_on_the_dropped_copy(db, in
         assert await s.get(Document, copy_id) is None
         assert await _links(s, uuid.UUID(keep)) == ({notebook}, {"Chỉ có trên bản sao"})
     assert "Chỉ có trên bản sao" in (tmp_path / "backup" / "manifest.jsonl").read_text(encoding="utf-8")
+
+
+async def test_a_renamed_document_keeps_its_name(ingest, db):
+    document_id = uuid.UUID((await ingest(ingest.old))["document_id"])
+    async with db() as s:
+        (await s.get(Document, document_id)).title = "Phác đồ 2026"
+        await s.commit()
+    FakeES.titles.clear()
+
+    await ingest(ingest.new)
+
+    async with db() as s:
+        assert (await s.get(Document, document_id)).title == "Phác đồ 2026"
+    assert FakeES.titles == {"Phác đồ 2026"}
+
+
+async def test_a_document_renamed_while_it_is_read_is_indexed_under_its_new_name(ingest, db, monkeypatch):
+    document_id = uuid.UUID((await ingest(ingest.old))["document_id"])
+
+    class _Renamed(_Embedder):
+        async def embed(self, texts):
+            async with db() as s:
+                (await s.get(Document, document_id)).title = "Phác đồ 2026"
+                await s.commit()
+            return await super().embed(texts)
+
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Renamed())
+    FakeES.titles.clear()
+    await ingest(ingest.new)
+    assert FakeES.titles == {"Phác đồ 2026"}

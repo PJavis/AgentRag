@@ -93,8 +93,7 @@ POST /ingest/folder
     ├── Parse:
     │     .pdf  → PDFParser — text-layer first; tiered escalation per page:
     │              hybrid backend  → Tesseract → Vision LLM (fallback)
-    │     .pptx → MarkItDownParser
-    │     .docx/.html → MarkItDownParser
+    │     .docx/.pptx/.html/.epub → MarkItDownParser
     │     .jpg/.png/...     → ImageParser → vision_response()
     │     .md/.txt          → FolderConnector
     │     .xlsx/.csv        → ExcelParser (markdown | sql mode)

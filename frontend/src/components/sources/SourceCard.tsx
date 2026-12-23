@@ -134,6 +134,8 @@ export function SourceCard({
     sourceWithStatus.status === 'new' ||
     sourceWithStatus.status === 'queued' ||
     sourceWithStatus.status === 'running' ||
+    sourceWithStatus.status === 'processing' ||
+    sourceWithStatus.status === 'failed' || // for the reason
     wasProcessing // Keep polling if we were processing to catch the completion
 
   const { data: statusData, isLoading: statusLoading } = useSourceStatus(
@@ -143,7 +145,8 @@ export function SourceCard({
 
   // Determine current status
   // If source has a command_id but no status, treat as "new" (just created)
-  const rawStatus = statusData?.status || sourceWithStatus.status
+  const serverStatus = statusData?.status || sourceWithStatus.status
+  const rawStatus = serverStatus === 'processing' ? 'running' : serverStatus
   const currentStatus: SourceStatus = isSourceStatus(rawStatus)
     ? rawStatus
     : (sourceWithStatus.command_id ? 'new' : 'completed')
@@ -154,7 +157,7 @@ export function SourceCard({
     const currentStatusFromData = statusData?.status || sourceWithStatus.status
 
     // If we're currently processing, mark that we were processing
-    if (currentStatusFromData === 'new' || currentStatusFromData === 'running' || currentStatusFromData === 'queued') {
+    if (currentStatusFromData === 'new' || currentStatusFromData === 'processing' || currentStatusFromData === 'running' || currentStatusFromData === 'queued') {
       setWasProcessing(true)
     }
 

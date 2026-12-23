@@ -105,14 +105,9 @@ export interface CreateSourceRequest {
   // New multi-notebook support
   notebooks?: string[]
   // Required fields
-  type: 'link' | 'upload' | 'text'
-  url?: string
-  file_path?: string
+  type: 'upload' | 'text'
   content?: string
   title?: string
-  transformations?: string[]
-  embed?: boolean
-  delete_source?: boolean
   // New async processing support
   async_processing?: boolean
 }

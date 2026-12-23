@@ -12,15 +12,13 @@ from __future__ import annotations
 
 import io
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
+from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
-
-_SAFE_DIRNAME_RE = re.compile(r"[^\w\-]")
 
 PAGE_MARKER_PREFIX = "\x00P"
 PAGE_MARKER_SUFFIX = "\x00"
@@ -197,7 +195,7 @@ class PDFParser:
     def extract_images(
         self,
         file_path: str,
-        document_title: str,
+        source_id: str,
     ) -> list[dict[str, Any]]:
         """Extract raster images from a PDF.
 
@@ -212,8 +210,8 @@ class PDFParser:
             raise ImportError("PyMuPDF required") from exc
 
         path = Path(file_path)
-        safe_dir = _SAFE_DIRNAME_RE.sub("_", document_title)[:80]
-        out_dir = Path(settings.IMAGE_STORAGE_DIR) / safe_dir
+        folder = picture_folder(source_id)
+        out_dir = Path(settings.IMAGE_STORAGE_DIR) / folder
         out_dir.mkdir(parents=True, exist_ok=True)
 
         doc = fitz.open(str(path))
@@ -251,7 +249,7 @@ class PDFParser:
                     filename = f"p{page_num}_{img_idx}.jpg"
                     save_path = out_dir / filename
                     save_path.write_bytes(img_bytes)
-                    url = f"/images/{safe_dir}/{filename}"
+                    url = f"/images/{folder}/{filename}"
                     images.append({
                         "page": page_num,
                         "path": str(save_path),

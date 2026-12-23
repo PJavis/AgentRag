@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -15,14 +16,19 @@ from sqlalchemy import func, select, update
 from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
-from src.agentrag.ingestion.connectors.folder import content_cache_key
 from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Project, Segment
+from src.agentrag.ingestion.connectors.folder import (
+    SOURCE_TYPE_BY_EXT,
+    content_cache_key,
+)
 from src.agentrag.ingestion.upload_jobs import link_to_notebooks, run_upload_ingest
+from src.agentrag.services.document_service import rename_document
 
 router = APIRouter(prefix="/sources")
+logger = logging.getLogger(__name__)
 
 
 def _parse_source_id(source_id: str) -> uuid.UUID:
@@ -109,13 +115,29 @@ async def _stitched_full_text(session, doc_id) -> str | None:
 
 
 def _original_path(doc: Document) -> str | None:
-    """Return absolute path of the persisted original file (if any)."""
-    if not settings.ORIGINALS_DIR:
+    """The stored file: `<document id><extension>` for an upload, the source id
+    for a document ingested from the originals folder itself. The extension is the
+    file's: `source_type` ("word", "image", …) names no file after the ingest."""
+    if not settings.ORIGINALS_DIR or not doc.source_id:
         return None
-    ext = (doc.source_type or "").lower().lstrip(".")
-    ext_safe = f".{ext}" if ext else ""
-    path = os.path.join(settings.ORIGINALS_DIR, f"{doc.id}{ext_safe}")
-    return path if os.path.isfile(path) else None
+    upload = f"{doc.id}{os.path.splitext(doc.source_id)[1]}"
+    for name in (upload, doc.source_id):
+        path = os.path.join(settings.ORIGINALS_DIR, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _refuse_unreadable(filename: str) -> None:
+    """Say so now. The ingest skips such a file, minutes later and out of sight."""
+    ext = os.path.splitext(filename)[1].lower()
+    kind = SOURCE_TYPE_BY_EXT.get(ext)
+    if kind is None:
+        raise HTTPException(
+            415, f"{ext or 'Files without an extension'}: not supported. Readable: {' '.join(sorted(SOURCE_TYPE_BY_EXT))}"
+        )
+    if kind == "image" and not settings.VISION_PROVIDER:
+        raise HTTPException(415, "Pictures need a vision model, and none is set up (VISION_PROVIDER).")
 
 
 async def _doc_to_source(
@@ -138,11 +160,7 @@ async def _doc_to_source(
     original_path = _original_path(doc)
     asset = None
     if original_path:
-        ext = (doc.source_type or "").lower().lstrip(".")
-        asset = {
-            "file_path": f"{doc.title or 'source'}.{ext}" if ext else (doc.title or "source"),
-            "url": None,
-        }
+        asset = {"file_path": f"{doc.title}{Path(original_path).suffix}", "url": None}
     return SourceResponse(
         id=str(doc.id),
         title=doc.title,
@@ -349,6 +367,7 @@ async def create_source(
         filename = (title or "note") + ".md"
     else:
         raise HTTPException(400, "URL ingestion not yet supported")
+    _refuse_unreadable(filename)
 
     # Same key the ingest stores as Document.content_hash (bytes + parse
     # settings for PDFs), so the skeleton row below matches its ingest.
@@ -385,8 +404,8 @@ async def create_source(
     # Pre-create skeleton Document (status=pending, no segments). Pipeline's
     # postgres_store will detect it by source_id+hash and POPULATE in place
     # → frontend GET /sources sees this row immediately.
-    doc_title = os.path.splitext(filename)[0]
-    ext = os.path.splitext(filename)[1].lstrip(".") or "upload"
+    doc_title = (title or "").strip() or os.path.splitext(filename)[0]
+    ext = os.path.splitext(filename)[1].lstrip(".")
     async with AsyncSessionLocal() as session:
         # documents.project_id is NOT NULL — reuse / create default project
         # (pipeline's postgres_store does the same).
@@ -439,8 +458,7 @@ async def create_source(
         try:
             originals_root = os.path.join(settings.ORIGINALS_DIR)
             os.makedirs(originals_root, exist_ok=True)
-            ext_safe = ("." + ext) if ext else ""
-            original_path = os.path.join(originals_root, f"{skeleton.id}{ext_safe}")
+            original_path = os.path.join(originals_root, f"{skeleton.id}.{ext}")
             with open(original_path, "wb") as fout:
                 fout.write(raw)
         except OSError:
@@ -490,17 +508,17 @@ async def download_source(source_id: str, request: Request):
         doc = await session.get(Document, _parse_source_id(source_id))
         if not doc:
             raise HTTPException(404, "Source not found")
-        ext = (doc.source_type or "").lower().lstrip(".")
-        ext_safe = f".{ext}" if ext else ""
-        path = os.path.join(settings.ORIGINALS_DIR, f"{doc.id}{ext_safe}")
-        if not os.path.isfile(path):
+        path = _original_path(doc)
+        if path is None:
             raise HTTPException(404, "Original file not available")
+        suffix = Path(path).suffix
+        ext = suffix.lower().lstrip(".")
         mime = _MIME_BY_EXT.get(ext, "application/octet-stream")
         # PDFs / images / text → inline. Office formats → attachment so the
         # browser triggers download instead of showing binary blob.
         inline_types = {"pdf", "md", "txt", "csv", "jpg", "jpeg", "png", "webp", "gif"}
         disposition = "inline" if ext in inline_types else "attachment"
-        filename_for_download = f"{doc.title or 'source'}{ext_safe}"
+        filename_for_download = f"{doc.title}{suffix}"
         # RFC 5987: non-ASCII filenames must be percent-encoded with charset.
         # HTTP headers are latin-1; raw Vietnamese chars crash starlette.
         from urllib.parse import quote as _q
@@ -544,8 +562,15 @@ async def update_source(source_id: str, body: dict):
         doc = await session.get(Document, _parse_source_id(source_id))
         if not doc:
             raise HTTPException(404, "Source not found")
-        if "title" in body:
-            doc.title = body["title"]
+        title = str(body.get("title") or "").strip()
+        if title:
+            try:
+                await rename_document(session, doc, title)
+            except Exception:
+                logger.exception("rename of %s did not reach the search index", doc.id)
+                raise HTTPException(
+                    503, "The search index did not take the new name. The source keeps its old one; try again."
+                ) from None
         await session.commit()
         await session.refresh(doc)
         return await _doc_to_source(session, doc)
@@ -577,6 +602,7 @@ async def source_status(source_id: str):
             status=_STATUS_MAP.get(doc.graph_status, "processing"),
             embedded=seg_count > 0,
             embedded_chunks=seg_count,
+            message=doc.graph_last_error or "",
         ).model_dump()
 
 

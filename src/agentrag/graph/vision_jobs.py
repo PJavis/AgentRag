@@ -24,6 +24,7 @@ from src.agentrag.database.models import Document, Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import current_title
 from src.agentrag.services.llm_gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,9 @@ async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
                 ))
             await session.commit()
 
-        await es_store.index_segments(pending, job.title, document_id=str(job.document_id))
+        await es_store.index_segments(
+            pending, await current_title(job.document_id, job.title), document_id=str(job.document_id)
+        )
         total_indexed += len(pending)
         logger.info(
             "vision_extract: flushed batch (cumulative indexed=%d) doc=%s",

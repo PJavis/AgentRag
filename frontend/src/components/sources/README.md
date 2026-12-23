@@ -4,9 +4,8 @@ The `AddSourceDialog` component provides a comprehensive interface for adding ne
 
 ## Features
 
-- **Multi-type source support**: Links, file uploads, and text content
+- **Source types**: Files and text
 - **Multi-notebook selection**: Add sources to multiple notebooks simultaneously  
-- **Transformations**: Apply transformations during source processing
 - **Async processing**: Background processing with status monitoring
 - **Form validation**: Comprehensive validation with Zod and React Hook Form
 - **File upload support**: Handle file uploads with progress indicators
@@ -84,13 +83,9 @@ function MyComponent() {
 
 ## Source Types
 
-### Link Sources
-- Requires a valid URL
-- Automatically extracts content from web pages
-- Supports most web content formats
-
 ### File Upload Sources  
-- Supports: PDF, DOC, DOCX, TXT, MD, EPUB
+- Supports what the server reads: `SOURCE_TYPE_BY_EXT` in `src/agentrag/ingestion/connectors/folder.py`
+  (a test compares the two lists). Pictures need `VISION_PROVIDER`.
 - Handles large files with async processing
 - Shows upload progress
 
@@ -101,21 +96,15 @@ function MyComponent() {
 
 ## Processing Options
 
-### Embedding
-- **Enabled by default**: Makes sources searchable via vector search
-- **Disable for**: Sources you don't want in search results
-
 ### Async Processing (Recommended)
 - **Default**: Background processing for better UX
 - **Benefits**: Non-blocking, handles large files, progress monitoring
-- **Disable for**: Small sources that need immediate processing
 
 ## Integration with Hooks
 
 The component integrates with several custom hooks:
 
 - `useNotebooks()` - Fetches available notebooks
-- `useTransformations()` - Fetches available transformations  
 - `useCreateSource()` - Handles source creation
 - `useSourceStatus()` - Monitors processing status
 

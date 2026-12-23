@@ -49,9 +49,10 @@ from elasticsearch import AsyncElasticsearch
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
-from src.agentrag.ingestion.parsers.pdf_parser import PDFParser, _SAFE_DIRNAME_RE
+from src.agentrag.ingestion.parsers.pdf_parser import PDFParser
 from src.agentrag.graph.vision_jobs import process_vision_job, VisionExtractJob
 import os
+import re
 
 PDF_DIR = settings.ORIGINALS_DIR
 
@@ -86,15 +87,13 @@ def _pdf_path_for(doc) -> str | None:
     (matches current reality), so this keeps working either way.
 
     `doc.title` is user-editable/unsanitized (not a trusted filesystem name),
-    so before joining it into a path we (a) sanitize it with the same
-    `_SAFE_DIRNAME_RE` the codebase already uses for filesystem-derived names
-    (pdf_parser.py) and (b) verify the resolved realpath stays inside
+    so before joining it into a path we (a) sanitize it and (b) verify the resolved realpath stays inside
     PDF_DIR — belt-and-suspenders against path traversal (e.g. a title of
     "../../etc/passwd").
     """
     root = os.path.realpath(PDF_DIR) + os.sep
     for raw_stem in (str(doc.id), doc.title or ""):
-        stem = _SAFE_DIRNAME_RE.sub("_", raw_stem)[:80]
+        stem = re.sub(r"[^\w\-]", "_", raw_stem)[:80]
         if not stem:
             continue
         candidate = os.path.join(PDF_DIR, f"{stem}.pdf")
@@ -181,7 +180,7 @@ async def augment_doc(doc, parser):
     pdf = _pdf_path_for(doc)
     if not pdf:
         return {"doc": doc.title, "images": 0, "indexed": 0, "refused": 0, "skip": "no-pdf"}
-    imgs = parser.extract_images(pdf, doc.title)  # [{page,path,url,bytes,mime,byte_hash}]
+    imgs = parser.extract_images(pdf, doc.source_id or str(doc.id))  # [{page,path,url,bytes,mime,byte_hash}]
     # Delete stale image segments BEFORE the empty-check: even a doc that now
     # yields zero images (e.g. re-extracted PDF, changed filter) must not be
     # left with leftover image segments from a prior run.

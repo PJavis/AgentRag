@@ -6,11 +6,12 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import uuid
 
 from cachetools import TTLCache
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from src.agentrag.adapter.auth import get_identity, is_admin
 from src.agentrag.observability.activity import record_event
@@ -113,17 +114,23 @@ async def _get_document_title(source_id: str) -> str | None:
         return doc.title if doc else None
 
 
-# Patterns the user might type to refer to a document by short name:
-#   "lec10", "Lec 10", "LEC 10", "lec.10"
-#   "bài 12", "Bài12"
-#   "chương 3", "chuong 3", "Chuong3"
-#   "file <foo>"
-_FILENAME_HINT_RE = re.compile(
-    # No trailing `\b` so 'Lec10' is captured as ('lec', '10').
-    # Word-style kinds (chương/bài/file) still get the leading boundary.
-    r"\b(?P<kind>chương|chuong|chapter|bài|bai|file|lec)\.?\s*(?P<num>\d{1,3})?",
-    re.IGNORECASE | re.UNICODE,
+# How a question or a title names a document: "lec10", "Lec. 10", "Bài12",
+# "chuong_03", "file 3". The number is required: "bài", "chương" and "file" alone
+# are ordinary words ("theo bài này"). `more` is a second number ("bài 1 và 2").
+_DOCUMENT_NAME_RE = re.compile(
+    r"(?<![^\W_])(?P<kind>chương|chuong|chapter|bài|bai|file|lecture|lec)[\s._-]*(?P<num>\d{1,3})(?!\d)"
+    r"(?P<more>\s*(?:[,&/–-]|và|với|đến|and)\s*\d)?",
+    re.IGNORECASE,
 )
+_SAME_KIND = {"chuong": "chương", "chapter": "chương", "bai": "bài", "lecture": "lec"}
+
+
+def _names_in(text: str) -> set[tuple[str, int]]:
+    """{("chương", 3), ...}: file names from a Mac spell "ư" as two characters."""
+    return {
+        (_SAME_KIND.get(kind := m["kind"].lower(), kind), int(m["num"]))
+        for m in _DOCUMENT_NAME_RE.finditer(unicodedata.normalize("NFC", text))
+    }
 
 
 async def _list_notebook_documents(notebook_id: str | None) -> list[tuple[str, str]]:
@@ -219,65 +226,42 @@ async def _single_scope_title(scope: list[str] | None) -> str | None:
 
 
 async def _resolve_document_hint(question: str, notebook_id: str | None) -> str | None:
-    """Scan the user message for filename hints ('lec10', 'chương 3', etc.)
-    and return the best-matching Document.title from the notebook.
+    """Title of the one document the question names ("lec10", "chương 3"), from
+    the notebook, or from all documents outside a notebook (admin routes).
 
-    Cheap ILIKE pass; no embeddings. Returns None when nothing convincing
-    matches so the agent can still answer cross-document.
+    None when it names several, or when none or several match: the turn then
+    reads everything it may, which costs less than reading the wrong document.
+    A notebook chat never picks another notebook's document.
     """
-    hits = list(_FILENAME_HINT_RE.finditer(question))
-    if not hits:
+    question = unicodedata.normalize("NFC", question)
+    named = _names_in(question)
+    if not named or any(m["more"] for m in _DOCUMENT_NAME_RE.finditer(question)):
         return None
-    # Build LIKE patterns. Require a number for kinds that are also common
-    # English/Vietnamese words ('lec', 'file'); otherwise too many false
-    # positives ('lecture', 'file Canxi').
-    patterns: list[str] = []
-    _REQUIRES_NUM = {"lec", "file"}
-    for m in hits:
-        kind = (m.group("kind") or "").lower()
-        num = (m.group("num") or "").strip()
-        if not num and kind in _REQUIRES_NUM:
-            continue
-        if num:
-            patterns.append(f"%{kind}%{num}%")
-            patterns.append(f"%{kind}{num}%")
-        else:
-            patterns.append(f"%{kind}%")
-    if not patterns:
-        return None
+    if notebook_id:
+        titles = [title for _, title in await _list_notebook_documents(notebook_id)]
+    else:
+        async with AsyncSessionLocal() as session:
+            titles = [row[0] for row in (await session.execute(select(Document.title))).all()]
+    matches = [title for title in titles if named <= _names_in(title)]
+    return matches[0] if len(matches) == 1 else None
 
-    async with AsyncSessionLocal() as session:
-        if notebook_id:
-            try:
-                nb_uuid = uuid.UUID(notebook_id)
-            except (TypeError, ValueError):
-                nb_uuid = None
-            if nb_uuid is not None:
-                # Restrict to documents linked to the current notebook.
-                q = (
-                    select(Document.title)
-                    .join(
-                        adapter_notebook_sources,
-                        adapter_notebook_sources.c.document_id == Document.id,
-                    )
-                    .where(adapter_notebook_sources.c.notebook_id == nb_uuid)
-                )
-                ors = [func.lower(Document.title).like(p.lower()) for p in patterns]
-                from sqlalchemy import or_
-                q = q.where(or_(*ors)).limit(5)
-                rows = (await session.execute(q)).all()
-                return rows[0][0] if rows else None
-            # A notebook chat must not pick another notebook's document: the
-            # global match narrowed the turn to a document outside its scope,
-            # so it searched nothing (and before that, leaked the document).
-            return None
-        # Outside a notebook (admin routes): search globally.
-        from sqlalchemy import or_
-        q2 = select(Document.title).where(
-            or_(*[func.lower(Document.title).like(p.lower()) for p in patterns])
-        ).limit(5)
-        rows = (await session.execute(q2)).all()
-        return rows[0][0] if rows else None
+
+async def _turn_documents(
+    notebook_id: str | None,
+    question: str,
+    source_ids: list[str] | None,
+    excluded_source_ids: list[str] | None,
+) -> tuple[str | None, list[str] | None]:
+    """What one notebook turn reads: (title of the document the question names,
+    ids of the documents it may search). With an explicit choice of sources a name
+    in the question narrows nothing: the document could be one that was left out."""
+    title: str | None = None
+    if not source_ids and excluded_source_ids is None:
+        try:
+            title = await _resolve_document_hint(question, notebook_id)
+        except Exception:
+            logger.exception("looking up the document named in the question failed")
+    return title, await _resolve_turn_scope(notebook_id, title, source_ids, excluded_source_ids)
 
 
 _SUMMARY_REQUEST_TOKENS = (
@@ -414,6 +398,14 @@ async def _turn_domain_filter(picked: dict | None, question: str) -> dict | None
     return {field: values for field, values in guess.items() if values} or None
 
 
+async def _save_question(store: ConversationStore, body: ExecuteChatRequest) -> None:
+    """With the sources picked for it, if any: Regenerate reads the same ones."""
+    await store.append_message(
+        body.session_id, role="user", content=body.message,
+        extra_metadata={"source_ids": body.source_ids} if body.source_ids else None,
+    )
+
+
 @notebook_router.post("/execute")
 async def execute_chat(body: ExecuteChatRequest, request: Request):
     import logging
@@ -423,23 +415,9 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     if not conv:
         raise HTTPException(404, "Session not found")
 
-    # Find document_title from notebook sources (search all docs in notebook).
-    # Try to resolve filename hints in the user message ('lec10', 'chương 3'…)
-    # to a concrete title from the linked notebook docs.
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    try:
-        document_title = await _resolve_document_hint(body.message, notebook_id)
-        if document_title:
-            _log.info("execute_chat: resolved document hint → %r", document_title)
-    except Exception:
-        _log.exception("execute_chat: _resolve_document_hint failed")
-
-    # Summary intent: do NOT auto-pin here — the SummaryService routing block
-    # below handles single-doc (when filename hint resolved) vs multi-doc
-    # (iterate all notebook sources) on its own. For non-summary chat we want
-    # cross-document retrieval, so leave document_title=None unless explicitly
-    # hinted.
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, body.message, body.source_ids, body.excluded_source_ids)
 
     history: list[dict] = []
     user_appended_ok = False
@@ -449,7 +427,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         _log.exception("execute_chat: list_messages(history) failed")
 
     try:
-        await store.append_message(body.session_id, role="user", content=body.message)
+        await _save_question(store, body)
         user_appended_ok = True
     except Exception:
         _log.exception("execute_chat: append_message(user) failed")
@@ -474,8 +452,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     # to leave the scope unset, i.e. search the whole corpus.
     from src.agentrag.retrieval.context import set_document_scope
 
-    set_document_scope(await _resolve_turn_scope(
-        notebook_id, document_title, body.source_ids, body.excluded_source_ids))
+    set_document_scope(turn_scope)
 
     result: dict
     agent_failed = False
@@ -629,13 +606,11 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # same as a fresh turn — previously this sent the whole conversation.
     history = msgs[:user_idx][-settings.CHAT_HISTORY_WINDOW:] if settings.CHAT_HISTORY_WINDOW > 0 else []
 
-    # Resolve document hint + domain filter (same as execute_chat)
+    # The sources picked for the question itself are still what it is about.
+    asked_about = (msgs[user_idx].get("extra_metadata") or {}).get("source_ids")
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    try:
-        document_title = await _resolve_document_hint(user_question, notebook_id)
-    except Exception:
-        _log.exception("regenerate: _resolve_document_hint failed")
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, user_question, body.source_ids or asked_about, body.excluded_source_ids)
 
     # (Summary-intent multi-doc routing is handled in the SummaryService block below.)
 
@@ -655,8 +630,6 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # Same isolation as a fresh turn (see execute_chat).
     from src.agentrag.retrieval.context import set_document_scope
 
-    turn_scope = await _resolve_turn_scope(
-        notebook_id, document_title, body.source_ids, body.excluded_source_ids)
     set_document_scope(turn_scope)
 
     result: dict | None = None
@@ -760,18 +733,8 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
         raise HTTPException(404, "Session not found")
 
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    if not body.source_ids and body.excluded_source_ids is None:
-        # No explicit selection → the single-doc filename hint may narrow the
-        # turn to one notebook document.
-        try:
-            document_title = await _resolve_document_hint(body.message, notebook_id)
-        except Exception:
-            _log.exception("execute_chat_stream: _resolve_document_hint failed")
-    # Ticked sources / filename hint / whole notebook, by document id. Fails
-    # closed: ticked-but-deleted sources or a lookup error search nothing.
-    turn_scope = await _resolve_turn_scope(
-        notebook_id, document_title, body.source_ids, body.excluded_source_ids)
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, body.message, body.source_ids, body.excluded_source_ids)
     _summary_title = document_title or await _single_scope_title(turn_scope)
 
     history: list[dict] = []
@@ -780,7 +743,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: list_messages(history) failed")
     try:
-        await store.append_message(body.session_id, role="user", content=body.message)
+        await _save_question(store, body)
     except Exception:
         pass
 

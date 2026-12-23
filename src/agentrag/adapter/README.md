@@ -72,9 +72,11 @@ Inbound the adapter calls into:
 
 **Notebook chat** (`POST /on/api/chat/execute` and `/execute-stream`):
 1. Look up the session in `ConversationStore`; read `notebook_id` from metadata.
-2. `_resolve_document_hint()` — cheap ILIKE scan of the user message for
-   filename hints (`lec10`, `chương 3`, `file …`) to pin a single `Document.title`.
-3. Append the user message.
+2. `_turn_documents()` — what the turn reads, for `/regenerate` as well. Without
+   a choice of sources, a question that names exactly one document of the notebook
+   by its number (`lec10`, `chương 3`, `file 2`) reads only that one.
+3. Append the user message, with the `source_ids` picked for it: `/regenerate`
+   uses them again unless its request brings its own.
 4. Auto domain routing: if `DOMAIN_FILTER_ENABLED` and the UI sent no
    `domain_filter`, call `container.domain_router.classify()` and forward the
    pick to retrieval via `domain_filter`.

@@ -90,7 +90,7 @@ export function NotebookDeleteDialog({
               {/* Notes section */}
               <div className="text-sm">
                 {preview.note_count > 0 ? (
-                  <p className="text-destructive font-medium">
+                  <p className="text-muted-foreground">
                     {t('notebooks.deleteNotebookNotes').replace(
                       '{count}',
                       String(preview.note_count)

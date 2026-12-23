@@ -14,6 +14,10 @@ from src.agentrag.config import settings
 logger = logging.getLogger(__name__)
 
 
+#: TEI refuses requests with more texts than --max-client-batch-size (default 32).
+_TEI_BATCH = 32
+
+
 class LLMReranker:
     def __init__(self):
         self.enabled = settings.RETRIEVAL_RERANK_ENABLED
@@ -55,7 +59,11 @@ class LLMReranker:
         candidates: list[dict[str, Any]],
         top_k: int,
         force: bool = False,
+        depth: int | None = None,
     ) -> tuple[list[dict[str, Any]], bool, str]:
+        """`depth`: how many candidates a cross-encoder scores, instead of
+        RETRIEVAL_RERANK_TOP_N. Backends that put all candidates into one prompt
+        ignore it."""
         if not self.enabled and not force:
             return candidates[:top_k], False, "disabled_by_config"
         if self.model is None:
@@ -74,7 +82,8 @@ class LLMReranker:
             if item.get("id") is None and item.get("content_hash") is not None:
                 item["id"] = item["content_hash"]
 
-        scoped = candidates[: self.top_n]
+        scores_pairs = self.backend in ("local_cross_encoder", "tei")
+        scoped = candidates[: depth if depth and scores_pairs else self.top_n]
         payload = {
             "query": query,
             "candidates": [
@@ -175,7 +184,7 @@ class LLMReranker:
                 continue
             reranked.append(item)
 
-        final = reranked + candidates[self.top_n :]
+        final = reranked + candidates[len(scoped) :]
         for rank, item in enumerate(final, start=1):
             item["rerank_rank"] = rank
         return final[:top_k]
@@ -271,25 +280,34 @@ class LLMReranker:
         # Same inputs as the local cross-encoder path. raw_scores=False makes TEI
         # return sigmoid(logit) — the probability CrossEncoder.predict returns — so
         # both backends give the same rerank_score.
-        payload = {
-            "query": query,
-            "texts": [(item.get("content") or "")[:1600] for item in scoped],
-            "raw_scores": False,
-            "truncate": True,
-        }
+        texts = [(item.get("content") or "")[:1600] for item in scoped]
+        starts = range(0, len(texts), _TEI_BATCH)
         try:
-            data = await self._tei_post(f"{self.base_url}/rerank", payload)
+            replies = await asyncio.gather(
+                *(
+                    self._tei_post(
+                        f"{self.base_url}/rerank",
+                        {
+                            "query": query,
+                            "texts": texts[start : start + _TEI_BATCH],
+                            "raw_scores": False,
+                            "truncate": True,
+                        },
+                    )
+                    for start in starts
+                )
+            )
         except Exception as exc:
             return [], f"tei_exception:{type(exc).__name__}"
 
         scores: dict[int, float] = {}
-        if isinstance(data, list):
-            for entry in data:
+        for start, data in zip(starts, replies):
+            for entry in data if isinstance(data, list) else []:
                 if not isinstance(entry, dict):
                     continue
                 idx, score = entry.get("index"), entry.get("score")
                 if isinstance(idx, int) and isinstance(score, (int, float)):
-                    scores[idx] = float(score)
+                    scores[start + idx] = float(score)
         return self._order_by_scores(scoped, list(scores.items()), "tei")
 
     @staticmethod

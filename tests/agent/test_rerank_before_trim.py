@@ -17,7 +17,7 @@ def _mk_assembler():
         async def search(self, query, mode="hybrid", top_k=8, **kw):
             return {"results": []}  # no raw-query injection needed here
 
-    async def _fake_rerank(query, items, top_k, force=False):
+    async def _fake_rerank(query, items, top_k, force=False, depth=None):
         # GOLD reranks high, the high-rrf distractor reranks low.
         for it in items:
             it["rerank_score"] = 0.80 if it.get("content_hash") == "GOLD" else 0.40

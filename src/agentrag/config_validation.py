@@ -53,6 +53,9 @@ def _validate_extraction_settings(settings: Settings) -> None:
 
 
 def _validate_agent_settings(settings: Settings) -> None:
+    if settings.AGENT_BACKEND not in ("graph", "pipeline"):
+        raise ValueError(f"AGENT_BACKEND must be graph or pipeline, not {settings.AGENT_BACKEND!r}")
+
     provider = settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER
     model = settings.AGENT_MODEL or settings.EXTRACTION_MODEL
 

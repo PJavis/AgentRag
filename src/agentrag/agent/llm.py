@@ -319,9 +319,18 @@ class AgentLLM:
         system_prompt: str,
         user_prompt: str,
         task: str = "stream",
+        image_urls: list[str] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream raw text tokens từ LLM (không ép JSON)."""
+        """Stream the answer text as the model writes it, without its reasoning."""
+        from src.agentrag.common.thinking import drop_thinking
+
         started = time.perf_counter()
+        user_content: Any = user_prompt
+        if image_urls:
+            user_content = [
+                {"type": "text", "text": user_prompt},
+                *({"type": "image_url", "image_url": {"url": url}} for url in image_urls),
+            ]
         kwargs: dict[str, Any] = dict(
             model=self.model,
             temperature=self.temperature,
@@ -329,18 +338,29 @@ class AgentLLM:
             stream=True,
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": user_content},
             ],
         )
         if self.base_url and "11434" in self.base_url:
             kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
         stream = await self._create(**kwargs)
         buf: list[str] = []
-        async for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
-            if delta:
-                buf.append(delta)
-                yield delta
+
+        async def deltas() -> AsyncIterator[str]:
+            async for chunk in stream:
+                delta = chunk.choices[0].delta.content if chunk.choices else None
+                if delta:
+                    buf.append(delta)
+                    yield delta
+
+        try:
+            async for text in drop_thinking(deltas()):
+                yield text
+        finally:
+            # Someone who leaves mid-answer must not keep the model writing.
+            close = getattr(stream, "close", None)
+            if close is not None:
+                await close()
         latency_ms = (time.perf_counter() - started) * 1000
         record_llm_call(
             task=task, model=self.model, latency_ms=latency_ms,

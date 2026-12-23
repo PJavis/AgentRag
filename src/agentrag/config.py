@@ -206,6 +206,14 @@ class Settings(BaseSettings):
     #: 503 storm the total can exceed 120s (2026-06-26). On exceeding this budget the
     #: chat returns a graceful "busy, retry" response (timed_out=True) instead of hanging.
     AGENT_TOTAL_TIMEOUT_S: float = 90.0
+    #: Which flow answers a chat turn. "graph": agent/graph_service.py (LangGraph),
+    #: the one all measurements in docs/eval were made with. "pipeline":
+    #: agent/pipeline.py, one call to understand the question, one search pass and
+    #: a streamed answer. Compare both with scripts/eval/compare_backends.py.
+    AGENT_BACKEND: str = "graph"
+    #: Pipeline only: after this long the turn goes on without the understanding
+    #: call and searches the question as typed.
+    UNDERSTAND_TIMEOUT_S: float = 8.0
     AGENT_TOOL_TOP_K: int = 30  # 2026-07-16: 5→30, deep gold needs a wide pool (rerank-before-trim keeps precision)
     AGENT_MAX_CONTEXT_CHUNKS: int = 8
     CHAT_HISTORY_WINDOW: int = 10

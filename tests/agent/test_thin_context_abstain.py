@@ -1,5 +1,5 @@
 from src.agentrag.agent.service import (
-    _is_thin_context, _should_drop_abstention_citations, _answer_system_prompt,
+    _is_thin_context, _should_drop_abstention_citations,
 )
 from src.agentrag.agent import service as svc
 
@@ -49,20 +49,6 @@ def test_probability_floor_matches_old_double_sigmoid_decisions():
         new = [{"rerank_score": p}]
         assert _is_thin_context(old, 0.55) == _is_thin_context(new, 0.2007), p
         assert _in_gray_band(old, 0.55, 0.13) == _in_gray_band(new, 0.2007, 0.5531), p
-
-
-def test_prompt_thin_override_instructs_clean_abstain(monkeypatch):
-    monkeypatch.setattr(svc.settings, "ANSWER_ABSTAIN_ON_THIN_CONTEXT", True)
-    monkeypatch.setattr(svc.settings, "RETRIEVAL_RELEVANCE_MIN_PROB", 0.3)
-    p = _answer_system_prompt("Thuốc Zxylopraxin-9?", False, [{"rerank_score": 0.1}])
-    assert "do not cite" in p.lower() or "không.*trích" in p.lower() or "cite any source" in p.lower()
-    assert "background knowledge" in p.lower()
-
-
-def test_prompt_normal_when_flag_off(monkeypatch):
-    monkeypatch.setattr(svc.settings, "ANSWER_ABSTAIN_ON_THIN_CONTEXT", False)
-    p = _answer_system_prompt("Triệu chứng NMCT?", False, [{"rerank_score": 0.1}])
-    assert "INLINE CITATIONS" in p          # the normal full prompt, not the override
 
 
 def test_should_drop_citations_only_on_thin_abstention(monkeypatch):

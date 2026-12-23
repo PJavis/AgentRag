@@ -6,7 +6,6 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Body, HTTPException, UploadFile, File
-from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import RateLimitError
 from sqlalchemy import select
@@ -16,6 +15,7 @@ from src.agentrag.chat.turns import load_history, record_turn_memory, save_strea
 from src.agentrag.services import document_service
 from src.agentrag.common.langfuse_client import init_langfuse, langfuse_flush
 from src.agentrag.common.phoenix_client import init_phoenix
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.mcp.app import mcp
 from src.agentrag.config_validation import validate_settings
@@ -429,14 +429,9 @@ async def chat_stream(payload: dict = Body(...)):
         conversation_id=stream_cid,
     )
 
-    return StreamingResponse(
+    return stream_response(
         save_streamed_turn(
             frames, store, stream_cid, question, metadata={"document_title": document_title}
         ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "X-Conversation-Id": stream_cid,
-        },
+        headers={"X-Conversation-Id": stream_cid},
     )

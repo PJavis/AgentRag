@@ -8,13 +8,14 @@ import tempfile
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
 from src.agentrag.adapter.db import adapter_notebook_sources
 from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
 from src.agentrag.ingestion.connectors.folder import content_cache_key
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Project, Segment
@@ -579,15 +580,7 @@ async def progress_stream(request: Request):
                 pass
             await client.aclose()
 
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    return stream_response(gen())
 
 
 @router.post("/{source_id}/retry")

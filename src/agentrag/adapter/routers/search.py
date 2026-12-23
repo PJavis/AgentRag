@@ -5,10 +5,10 @@ import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
-from fastapi.responses import StreamingResponse
 
 from src.agentrag.adapter.models import AskRequest, SearchRequest, SearchResponse, SearchResult
 from src.agentrag.agent.factory import get_agent_service
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
 
 router = APIRouter(prefix="/search")
@@ -98,11 +98,7 @@ async def ask_sse(body: AskRequest, request: Request):
         yield json.dumps({"type": "final_answer", "content": final}) + "\n"
         yield json.dumps({"type": "complete"}) + "\n"
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/plain",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return stream_response(event_stream(), media_type="text/plain")
 
 
 @router.post("/ask/simple")

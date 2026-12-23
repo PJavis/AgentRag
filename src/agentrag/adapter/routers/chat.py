@@ -10,7 +10,6 @@ import uuid
 
 from cachetools import TTLCache
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
 from src.agentrag.adapter.auth import get_identity, is_admin
@@ -37,6 +36,7 @@ from src.agentrag.chat.turns import (
     record_turn_memory,
     save_streamed_turn,
 )
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
@@ -895,14 +895,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             _log.exception("execute_chat_stream: error")
             yield _sse("error", {"detail": f"{type(exc).__name__}: {str(exc)[:200]}"})
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return stream_response(event_generator())
 
 
 # ── Source-based chat (streaming) ─────────────────────────────────────────────
@@ -1117,11 +1110,7 @@ async def send_message(
 
         yield json.dumps({"type": "complete"}) + "\n"
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/plain",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return stream_response(event_stream(), media_type="text/plain")
 
 
 # Cache identical (question, document) answers for 5 minutes — page reloads

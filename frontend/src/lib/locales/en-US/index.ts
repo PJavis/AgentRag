@@ -256,6 +256,7 @@ export const enUS = {
     embedded: "Embedded",
     notEmbedded: "Not Embedded",
     downloadFile: "Download File",
+    openOriginal: "Open Original",
     fileUnavailable: "File unavailable",
     preparing: "Preparing...",
     generateNewInsight: "Generate New Insight",

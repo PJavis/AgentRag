@@ -256,6 +256,7 @@ export const itIT = {
     embedded: "Indicizzato",
     notEmbedded: "Non indicizzato",
     downloadFile: "Scarica file",
+    openOriginal: "Apri originale",
     fileUnavailable: "File non disponibile",
     preparing: "Preparazione...",
     generateNewInsight: "Genera nuovo approfondimento",

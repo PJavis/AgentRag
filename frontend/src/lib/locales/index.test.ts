@@ -33,13 +33,20 @@ describe('Locale Parity', () => {
   )
 })
 
-it('shows every text somewhere', () => {
-  const src = path.resolve(__dirname, '../..')
-  const source = (fs.readdirSync(src, { recursive: true }) as string[])
-    .filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith(path.join('lib', 'locales')))
-    .map(f => fs.readFileSync(path.join(src, f), 'utf-8'))
-    .join('\n')
+const src = path.resolve(__dirname, '../..')
+const source = (fs.readdirSync(src, { recursive: true }) as string[])
+  .filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith(path.join('lib', 'locales')))
+  .map(f => fs.readFileSync(path.join(src, f), 'utf-8'))
+  .join('\n')
 
+it('has every text that is asked for', () => {
+  const asked = [...source.matchAll(/\bt\(\s*['"]([\w.]+)['"]/g)].map(m => m[1])
+  expect(asked.length).toBeGreaterThan(500)
+  const known = getKeys(enUS)
+  expect(asked.filter(key => !known.some(k => k === key || k.startsWith(`${key}.`)))).toEqual([])
+})
+
+it('shows every text somewhere', () => {
   // t('a.b.c'), t(`a.b.${x}`) or enUS.a.b, which ErrorBoundary reads as t?.a?.b.
   const named = new Set(
     [...source.matchAll(/(?:['"`]|\bt\??\.)([a-zA-Z_]\w*(?:\??\.\w+)+)/g)].map(m => m[1].replaceAll('?.', '.')),

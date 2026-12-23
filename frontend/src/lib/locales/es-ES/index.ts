@@ -256,6 +256,7 @@ export const esES = {
     embedded: "Embebido",
     notEmbedded: "No embebido",
     downloadFile: "Descargar archivo",
+    openOriginal: "Abrir original",
     fileUnavailable: "Archivo no disponible",
     preparing: "Preparando...",
     generateNewInsight: "Generar nuevo análisis",

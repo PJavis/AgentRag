@@ -256,6 +256,7 @@ export const viVN = {
     embedded: "Đã lập chỉ mục",
     notEmbedded: "Chưa lập chỉ mục",
     downloadFile: "Tải tệp xuống",
+    openOriginal: "Mở tệp gốc",
     fileUnavailable: "Không có tệp",
     preparing: "Đang chuẩn bị...",
     generateNewInsight: "Tạo phân tích mới",

@@ -256,6 +256,7 @@ export const jaJP = {
     embedded: "Embedding済み",
     notEmbedded: "未Embedding",
     downloadFile: "ファイルをダウンロード",
+    openOriginal: "元のファイルを開く",
     fileUnavailable: "ファイルが利用できません",
     preparing: "準備中...",
     generateNewInsight: "新しいインサイトを生成",

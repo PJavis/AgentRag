@@ -256,6 +256,7 @@ export const zhTW = {
     embedded: "已嵌入向量",
     notEmbedded: "未嵌入向量",
     downloadFile: "下載檔案",
+    openOriginal: "開啟原始檔案",
     fileUnavailable: "檔案不可用",
     preparing: "正在準備...",
     generateNewInsight: "生成新見解",

@@ -256,6 +256,7 @@ export const ruRU = {
     embedded: "С эмбеддингом",
     notEmbedded: "Без эмбеддинга",
     downloadFile: "Скачать файл",
+    openOriginal: "Открыть оригинал",
     fileUnavailable: "Файл недоступен",
     preparing: "Подготовка...",
     generateNewInsight: "Сгенерировать новый инсайт",

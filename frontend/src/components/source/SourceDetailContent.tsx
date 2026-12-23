@@ -244,8 +244,8 @@ export function SourceDetailContent({
     try {
       const response = await sourcesApi.downloadFile(source.id)
       const blobUrl = window.URL.createObjectURL(response.data)
-      const w = window.open(blobUrl, '_blank', 'noopener,noreferrer')
-      if (!w) toast.error(t('common.error'))
+      // With noopener this returns null whether or not the tab opened.
+      window.open(blobUrl, '_blank', 'noopener,noreferrer')
       // Revoke after a delay so the new tab has time to load.
       setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000)
     } catch (err) {
@@ -473,7 +473,7 @@ export function SourceDetailContent({
                       className="gap-1"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      {t('sources.openOriginal') || 'Open original'}
+                      {t('sources.openOriginal')}
                     </Button>
                   )}
                 </div>

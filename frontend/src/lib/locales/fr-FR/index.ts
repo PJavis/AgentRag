@@ -256,6 +256,7 @@ export const frFR = {
     embedded: "Indexé (Embedded)",
     notEmbedded: "Non indexé",
     downloadFile: "Télécharger le fichier",
+    openOriginal: "Ouvrir l'original",
     fileUnavailable: "Fichier indisponible",
     preparing: "Préparation...",
     generateNewInsight: "Générer un nouvel aperçu",

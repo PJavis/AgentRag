@@ -256,6 +256,7 @@ export const ptBR = {
     embedded: "Incorporado",
     notEmbedded: "Não Incorporado",
     downloadFile: "Baixar Arquivo",
+    openOriginal: "Abrir Original",
     fileUnavailable: "Arquivo indisponível",
     preparing: "Preparando...",
     generateNewInsight: "Gerar Novo Insight",

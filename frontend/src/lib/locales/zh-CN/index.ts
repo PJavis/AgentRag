@@ -256,6 +256,7 @@ export const zhCN = {
     embedded: "已嵌入向量",
     notEmbedded: "未嵌入向量",
     downloadFile: "下载文件",
+    openOriginal: "打开原文件",
     fileUnavailable: "文件不可用",
     preparing: "正在准备...",
     generateNewInsight: "生成新见解",

@@ -256,6 +256,7 @@ export const bnIN = {
     embedded: "এমবেড করা",
     notEmbedded: "এমবেড করা হয়নি",
     downloadFile: "ফাইল ডাউনলোড করুন",
+    openOriginal: "মূল ফাইল খুলুন",
     fileUnavailable: "ফাইল উপলব্ধ নয়",
     preparing: "প্রস্তুত করা হচ্ছে...",
     generateNewInsight: "নতুন অন্তর্দৃষ্টি তৈরি করুন",

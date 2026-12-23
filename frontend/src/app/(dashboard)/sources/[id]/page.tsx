@@ -68,7 +68,7 @@ export default function SourceDetailPage() {
             modelOverride={chat.currentSession?.model_override}
             onModelChange={(model) => {
               if (chat.currentSessionId) {
-                chat.updateSession(chat.currentSessionId, { model_override: model })
+                chat.updateSession(chat.currentSessionId, { model_override: model ?? null })
               }
             }}
             sessions={chat.sessions}

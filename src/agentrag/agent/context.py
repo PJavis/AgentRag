@@ -8,13 +8,15 @@ from src.agentrag.config import settings
 def apply_relevance_floor(items: list[dict[str, Any]], floor: float) -> list[dict[str, Any]]:
     """Drop candidates whose reranker relevance (rerank_score, sigmoid 0–1) is
     below floor. No-op when NO item carries a score (reranker off / non
-    cross-encoder backend) — never gate on a missing signal. Items lacking a
-    score while others have one are KEPT (conservative — don't drop on missing)."""
+    cross-encoder backend) — never gate on a missing signal. Once some items are
+    scored, an unscored one is a candidate past RETRIEVAL_RERANK_TOP_N: it ranked
+    below everything the reranker saw, so it is dropped too. Keeping them meant
+    an out-of-corpus question never reached the empty context that refuses."""
     if not any(it.get("rerank_score") is not None for it in items):
         return items
     return [
         it for it in items
-        if it.get("rerank_score") is None or float(it.get("rerank_score") or 0.0) >= floor
+        if it.get("rerank_score") is not None and float(it["rerank_score"]) >= floor
     ]
 
 
@@ -181,9 +183,13 @@ class ContextAssembler:
             }.get(source or "", 0.0)
             return base + overlap * 0.2 + source_boost
 
+        # Scored first: only the top RETRIEVAL_RERANK_TOP_N candidates get a
+        # score, and the two scales do not compare. The heuristic adds 0.2 per
+        # shared word, so five common words used to outrank a 0.95 match and
+        # push it out of the context.
         ranked = sorted(
             candidates,
-            key=rank_score,
+            key=lambda item: (item.get("rerank_score") is not None, rank_score(item)),
             reverse=True,
         )
 

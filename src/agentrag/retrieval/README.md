@@ -56,7 +56,7 @@ decompose), agent graph nodes, và endpoint `/search` — tất cả qua `Retrie
 
 **Trong `_search_uncached` (pipeline):**
 1. Check `_RESULT_CACHE` (TTL 60s, key = sha256 của query/mode/top_k/scope/rerank/filters/dense_query).
-2. `_rewrite_query` (chỉ bơm từ khoá "features/tính năng" cho query đặc thù) → BM25 text.
+2. BM25 dùng nguyên văn câu hỏi.
 3. Embed `dense_query` (HyDE-augmented) hoặc `query` cho kNN.
 4. `candidate_size()` nới pool lên `RETRIEVAL_RERANK_TOP_N` nếu rerank bật.
 5. Gọi store: `sparse_search` / `dense_search` / `hybrid_search`
@@ -67,7 +67,7 @@ decompose), agent graph nodes, và endpoint `/search` — tất cả qua `Retrie
 7. **Multi-vector (P2.9):** nếu `VISUAL_EMBEDDING_ENABLED` và `_is_image_intent(query)`
    → `store.visual_search` (CLIP kNN) rồi RRF-fuse vào pool.
 8. `_dedupe_hits` (theo `content_hash` / fingerprint 40 token đầu) →
-   `_rerank_hits` → `_apply_query_intent_ranking` (chỉ features-query) →
+   `_rerank_hits` →
    `_balance_segment_types_for_query` (cap ảnh) → `_cap_summary_nodes` (cap RAPTOR) →
    `_finalize_ranks` (gán `rank` 1..n, giữ `retrieval_rank` cũ).
 

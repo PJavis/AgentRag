@@ -27,13 +27,22 @@ Conditional edges:
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 from typing import Any, AsyncIterator, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from src.agentrag.agent.service import AgentService, _is_chitchat, _lang_instruction, _CHITCHAT_SYSTEM_PROMPT, _attach_source_ids
+from src.agentrag.agent.service import (
+    AgentService,
+    BUSY_MESSAGE,
+    _CHITCHAT_SYSTEM_PROMPT,
+    _attach_source_ids,
+    _is_chitchat,
+    _lang_instruction,
+)
 from src.agentrag.common.langfuse_client import current_trace_id, observe_chat_turn, update_turn_trace
 from src.agentrag.config import settings
 
@@ -47,6 +56,7 @@ class ChatState(TypedDict, total=False):
     chat_history: list[dict[str, Any]]
     conversation_id: Optional[str]
     verbosity: Optional[str]            # "concise" | "detailed" | None (auto)
+    model_override: Optional[str]       # model picked in the UI, for the answer step
     total_started: float
 
     # Intermediate
@@ -355,6 +365,7 @@ async def answer_node(state: ChatState) -> dict[str, Any]:
         chat_history=state.get("chat_history"),
         memory_context=state.get("memory_context"),
         verbosity=state.get("verbosity"),
+        model=state.get("model_override"),
     )
     return {
         "answer": out.get("answer", ""),
@@ -399,6 +410,7 @@ async def corrective_retrieve(state: ChatState) -> dict[str, Any]:
         question=state["question"], packed_context=packed, tool_trace=trace,
         final_answer=None, chat_history=state.get("chat_history"),
         memory_context=state.get("memory_context"), verbosity=state.get("verbosity"),
+        model=state.get("model_override"),
     )
     return {
         "tool_trace": trace,
@@ -546,6 +558,7 @@ class GraphAgentService:
         conversation_id: str | None = None,
         domain_filter: dict[str, Any] | None = None,
         verbosity: str | None = None,
+        model_override: str | None = None,
     ) -> dict[str, Any]:
         update_turn_trace(name=(question or "")[:80], session_id=conversation_id)
 
@@ -569,7 +582,7 @@ class GraphAgentService:
                 document_title=document_title,
                 domain_filter=domain_filter,
                 verbosity=verbosity,
-                model=settings.AGENT_MODEL or "",
+                model=model_override or settings.AGENT_MODEL or "",
                 document_scope=get_document_scope(),
             )
             _cached = _cache.get(_cache_key)
@@ -602,6 +615,7 @@ class GraphAgentService:
             "chat_history": chat_history or [],
             "conversation_id": conversation_id,
             "verbosity": verbosity,
+            "model_override": model_override,
         }
         # S5 — propagate domain_filter via ContextVar so AgentTools.search_*
         # picks it up downstream (same mechanism as loop backend).
@@ -626,7 +640,7 @@ class GraphAgentService:
             return {
                 "question": question,
                 "document_title": document_title,
-                "answer": "Hệ thống đang bận, vui lòng thử lại sau giây lát.",
+                "answer": BUSY_MESSAGE,
                 "citations": [],
                 "tool_trace": [],
                 "reasoning_path": "timeout",
@@ -692,8 +706,20 @@ class GraphAgentService:
                 "chat_history": chat_history or [],
                 "conversation_id": conversation_id,
                 "verbosity": verbosity,
+                "model_override": model_override,
             }
-            state = await _GRAPH.ainvoke(initial)
+            # Same total budget as chat(): the per-call LLM timeout does not
+            # bound the whole turn.
+            try:
+                state = await asyncio.wait_for(
+                    _GRAPH.ainvoke(initial), timeout=settings.AGENT_TOTAL_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                logging.getLogger(__name__).warning(
+                    "agent.chat_stream exceeded total budget %.0fs", settings.AGENT_TOTAL_TIMEOUT_S
+                )
+                yield _sse("error", {"message": BUSY_MESSAGE})
+                return
 
             answer = state.get("answer", "") or ""
             yield _sse("status", {"step": "answer"})

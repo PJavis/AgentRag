@@ -113,17 +113,34 @@ def _in_gray_band(packed_context: list[dict[str, Any]] | None, floor: float, mar
     return floor <= best < floor + margin
 
 
+def _low_relevance(packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
+    """Nothing retrieved looks relevant: thin context, or a gray-band best score
+    when ANSWERABILITY_GATE_ENABLED. Always False with abstaining switched off."""
+    if not settings.ANSWER_ABSTAIN_ON_THIN_CONTEXT:
+        return False
+    return _is_thin_context(packed_context, floor) or (
+        settings.ANSWERABILITY_GATE_ENABLED
+        and _in_gray_band(packed_context, floor, settings.ANSWERABILITY_GRAY_MARGIN_PROB)
+    )
+
+
+# Added to the answer prompt when _low_relevance. It asks the model to check
+# instead of ordering a refusal: "summarise this document" also scores low
+# against every passage, and is answerable.
+LOW_RELEVANCE_RULE = (
+    "LOW RELEVANCE: search rated every context passage as probably unrelated to this question. "
+    "First check whether a passage really contains the answer. If none does, the whole answer is "
+    "ONE sentence saying that the documents have no information on this topic, with no citations "
+    "and no highlights. Do NOT answer from your own medical or background knowledge, even if you "
+    "are certain, and do NOT guess. "
+)
+
+
 def _should_drop_abstention_citations(answer: str, packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
     """A clean abstention over thin context should cite nothing — drop the
-    distractor citations so the refusal is clean. Mirrors the abstain trigger in
-    `_answer_system_prompt`: fires on thin context OR (when the gate is enabled) a
-    gray-band abstention — otherwise a gray-band refusal keeps distractor citations."""
-    if not settings.ANSWER_ABSTAIN_ON_THIN_CONTEXT or not _has_uncertainty(answer or ""):
-        return False
-    thin = _is_thin_context(packed_context, floor)
-    gray = (settings.ANSWERABILITY_GATE_ENABLED
-            and _in_gray_band(packed_context, floor, settings.ANSWERABILITY_GRAY_MARGIN_PROB))
-    return thin or gray
+    distractor citations so the refusal is clean. Same trigger as the
+    LOW_RELEVANCE_RULE that asked for it."""
+    return _has_uncertainty(answer or "") and _low_relevance(packed_context, floor)
 
 
 # Same shape the UI links ([n] not followed by "(", i.e. not a markdown link).
@@ -142,6 +159,8 @@ def _strip_citation_markers(answer: str) -> str:
 _EMPTY_CONTEXT_REFUSAL_VI = (
     "Tài liệu hiện có không có thông tin để trả lời câu hỏi này."
 )
+BUSY_MESSAGE = "Hệ thống đang bận, vui lòng thử lại sau giây lát."
+
 _EMPTY_CONTEXT_REFUSAL_EN = (
     "The available documents contain no information to answer this question."
 )
@@ -894,7 +913,9 @@ class AgentService:
         chat_history: list[dict[str, Any]] | None,
         memory_context: list[dict[str, Any]] | None = None,
         verbosity: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
+        """`model`: the user's pick in the UI; None = normal task routing."""
         if final_answer and final_answer.get("answer"):
             return {
                 "answer": final_answer["answer"],
@@ -933,6 +954,7 @@ class AgentService:
             f"{_lang_instruction(question)} "
             "Answer ONLY from the provided context. "
             f"{ANTI_INJECTION_RULE}"
+            f"{LOW_RELEVANCE_RULE if _low_relevance(packed_context, settings.RETRIEVAL_RELEVANCE_MIN_PROB) else ''}"
             "OUTPUT SCHEMA (strict): {\"answer\": \"<markdown string>\", "
             "\"citations\": [{\"document_title\": str, \"section_path\": str, "
             "\"position\": int, \"content_hash\": str}], "
@@ -1001,6 +1023,7 @@ class AgentService:
         if memory_context:
             answer_payload["conversation_memory"] = memory_context
         user_prompt = _prompt_json(answer_payload)
+        picked = {"model": model} if model else {}
         # Debug: log payload sizes to diagnose summarization failures.
         import logging as _logging
         _ctx_log = _logging.getLogger(__name__)
@@ -1041,12 +1064,14 @@ class AgentService:
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     task="answer",
+                    **picked,
                 )
         else:
             answer, _latency_ms = await self.llm_gateway.json_response(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 task="answer",
+                **picked,
             )
         _ctx_log.info(
             "_answer: raw_answer_keys=%s answer_field_len=%d",

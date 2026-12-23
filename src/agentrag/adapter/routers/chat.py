@@ -56,6 +56,21 @@ def _conv_to_session(conv: dict, message_count: int = 0) -> dict:
     ).model_dump()
 
 
+def _picked_model(model_id: str | None) -> str | None:
+    """The picker sends `prefix::provider::model`. Keep the bare model name
+    (e.g. deepseek-v4-pro) so AgentLLM's prefix routing applies."""
+    return model_id.split("::")[-1] if model_id else None
+
+
+async def _save_session_changes(store: ConversationStore, session_id: str, body: UpdateSessionRequest) -> dict:
+    """Persist a rename or a model pick. An explicit null resets the model."""
+    picked = {"model_override": body.model_override} if "model_override" in body.model_fields_set else None
+    conv = await store.update_conversation(session_id, title=body.title, metadata=picked)
+    if not conv:
+        raise HTTPException(404, "Session not found")
+    return conv
+
+
 _ROLE_TO_TYPE = {"user": "human", "assistant": "ai", "human": "human", "ai": "ai"}
 
 
@@ -383,12 +398,7 @@ async def get_session(session_id: str):
 @notebook_router.put("/sessions/{session_id}")
 async def update_session(session_id: str, body: UpdateSessionRequest):
     store = ConversationStore()
-    conv = await store.get_conversation(session_id)
-    if not conv:
-        raise HTTPException(404, "Session not found")
-    meta = conv.get("extra_metadata") or {}
-    if body.model_override is not None:
-        meta["model_override"] = body.model_override
+    conv = await _save_session_changes(store, session_id, body)
     msgs = await store.list_messages(session_id, limit=1000)
     return _conv_to_session(conv, len(msgs))
 
@@ -490,6 +500,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
             conversation_id=body.session_id,
             domain_filter=effective_domain_filter,
             verbosity=forced_verbosity,
+            model_override=_picked_model(body.model_override),
         )
     except Exception as exc:
         _log.exception("execute_chat: agent.chat failed")
@@ -715,6 +726,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             conversation_id=body.session_id,
             domain_filter=effective_domain_filter,
             verbosity=forced_verbosity,
+            model_override=_picked_model(body.model_override),
         )
       except Exception as exc:
         _log.exception("regenerate: agent.chat failed")
@@ -905,10 +917,6 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # notebook) means nothing, not everything.
             set_document_scope(turn_scope)
             agent = get_agent_service()
-            # The picker sends a `prefix::provider::model` id — take the bare
-            # model name (e.g. deepseek-v4-pro) so AgentLLM prefix-routing applies.
-            _ov = body.model_override
-            _ov = _ov.split("::")[-1] if _ov and "::" in _ov else _ov
             collected: list[str] = []
             stream_done = False
             stream_error = False
@@ -920,7 +928,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
                 document_title=document_title,
                 chat_history=history,
                 conversation_id=body.session_id,
-                model_override=_ov,
+                model_override=_picked_model(body.model_override),
                 verbosity=forced_verbosity,
             ):
                 if "event: token" in chunk:
@@ -1043,6 +1051,7 @@ async def list_source_sessions(source_id: str):
                     id=c["conversation_id"],
                     notebook_id="",
                     title=c.get("title"),
+                    model_override=(c.get("extra_metadata") or {}).get("model_override"),
                     message_count=len(msgs),
                     created=c.get("created_at", ""),
                     updated=c.get("updated_at", ""),
@@ -1062,6 +1071,7 @@ async def get_source_session(source_id: str, session_id: str):
         id=session_id,
         notebook_id="",
         title=conv.get("title"),
+        model_override=(conv.get("extra_metadata") or {}).get("model_override"),
         message_count=len(msgs),
         created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
@@ -1072,12 +1082,11 @@ async def get_source_session(source_id: str, session_id: str):
 @source_router.put("/sources/{source_id}/chat/sessions/{session_id}")
 async def update_source_session(source_id: str, session_id: str, body: UpdateSessionRequest):
     store = ConversationStore()
-    conv = await store.get_conversation(session_id)
-    if not conv:
-        raise HTTPException(404, "Session not found")
+    conv = await _save_session_changes(store, session_id, body)
     msgs = await store.list_messages(session_id, limit=1000)
     return ChatSessionResponse(
         id=session_id, notebook_id="", title=conv.get("title"),
+        model_override=(conv.get("extra_metadata") or {}).get("model_override"),
         message_count=len(msgs), created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
     ).model_dump()
@@ -1128,6 +1137,7 @@ async def send_message(
                 question=body.message,
                 document_title=document_title,
                 history=history,
+                model=_picked_model(body.model_override),
             )
         except Exception as exc:
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
@@ -1221,7 +1231,9 @@ async def send_message(
 _DIRECT_RAG_CACHE: TTLCache[str, tuple] = TTLCache(maxsize=512, ttl=300)
 
 
-def _direct_rag_cache_key(question: str, document_title: str | None, history: list[dict]) -> str:
+def _direct_rag_cache_key(
+    question: str, document_title: str | None, history: list[dict], model: str | None = None
+) -> str:
     h = hashlib.sha256()
     h.update((question or "").strip().lower().encode("utf-8"))
     h.update(b"|")
@@ -1232,6 +1244,8 @@ def _direct_rag_cache_key(question: str, document_title: str | None, history: li
     from src.agentrag.retrieval.context import get_document_scope
 
     h.update(json.dumps(get_document_scope()).encode("utf-8"))
+    h.update(b"|")
+    h.update((model or "").encode("utf-8"))
     h.update(b"|")
     # Include last 2 turns so multi-turn refinements still work
     for m in (history or [])[-2:]:
@@ -1244,6 +1258,35 @@ async def _direct_rag(
     question: str,
     document_title: str | None,
     history: list[dict],
+    model: str | None = None,
+) -> tuple[str, list[dict], list[str], list[dict]]:
+    """Answer about one document: (answer, citations, highlights, tool_trace).
+
+    Cached for identical questions and bounded by AGENT_TOTAL_TIMEOUT_S, like
+    notebook chat. Raises with a message for the user when there is no answer;
+    a failure is never cached."""
+    from src.agentrag.agent.service import BUSY_MESSAGE
+
+    cache_key = _direct_rag_cache_key(question, document_title, history, model)
+    cached = _DIRECT_RAG_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        async with asyncio.timeout(settings.AGENT_TOTAL_TIMEOUT_S):
+            payload = await _answer_from_document(question, document_title, history, model)
+    except TimeoutError:
+        raise TimeoutError(BUSY_MESSAGE) from None
+    if not payload[0].strip():
+        raise RuntimeError("Chưa tạo được câu trả lời, vui lòng thử lại.")
+    _DIRECT_RAG_CACHE[cache_key] = payload
+    return payload
+
+
+async def _answer_from_document(
+    question: str,
+    document_title: str | None,
+    history: list[dict],
+    model: str | None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
     """Retrieve filtered chunks then answer with a single LLM call.
 
@@ -1251,14 +1294,17 @@ async def _direct_rag(
     strictly client-filters to `document_title` — preserves the per-source
     isolation the UI promises while still benefiting from richer signals.
     """
-    from src.agentrag.config import settings
+    from src.agentrag.agent.service import (
+        ANTI_INJECTION_RULE,
+        LOW_RELEVANCE_RULE,
+        _empty_context_refusal,
+        _find_answer_field,
+        _low_relevance,
+        _should_drop_abstention_citations,
+        _strip_citation_markers,
+    )
     from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
     from src.agentrag.services.llm_gateway import LLMGateway
-
-    cache_key = _direct_rag_cache_key(question, document_title, history)
-    cached = _DIRECT_RAG_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
 
     # Summary / "detailed" intent → pull a wider slice of the document and ask
     # for a thorough multi-section answer instead of a terse reply.
@@ -1296,6 +1342,20 @@ async def _direct_rag(
     # line up 1:1 with citations[n-1] in the frontend hover-cards. Prefer hits
     # with a content_hash (real, clickable sources); fall back to all hits.
     source_hits = [h for h in hits if h.get("content_hash")] or hits
+    tool_trace = [
+        {
+            "tool_name": retrieval_mode + "_search",
+            "tool_input": {"query": question, "document_title": document_title},
+            "result_count": len(hits),
+            "rerank_reason": result.get("rerank_reason"),
+        }
+    ]
+    # Same rule as notebook chat: with nothing to ground on, the model would
+    # answer from memory, so it is not called.
+    refusal = _empty_context_refusal(question, source_hits)
+    if refusal is not None:
+        return refusal["answer"], [], [], tool_trace
+    floor = settings.RETRIEVAL_RELEVANCE_MIN_PROB
 
     context_parts = []
     for i, h in enumerate(source_hits, start=1):
@@ -1322,6 +1382,8 @@ async def _direct_rag(
     )
     system_prompt = (
         "You are a helpful study assistant. Answer ONLY from the provided context. "
+        + ANTI_INJECTION_RULE
+        + (LOW_RELEVANCE_RULE if _low_relevance(source_hits, floor) else "") +
         "Use the same language as the question (Vietnamese if question is Vietnamese). "
         "Use **bold** for key terms. The context blocks are numbered like [1], [2]. "
         "Cite the supporting block inline with its bracketed number right after the "
@@ -1345,10 +1407,11 @@ async def _direct_rag(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         task="answer",
+        model=model,
     )
 
-    answer = data.get("answer", "")
-    highlights = data.get("highlights", [])
+    answer = str(data.get("answer") or _find_answer_field(data) or "")
+    highlights = data.get("highlights") or []
 
     citations = [
         {
@@ -1363,17 +1426,10 @@ async def _direct_rag(
         }
         for i, h in enumerate(source_hits, start=1)
     ]
-    tool_trace = [
-        {
-            "tool_name": retrieval_mode + "_search",
-            "tool_input": {"query": question, "document_title": document_title},
-            "result_count": len(hits),
-            "rerank_reason": result.get("rerank_reason"),
-        }
-    ]
-    payload = (answer, citations, highlights, tool_trace)
-    _DIRECT_RAG_CACHE[cache_key] = payload
-    return payload
+    if _should_drop_abstention_citations(answer, source_hits, floor):
+        # "No information" with a list of sources under it reads as sourced.
+        answer, citations = _strip_citation_markers(answer), []
+    return answer, citations, highlights, tool_trace
 
 
 # ── Chat with attached image (ad-hoc vision Q&A) ─────────────────────────────

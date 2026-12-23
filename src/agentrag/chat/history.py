@@ -121,6 +121,29 @@ class ConversationStore:
                 "updated_at": conversation.updated_at.isoformat() if conversation.updated_at else "",
             }
 
+    async def update_conversation(
+        self,
+        conversation_id: str,
+        title: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Rename a conversation and/or merge keys into its metadata. None when
+        it does not exist."""
+        try:
+            conversation_uuid = uuid.UUID(conversation_id)
+        except ValueError:
+            return None
+        async with AsyncSessionLocal() as session:
+            conversation = await session.get(Conversation, conversation_uuid)
+            if conversation is None:
+                return None
+            if title is not None:
+                conversation.title = title
+            if metadata:
+                conversation.extra_metadata = {**(conversation.extra_metadata or {}), **metadata}
+            await session.commit()
+        return await self.get_conversation(conversation_id)
+
     async def get_or_create_conversation(
         self,
         conversation_id: str | None,

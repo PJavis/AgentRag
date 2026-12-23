@@ -176,14 +176,13 @@ class ElasticsearchRetriever:
             return cached
 
         size = top_k or settings.RETRIEVAL_TOP_K
-        lexical_query = self._rewrite_query(query)
         embed_text = dense_query if dense_query else query
         should_rerank = settings.RETRIEVAL_RERANK_ENABLED if rerank is None else rerank
         candidate_size = self.reranker.candidate_size(size, force=should_rerank)
 
         if mode == "sparse":
             hits = await self.store.sparse_search(
-                query=lexical_query,
+                query=query,
                 top_k=candidate_size,
                 document_title=document_title,
                 filters=filters,
@@ -195,7 +194,6 @@ class ElasticsearchRetriever:
                 top_k=size,
                 should_rerank=should_rerank,
             )
-            hits = self._apply_query_intent_ranking(query=query, hits=hits)
             hits = self._balance_segment_types_for_query(query, hits, size)
             hits = self._cap_summary_nodes(hits, size)
             hits = self._finalize_ranks(hits)
@@ -228,7 +226,6 @@ class ElasticsearchRetriever:
                 top_k=size,
                 should_rerank=should_rerank,
             )
-            hits = self._apply_query_intent_ranking(query=query, hits=hits)
             hits = self._balance_segment_types_for_query(query, hits, size)
             hits = self._cap_summary_nodes(hits, size)
             hits = self._finalize_ranks(hits)
@@ -246,7 +243,7 @@ class ElasticsearchRetriever:
             return payload
 
         hits = await self.store.hybrid_search(
-            query=lexical_query,
+            query=query,
             query_embedding=query_embedding,
             top_k=candidate_size,
             document_title=document_title,
@@ -255,7 +252,7 @@ class ElasticsearchRetriever:
         if mode == "hybrid_kg":
             if self._should_use_graph(query):
                 entry_hits, graph_reason = await self._entries_search(
-                    query=lexical_query,
+                    query=query,
                     query_embedding=query_embedding,
                     top_k=candidate_size,
                     document_title=document_title,
@@ -307,7 +304,6 @@ class ElasticsearchRetriever:
             top_k=size,
             should_rerank=should_rerank,
         )
-        hits = self._apply_query_intent_ranking(query=query, hits=hits)
         hits = self._balance_segment_types_for_query(query, hits, size)
         hits = self._cap_summary_nodes(hits, size)
         hits = self._finalize_ranks(hits)
@@ -474,54 +470,6 @@ class ElasticsearchRetriever:
         return " ".join(tokens[:40])
 
     @staticmethod
-    def _is_features_query(query: str) -> bool:
-        q = query.lower()
-        keywords = (
-            "tính năng",
-            "feature",
-            "features",
-            "capabilities",
-            "chức năng",
-        )
-        return any(keyword in q for keyword in keywords)
-
-    def _apply_query_intent_ranking(
-        self,
-        query: str,
-        hits: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        if not hits:
-            return hits
-
-        if not self._is_features_query(query):
-            return hits
-
-        def section_score(hit: dict[str, Any]) -> float:
-            section = (hit.get("section_path") or "").lower()
-            content = (hit.get("content") or "").lower()[:500]
-            score = 0.0
-            if "feature" in section or "capabil" in section:
-                score += 3.0
-            if "- [x]" in content or "twitter bot" in content or "youtube shorts" in content:
-                score += 1.5
-            if any(token in section for token in ("version", "installation", "code_of_conduct", "acknowledgment")):
-                score -= 1.5
-            return score
-
-        annotated = []
-        for order, hit in enumerate(hits):
-            annotated.append(
-                (
-                    section_score(hit),
-                    float(hit.get("rrf_score") or hit.get("score") or 0.0),
-                    -order,
-                    hit,
-                )
-            )
-        annotated.sort(reverse=True)
-        return [item[3] for item in annotated]
-
-    @staticmethod
     def _finalize_ranks(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for idx, hit in enumerate(hits, start=1):
             if "retrieval_rank" not in hit and "rank" in hit:
@@ -624,14 +572,7 @@ class ElasticsearchRetriever:
             head[demote_i], tail[promote_j] = tail[promote_j], head[demote_i]
         return head + tail
 
-    def _rewrite_query(self, query: str) -> str:
-        if not self._is_features_query(query):
-            return query
-        return f"{query} features capabilities tính năng chức năng"
-
     def _should_use_graph(self, query: str) -> bool:
-        if self._is_features_query(query):
-            return False
         q = query.lower()
         graph_intent_keywords = (
             "quan hệ",

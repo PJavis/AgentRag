@@ -88,4 +88,5 @@ class LLMProtocol(Protocol):
         *,
         task: str = "default",
         temperature: float | None = None,
+        model: str | None = None,
     ) -> tuple[dict[str, Any], float]: ...

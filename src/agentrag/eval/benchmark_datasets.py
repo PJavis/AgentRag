@@ -32,6 +32,10 @@ class EvalExample:
     #: unset.
     source_doc: str = ""
     source_page: int | None = None
+    #: Earlier messages ({"role", "content"}) when the question is a follow-up, and
+    #: the same question with its subject, which a judge can read on its own.
+    history: list[dict[str, Any]] = field(default_factory=list)
+    original_question: str = ""
 
 
 # Registry: name → (hf_path, config, lang, field-mapping kind)
@@ -178,6 +182,8 @@ def load_local_jsonl(path: str, n: int | None = None) -> list[EvalExample]:
                 source=str(row.get("source", "local")),
                 source_doc=str(row.get("source_doc", "")),
                 source_page=page if isinstance(page, int) and not isinstance(page, bool) else None,
+                history=row.get("history") or [],
+                original_question=str(row.get("original_question") or ""),
             ))
             if n is not None and len(out) >= n:
                 break

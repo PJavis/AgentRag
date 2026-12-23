@@ -70,7 +70,7 @@ Các flag từ `src/agentrag/config.py` mà module này đọc (tất cả defau
 | `PHOENIX_ENABLED` | `False` | `phoenix_client.py` |
 | `PHOENIX_COLLECTOR_ENDPOINT` | `http://localhost:6006/v1/traces` | `init_phoenix()` |
 | `PHOENIX_PROJECT` | `agentrag` | `init_phoenix()` |
-| `OBSERVABILITY_CAPTURE_CONTENT` | `False` | `langfuse_client.py` — PHI gate; khi `False`, text tự do (câu hỏi/trả lời) không được gửi tới Langfuse trace store |
+| `OBSERVABILITY_CAPTURE_CONTENT` | `False` | `langfuse_client.py`, `phoenix_client.py` — PHI gate; khi `False`, prompt và câu trả lời được che trước khi gửi tới Langfuse/Phoenix (trừ thông báo lỗi của provider) |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | `progress.py` (publish skip nếu falsy) |
 
 ## Recent additions (2026-06)

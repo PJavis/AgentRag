@@ -724,6 +724,7 @@ with your real index. Report → `data/eval/benchmark_<suite>.json`.
 
 Arize Phoenix — local OTEL trace + eval UI, runs alongside Langfuse. OpenInference
 auto-instruments the OpenAI client, so every LLM call is traced with no per-call code.
+Prompts and answers are hidden unless `OBSERVABILITY_CAPTURE_CONTENT=true`.
 
 ```bash
 uv sync --extra phoenix

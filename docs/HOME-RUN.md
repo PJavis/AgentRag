@@ -57,7 +57,8 @@ docker compose up -d langfuse langfuse-db       # UI at http://localhost:3002 (a
 # .env: LANGFUSE_ENABLED=true / LANGFUSE_HOST=http://localhost:3002 /
 #       LANGFUSE_PUBLIC_KEY=pk-lf-agentrag-dev / LANGFUSE_SECRET_KEY=sk-lf-agentrag-dev
 # restart the API → each /chat is one trace; 👍/👎 lands as a user_feedback score.
-# With OBSERVABILITY_CAPTURE_CONTENT=false the trace shows structure only (no PHI text).
+# With OBSERVABILITY_CAPTURE_CONTENT=false prompts and answers show as [redacted].
+# Real patient data: run the check in docs/ops/langfuse-observability.md first.
 ```
 
 ## 2. Verify it works

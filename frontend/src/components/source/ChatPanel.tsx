@@ -76,8 +76,6 @@ interface ChatPanelProps {
   notebookId?: string
   // Live streaming step for inline flow indicator (mirrors backend status steps)
   streamingStep?: StreamingStep
-  // Active tool name when streamingStep === 'tool'
-  streamingTool?: string | null
   // Cancel in-flight streaming (renders Stop button when present)
   onCancelStreaming?: () => void
   // Document-aware starter suggestions for the empty state (owned by parent query)
@@ -106,7 +104,6 @@ export function ChatPanel({
   notebookContextStats,
   notebookId,
   streamingStep = 'idle',
-  streamingTool,
   onCancelStreaming,
   dynamicStarters = [],
   startersLoading = false
@@ -370,7 +367,6 @@ export function ChatPanel({
                       {isActiveStream && !message.content.trim() ? (
                         <ThinkingIndicator
                           step={streamingStep}
-                          tool={streamingTool}
                           onCancel={onCancelStreaming}
                         />
                       ) : (
@@ -480,7 +476,6 @@ export function ChatPanel({
               {isStreaming && !streamingMsgId && (
                 <ThinkingIndicator
                   step={streamingStep}
-                  tool={streamingTool}
                   onCancel={onCancelStreaming}
                 />
               )}
@@ -683,17 +678,15 @@ export function ChatPanel({
 
 // Animated flow indicator shown while the assistant prepares a reply. `step`
 // mirrors the backend `event: status` pipeline steps, so the user sees the real
-// agent flow (classifying → retrieving → running a tool → answering) instead of
-// a dumb spinner. `tool` carries the active tool name when step === 'tool'.
+// agent flow (classifying → retrieving → answering) instead of a dumb spinner.
 function ThinkingIndicator({
   step,
-  tool,
   onCancel,
 }: {
   step: StreamingStep
-  tool?: string | null
   onCancel?: () => void
 }) {
+  const { t } = useTranslation()
   // Elapsed timer so a long detailed answer doesn't feel frozen.
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -703,30 +696,23 @@ function ThinkingIndicator({
   }, [])
   const label = (() => {
     switch (step) {
-      case 'connecting':
-        return 'Connecting…'
       case 'chitchat':
-        return 'Replying…'
+        return t('chat.steps.replying')
       case 'classify':
-        return 'Understanding your question…'
-      case 'structured_reasoning':
-        return 'Analyzing structured data…'
+        return t('chat.steps.understanding')
       case 'retrieve':
-        return 'Searching documents…'
+      case 'structured_reasoning':
+      case 'tool': // every tool looks something up in the documents
+        return t('chat.steps.searching')
       case 'decide':
-        return 'Planning next step…'
-      case 'tool': {
-        const pretty = tool ? prettyToolName(tool) : ''
-        return pretty ? `Running tool: ${pretty}…` : 'Running tool…'
-      }
+        return t('chat.steps.planning')
       case 'answer':
-        return 'Composing answer…'
       case 'writing':
-        return 'Writing…'
+        return t('chat.steps.writing')
       case 'finalizing':
-        return 'Finalizing…'
+        return t('chat.steps.finalizing')
       default:
-        return 'Thinking…'
+        return t('chat.steps.thinking')
     }
   })()
   return (
@@ -758,17 +744,4 @@ function ThinkingIndicator({
 function readingMinutes(text: string): number {
   const words = (text || '').trim().split(/\s+/).filter(Boolean).length
   return Math.max(1, Math.round(words / 200))
-}
-
-// Map raw backend tool identifiers to human-friendly names for the flow label.
-function prettyToolName(tool: string): string {
-  const map: Record<string, string> = {
-    search_hybrid_kg: 'hybrid search',
-    search_hybrid: 'hybrid search',
-    search_vector: 'vector search',
-    search_keyword: 'keyword search',
-    search_sql: 'database query',
-    sql: 'database query',
-  }
-  return map[tool] || tool.replace(/_/g, ' ')
 }

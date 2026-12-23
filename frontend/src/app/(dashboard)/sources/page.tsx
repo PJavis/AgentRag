@@ -280,7 +280,7 @@ export default function SourcesPage() {
 
     try {
       await sourcesApi.delete(deleteDialog.source.id)
-      toast.success(t('sources.deleteSuccess'))
+      toast.success(t('sources.sourceDeletedSuccess'))
       // Remove the deleted source from the list
       setSources(prev => prev.filter(s => s.id !== deleteDialog.source?.id))
       setDeleteDialog({ open: false, source: null })
@@ -306,7 +306,7 @@ export default function SourcesPage() {
     setBulkDeleting(false)
     setBulkDeleteOpen(false)
     if (failed === 0) {
-      toast.success(t('sources.deleteSuccess'))
+      toast.success(t('sources.sourceDeletedSuccess'))
     } else {
       toast.error(`${failed}/${ids.length} ${t('sources.failedToLoad')}`)
     }

@@ -68,19 +68,8 @@ describe('Unused Key Detection', () => {
         return false
       }
 
-      // Keys with no current string-literal reference in source — either dead (the
-      // UI hardcoded the English) or pending wiring. Tracked here so the gate stays
-      // green; when deleting a key, remove it from the locales AND this list.
-      const KNOWN_UNREFERENCED = new Set([
-        'auth.connectErrorHint', 'auth.loginDesc', 'auth.loginTitle',
-        'auth.passwordPlaceholder', 'auth.signIn', 'auth.signingIn',
-        'common.apiUrl', 'common.built', 'common.checkConsoleLogs',
-        'common.connectionError', 'common.diagnosticInfo', 'common.frontendUrl',
-        'common.retryConnection', 'common.unableToConnect',
-      ])
-
       const leafKeys = getKeys(enUS)
-      const unused = leafKeys.filter(key => !isReferenced(key) && !KNOWN_UNREFERENCED.has(key))
+      const unused = leafKeys.filter(key => !isReferenced(key))
 
       expect(
         unused,

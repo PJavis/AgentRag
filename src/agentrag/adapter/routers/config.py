@@ -13,7 +13,6 @@ router = APIRouter()
 async def get_config():
     return {
         "version": settings.ADAPTER_VERSION,
-        "dbStatus": "connected",
     }
 
 

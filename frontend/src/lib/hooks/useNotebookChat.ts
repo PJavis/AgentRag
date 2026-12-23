@@ -68,7 +68,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
   //   finalizing          → client-side: stream ended, reconciling server state
   //   idle                → no stream in flight
   const [streamingStep, setStreamingStep] = useState<StreamingStep>('idle')
-  const [streamingTool, setStreamingTool] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
 
   // Fetch sessions for this notebook
@@ -416,7 +415,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     ])
     setIsSending(true)
     setStreamingStep('connecting')
-    setStreamingTool(null)
     // Fresh AbortController for this stream so cancel() can interrupt it.
     abortControllerRef.current?.abort()
     const abortController = new AbortController()
@@ -487,7 +485,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
             if (eventName === 'status' && typeof data.step === 'string') {
               // Live agent pipeline step → drive the flow indicator.
               setStreamingStep(data.step as StreamingStep)
-              setStreamingTool(typeof data.tool === 'string' ? data.tool : null)
             } else if (eventName === 'token' && typeof data.text === 'string') {
               accumulated += data.text
               if (accumulated.length > 0) setStreamingStep('writing')
@@ -544,7 +541,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     } finally {
       setIsSending(false)
       setStreamingStep('idle')
-      setStreamingTool(null)
       if (abortControllerRef.current === abortController) {
         abortControllerRef.current = null
       }
@@ -669,7 +665,6 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     messages,
     isSending,
     streamingStep,
-    streamingTool,
     loadingSessions,
     tokenCount,
     charCount,

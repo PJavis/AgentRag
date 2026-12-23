@@ -114,7 +114,6 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       messages={chat.messages}
       isStreaming={chat.isSending}
       streamingStep={chat.streamingStep}
-      streamingTool={chat.streamingTool}
       onCancelStreaming={chat.cancelStreaming}
       contextIndicators={null}
       onSendMessage={(message, modelOverride, domainFilter, verbosity) => chat.sendMessageStreaming(message, modelOverride, domainFilter, verbosity)}

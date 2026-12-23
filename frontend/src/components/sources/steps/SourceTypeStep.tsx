@@ -228,7 +228,6 @@ export function SourceTypeStep({ control, register, setValue, errors }: SourceTy
           </div>
           <p className="text-xs text-muted-foreground">
             {t('sources.batchTitlesAuto')}
-            {t('sources.batchCommonSettings')}
           </p>
         </div>
       )}

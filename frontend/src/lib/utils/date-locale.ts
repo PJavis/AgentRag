@@ -1,15 +1,17 @@
-import { zhCN, enUS, zhTW, ptBR, ja, fr, ru, bn, es, Locale } from 'date-fns/locale'
+import { zhCN, enUS, zhTW, ptBR, ja, it, fr, ru, bn, es, vi, Locale } from 'date-fns/locale'
 
 /**
  * Mapping of language codes to date-fns locales.
  * Add new languages here as needed.
  */
 const LOCALE_MAP: Record<string, Locale> = {
+  'vi-VN': vi,
   'zh-CN': zhCN,
   'zh-TW': zhTW,
   'en-US': enUS,
   'pt-BR': ptBR,
   'ja-JP': ja,
+  'it-IT': it,
   'fr-FR': fr,
   'ru-RU': ru,
   'bn-IN': bn,

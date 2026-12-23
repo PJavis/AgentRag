@@ -30,22 +30,7 @@ export function ConnectionGuard({ children }: ConnectionGuardProps) {
     resetConfig()
 
     try {
-      const config = await getConfig()
-
-      // Check if database is offline
-      if (config.dbStatus === 'offline') {
-        const dbError: ConnectionError = {
-          type: 'database-offline',
-          details: {
-            message: 'Database is offline', // Fallback message, UI will translate
-            attemptedUrl: config.apiUrl,
-          },
-        }
-        setError(dbError)
-        isCheckingRef.current = false
-        setIsChecking(false)
-        return
-      }
+      await getConfig()
 
       // If we got here, connection is good
       setError(null)
@@ -60,7 +45,6 @@ export function ConnectionGuard({ children }: ConnectionGuardProps) {
           : undefined
 
       const apiError: ConnectionError = {
-        type: 'api-unreachable',
         details: {
           message: 'Unable to connect to API', // Fallback message
           technicalMessage: errorMessage,

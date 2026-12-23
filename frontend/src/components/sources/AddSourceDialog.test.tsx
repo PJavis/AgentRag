@@ -6,7 +6,6 @@ const create = vi.hoisted(() => vi.fn().mockResolvedValue({}))
 vi.mock('@/lib/hooks/use-sources', () => ({ useCreateSource: () => ({ mutateAsync: create, isPending: false }) }))
 vi.mock('@/lib/hooks/use-notebooks', () => ({ useNotebooks: () => ({ data: [], isLoading: false }) }))
 vi.mock('@/lib/hooks/use-transformations', () => ({ useTransformations: () => ({ data: [], isLoading: false }) }))
-vi.mock('@/lib/hooks/use-settings', () => ({ useSettings: () => ({ data: undefined }) }))
 
 // Web links always failed ("not yet supported"), and the last step offered
 // choices that the server never read.

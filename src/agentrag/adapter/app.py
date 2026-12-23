@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import os
+import uuid
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -18,7 +19,6 @@ from src.agentrag.adapter.routers.notebooks import router as notebooks_router
 from src.agentrag.adapter.routers.notes import router as notes_router
 from src.agentrag.adapter.routers.search import router as search_router
 from src.agentrag.adapter.routers.sources import router as sources_router
-from src.agentrag.adapter.routers.stubs import router as stubs_router
 from src.agentrag.adapter.routers.transformations import router as transformations_router
 from src.agentrag.adapter.routers.insights import router as insights_router
 from src.agentrag.adapter.routers.models import router as models_router
@@ -28,7 +28,23 @@ from src.agentrag.adapter.routers.activity import (
     admin_router as activity_admin_router,
 )
 
-adapter = FastAPI(title="AgentRag — open-notebook adapter", docs_url="/adapter/docs")
+
+async def ids_are_uuids(request: Request) -> None:
+    """All ids are UUIDs, a source's possibly written `source:<uuid>`; any other
+    value names nothing. Handlers can parse an id without a check of their own."""
+    for name, value in [*request.path_params.items(), *request.query_params.items()]:
+        if name.endswith("_id") and value:
+            try:
+                uuid.UUID(value.removeprefix("source:"))
+            except ValueError:
+                raise HTTPException(404, "Not found") from None
+
+
+adapter = FastAPI(
+    title="AgentRag — open-notebook adapter",
+    docs_url="/adapter/docs",
+    dependencies=[Depends(ids_are_uuids)],
+)
 
 adapter.add_middleware(
     CORSMiddleware,
@@ -42,8 +58,6 @@ adapter.add_middleware(
 adapter.add_middleware(RateLimitMiddleware)
 adapter.add_middleware(OpenNotebookAuthMiddleware)
 
-# API routes under /api prefix — auth router REGISTERED FIRST so its
-# /api/auth/status overrides the stub in config_router (if any).
 adapter.include_router(auth_router, prefix="/api")
 adapter.include_router(config_router, prefix="/api")
 adapter.include_router(notebooks_router, prefix="/api")
@@ -58,7 +72,6 @@ adapter.include_router(models_router, prefix="/api")
 adapter.include_router(ontology_router, prefix="/api")
 adapter.include_router(activity_router, prefix="/api")
 adapter.include_router(activity_admin_router, prefix="/api")
-adapter.include_router(stubs_router, prefix="/api")
 
 # Stored image bytes (extracted from PDFs + standalone uploads) served under
 # /on/api/images/* so the frontend can resolve them via the same origin as the

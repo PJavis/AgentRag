@@ -976,11 +976,10 @@ curl -X POST http://127.0.0.1:8000/chat/stream \
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/on/api/metrics/cost` | Per-task + per-model LLM cost ledger summary |
-| `POST` | `/on/api/metrics/cost/reset` | Clear in-memory cost ledger |
+| `POST` | `/on/api/metrics/cost/reset` | Clear in-memory cost ledger (admins only, when logins are on) |
 | `POST` | `/on/api/chat/feedback` | Upsert thumbs-up/down on assistant turn (body: `{turn_id, rating: +1\|-1, session_id?, comment?}`) |
 | `DELETE` | `/on/api/chat/account` | Delete current user's data (requires authenticated user) |
-| `GET` | `/on/api/models/defaults` | Effective model defaults (`.env` + JSON overrides) |
-| `PUT` | `/on/api/models/defaults` | Persist defaults to `data/model_overrides.json` (live-applied) |
+| `GET` | `/on/api/models/defaults` | Models in use, as set in `.env` |
 | `GET` | `/on/api/images/{path}` | Static-serve extracted PDF images (no auth) |
 
 ### Conversation APIs

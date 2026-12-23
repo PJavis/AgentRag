@@ -119,7 +119,6 @@ class TransformationExecuteRequest(BaseModel):
     name: str | None = None
     input_text: str | None = None
     source_id: str | None = None         # auto-fetch full text from Document segments
-    model_id: str | None = None
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -135,21 +134,6 @@ async def list_transformations():
             )
         ).scalars().all()
         return [_fmt(t) for t in rows]
-
-
-@router.get("/default-prompt")
-async def get_default_prompt():
-    return {
-        "transformation_instructions": (
-            "Dùng tiếng Việt nếu nội dung là tiếng Việt; giữ thuật ngữ y khoa nguyên gốc; "
-            "trả lời ngắn gọn, có cấu trúc rõ ràng."
-        )
-    }
-
-
-@router.put("/default-prompt")
-async def update_default_prompt(body: dict):
-    return {"transformation_instructions": body.get("transformation_instructions", "")}
 
 
 async def _load_source_text(source_id: str) -> str:
@@ -241,7 +225,6 @@ async def execute_transformation(body: TransformationExecuteRequest):
     return {
         "output": text,
         "transformation_id": str(transformation.id),
-        "model_id": body.model_id,
     }
 
 
@@ -264,11 +247,7 @@ async def create_transformation(body: TransformationCreate):
 @router.get("/{transformation_id}")
 async def get_transformation(transformation_id: str):
     async with AsyncSessionLocal() as session:
-        try:
-            tid = uuid.UUID(transformation_id)
-        except (ValueError, TypeError):
-            raise HTTPException(400, "Invalid id")
-        t = await session.get(AdapterTransformation, tid)
+        t = await session.get(AdapterTransformation, uuid.UUID(transformation_id))
         if not t:
             raise HTTPException(404, "Transformation not found")
         return _fmt(t)

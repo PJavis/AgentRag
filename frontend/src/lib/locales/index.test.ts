@@ -76,7 +76,7 @@ describe('Unused Key Detection', () => {
         'auth.passwordPlaceholder', 'auth.signIn', 'auth.signingIn',
         'common.apiUrl', 'common.built', 'common.checkConsoleLogs',
         'common.connectionError', 'common.diagnosticInfo', 'common.frontendUrl',
-        'common.retryConnection', 'common.unableToConnect', 'common.version',
+        'common.retryConnection', 'common.unableToConnect',
       ])
 
       const leafKeys = getKeys(enUS)

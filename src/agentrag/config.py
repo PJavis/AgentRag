@@ -512,8 +512,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-
-# Apply persisted UI overrides (PUT /on/api/models/defaults) on top of .env.
-from src.agentrag.config_overrides import apply_overrides  # noqa: E402
-
-apply_overrides(settings)

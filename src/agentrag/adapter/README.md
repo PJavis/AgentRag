@@ -32,12 +32,11 @@ maps each request onto AgentRag's `AgentService`, retrieval, ingestion, and
 | `routers/search.py` | `/search` (hybrid/sparse retrieval) + `/search/ask[/simple]` (agent answer, SSE). |
 | `routers/insights.py` | Per-source LLM insights — `run_transformation()` over a source's full text, stored in `adapter_source_insights`; save-as-note. |
 | `routers/transformations.py` | User-defined transformation prompts CRUD + execute (seeds defaults). |
-| `routers/models.py` | Synthesizes a model picker list from settings; `GET/PUT /models/defaults` persists runtime model overrides via `config_overrides`. |
+| `routers/models.py` | The models in use, from settings: `/models` for the chat's picker and the settings page, `/models/defaults`. Read only; models are chosen in `.env`. |
 | `routers/activity.py` | S6 usage feed — SQL aggregation over the `event_log` table: personal (`/activity/*`) + admin-global (`/admin/activity/*`) summaries, heatmap, per-user breakdown. |
 | `routers/ontology.py` | Static taxonomy lookups (`/ontology/systems`, `/ontology/specialties`) for the S5 domain-filter dropdowns. |
-| `routers/config.py` | `/config`, `/settings`, `/languages`, `/health`, `/metrics/cost*` (LLM cost ledger). |
+| `routers/config.py` | `/config`, `/health`, `/metrics/cost*` (LLM cost ledger; with logins on, only an admin can reset it). |
 | `routers/auth.py` | `/auth/status|signup|login|me|logout` + Google `/auth/google/start|callback`. Issues JWTs as the bearer token. |
-| `routers/stubs.py` | No-op stubs for open-notebook features AgentRag doesn't implement (credentials, command jobs, embeddings rebuild, speaker profiles). |
 
 ## Public interface
 The module is consumed **only** by the root app (`/home/nguyenquocdung/AgentRag/main.py`),
@@ -174,11 +173,10 @@ the orchestrator described:
   the `users` table; the middleware recreates the user row idempotently on the
   first authed request so FK constraints (`documents.user_id`,
   `conversations.user_id`) keep working.
-- **Model-override persistence is process-startup, not live.** `PUT
-  /models/defaults` writes overrides; they re-apply to the in-memory `settings`
-  singleton at process start (`config_overrides`). The API picks up the change
-  on its next restart; the ARQ worker on **its** next restart — restart the
-  worker after switching the extraction/agent model.
+- **Ids are checked once.** `ids_are_uuids` in `app.py` answers 404 for every
+  path or query parameter ending in `_id` that is not a UUID (`source:<uuid>`
+  is fine), so handlers can parse them without a check of their own. An id in a
+  request body is not covered.
 - **Ingest is fire-and-forget.** `POST /sources` returns a `pending` skeleton
   before ingestion finishes; the real row is populated in place by the pipeline.
   Poll `/sources/{id}/status` or subscribe to `/sources/progress/stream`.

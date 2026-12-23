@@ -120,24 +120,3 @@ def test_ollama_provider_with_hosted_model_name_fails():
 
 def test_ollama_provider_without_base_url_passes():
     _validate_vision_settings(_vision(VISION_PROVIDER="ollama", VISION_MODEL="qwen2.5vl:7b"))
-
-
-async def test_ui_model_defaults_reject_bad_vision_combo_without_saving(monkeypatch):
-    # PUT /models/defaults used to persist + apply without validation; a bad
-    # combo then stopped the api from booting on the next restart.
-    from fastapi import HTTPException
-
-    from src.agentrag.adapter.routers import models as models_router
-
-    saved = []
-    monkeypatch.setattr(models_router, "save_overrides", lambda u: saved.append(u))
-    monkeypatch.setattr(models_router, "apply_overrides", lambda s: None)
-    monkeypatch.setattr(settings, "VISION_BASE_URL", "http://127.0.0.1:11434/v1/")
-    monkeypatch.setattr(settings, "GEMINI_API_KEY", "k")
-    with pytest.raises(HTTPException) as exc:
-        await models_router.set_default_models(
-            {"default_vision_model": "vision::gemini::gemini-2.5-flash"}
-        )
-    assert exc.value.status_code == 400
-    assert "VISION_BASE_URL" in exc.value.detail
-    assert saved == []

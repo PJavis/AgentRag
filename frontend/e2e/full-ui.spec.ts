@@ -12,8 +12,6 @@ const ROUTES = [
   { path: '/search', name: 'search' },
   { path: '/transformations', name: 'transformations' },
   { path: '/settings', name: 'settings' },
-  { path: '/settings/api-keys', name: 'settings-api-keys' },
-  { path: '/advanced', name: 'advanced' },
   { path: '/cost', name: 'cost' },
   { path: '/activity', name: 'activity' },
   { path: '/admin/activity', name: 'admin-activity' },

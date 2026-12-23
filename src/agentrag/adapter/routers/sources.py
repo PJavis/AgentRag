@@ -469,22 +469,6 @@ async def create_source(
     return payload
 
 
-@router.post("/json")
-async def create_source_json(request: Request, body: dict):
-    """Create source from JSON body (text content)."""
-    return await create_source(
-        request,
-        file=None,
-        type="text",
-        notebooks=body.get("notebooks", []),
-        notebook_id=body.get("notebook_id"),
-        title=body.get("title", "note"),
-        url=None,
-        content=body.get("content", ""),
-        async_processing=False,
-    )
-
-
 _MIME_BY_EXT = {
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

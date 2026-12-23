@@ -11,7 +11,6 @@ import 'katex/dist/katex.min.css'
 import { sourcesApi } from '@/lib/api/sources'
 import { insightsApi, SourceInsightResponse } from '@/lib/api/insights'
 import { transformationsApi } from '@/lib/api/transformations'
-import { embeddingApi } from '@/lib/api/embedding'
 import { SourceDetailResponse } from '@/lib/types/api'
 import { Transformation } from '@/lib/types/transformations'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -20,7 +19,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   DropdownMenu,
@@ -61,7 +59,6 @@ import {
   Plus,
   Lightbulb,
   Database,
-  AlertCircle,
   MessageSquare,
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
@@ -108,7 +105,6 @@ export function SourceDetailContent({
   const [creatingInsight, setCreatingInsight] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const [isEmbedding, setIsEmbedding] = useState(false)
   const [isDownloadingFile, setIsDownloadingFile] = useState(false)
   const [fileAvailable, setFileAvailable] = useState<boolean | null>(null)
   const [selectedInsight, setSelectedInsight] = useState<SourceInsightResponse | null>(null)
@@ -216,22 +212,6 @@ export function SourceDetailContent({
       console.error('Failed to update source title:', err)
       toast.error(t('common.error'))
       await fetchSource()
-    }
-  }
-
-  const handleEmbedContent = async () => {
-    if (!source) return
-
-    try {
-      setIsEmbedding(true)
-      const response = await embeddingApi.embedContent(sourceId, 'source')
-      toast.success(response.message || t('common.success'))
-      await fetchSource()
-    } catch (err) {
-      console.error('Failed to embed content:', err)
-      toast.error(t('common.error'))
-    } finally {
-      setIsEmbedding(false)
     }
   }
 
@@ -453,14 +433,6 @@ export function SourceDetailContent({
                     <DropdownMenuSeparator />
                   </>
                 )}
-                <DropdownMenuItem
-                  onClick={handleEmbedContent}
-                  disabled={isEmbedding || source.embedded}
-                >
-                  <Database className="mr-2 h-4 w-4" />
-                  {isEmbedding ? t('sources.embedding') : source.embedded ? t('sources.alreadyEmbedded') : t('sources.embedContent')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-destructive"
                   onClick={handleDelete}
@@ -763,29 +735,6 @@ export function SourceDetailContent({
                 <CardTitle>{t('sources.details')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-6">
-                {/* Embedding Alert */}
-                {!source.embedded && (
-                  <Alert>
-                    <AlertCircle className="h-4 w-4" />
-                    <AlertTitle>
-                      {t('sources.notEmbeddedAlert')}
-                    </AlertTitle>
-                    <AlertDescription>
-                      {t('sources.notEmbeddedDesc')}
-                      <div className="mt-3">
-                        <Button
-                          onClick={handleEmbedContent}
-                          disabled={isEmbedding}
-                          size="sm"
-                        >
-                          <Database className="mr-2 h-4 w-4" />
-                          {isEmbedding ? t('sources.embedding') : t('sources.embedContent')}
-                        </Button>
-                      </div>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
                 {/* Source Information */}
                 <div className="space-y-4">
                   {source.asset?.url && (

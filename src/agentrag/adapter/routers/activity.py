@@ -117,12 +117,9 @@ async def _events_for(
         if event_type:
             q = q.where(EventLog.event_type == event_type)
         if before_id:
-            try:
-                anchor = await session.get(EventLog, uuid.UUID(before_id))
-                if anchor and anchor.created_at:
-                    q = q.where(EventLog.created_at < anchor.created_at)
-            except ValueError:
-                pass
+            anchor = await session.get(EventLog, uuid.UUID(before_id))
+            if anchor and anchor.created_at:
+                q = q.where(EventLog.created_at < anchor.created_at)
         q = q.order_by(desc(EventLog.created_at)).limit(limit)
         rows = (await session.execute(q)).scalars().all()
     entries = [_serialize(r) for r in rows]
@@ -150,12 +147,8 @@ async def events(
 @router.get("/events/{event_id}")
 async def event_detail(event_id: str, request: Request):
     uid = _require_user(request)
-    try:
-        eid = uuid.UUID(event_id)
-    except ValueError:
-        raise HTTPException(404, "Not found")
     async with AsyncSessionLocal() as session:
-        row = await session.get(EventLog, eid)
+        row = await session.get(EventLog, uuid.UUID(event_id))
         if not row or row.user_id != uid:
             raise HTTPException(404, "Not found")
         return _serialize(row)
@@ -164,12 +157,7 @@ async def event_detail(event_id: str, request: Request):
 @admin_router.get("/summary")
 async def admin_summary(request: Request, user_id: str | None = None):
     _require_admin(request)
-    f: uuid.UUID | None = None
-    if user_id:
-        try:
-            f = uuid.UUID(user_id)
-        except ValueError:
-            raise HTTPException(400, "Invalid user_id")
+    f = uuid.UUID(user_id) if user_id else None
     return (await _summary_for(f)).model_dump()
 
 
@@ -182,12 +170,7 @@ async def admin_events(
     before_id: str | None = None,
 ):
     _require_admin(request)
-    f: uuid.UUID | None = None
-    if user_id:
-        try:
-            f = uuid.UUID(user_id)
-        except ValueError:
-            raise HTTPException(400, "Invalid user_id")
+    f = uuid.UUID(user_id) if user_id else None
     return await _events_for(f, event_type=type, limit=limit, before_id=before_id)
 
 
@@ -314,10 +297,5 @@ async def admin_ingest_progress(
 ):
     """Global ingest progress feed (admin only). Optional user_id filter."""
     _require_admin(request)
-    f: uuid.UUID | None = None
-    if user_id:
-        try:
-            f = uuid.UUID(user_id)
-        except ValueError:
-            raise HTTPException(400, "Invalid user_id")
+    f = uuid.UUID(user_id) if user_id else None
     return await _ingest_progress_for(f, include_done=include_done, limit=limit)

@@ -14,10 +14,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Search, ChevronDown, AlertCircle, Save, MessageCircleQuestion } from 'lucide-react'
+import { Search, ChevronDown, Save, MessageCircleQuestion } from 'lucide-react'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
-import { useModelDefaults } from '@/lib/hooks/use-models'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { StreamingResponse } from '@/components/search/StreamingResponse'
@@ -51,10 +50,7 @@ export default function SearchPage() {
   // Hooks
   const searchMutation = useSearch()
   const ask = useAsk()
-  const { data: modelDefaults, isLoading: modelsLoading } = useModelDefaults()
   const { openModal } = useModalManager()
-
-  const hasEmbeddingModel = !!modelDefaults?.default_embedding_model
 
   // Track if we've already auto-triggered from URL params
   const hasAutoTriggeredRef = useRef(false)
@@ -89,9 +85,6 @@ export default function SearchPage() {
     // Skip if already triggered or no query
     if (hasAutoTriggeredRef.current || !urlQuery) return
 
-    // Wait for models to load before triggering ask
-    if (urlMode === 'ask' && modelsLoading) return
-
     if (urlMode === 'search') {
       handleSearch()
       hasAutoTriggeredRef.current = true
@@ -99,7 +92,7 @@ export default function SearchPage() {
       handleAsk()
       hasAutoTriggeredRef.current = true
     }
-  }, [urlQuery, urlMode, modelsLoading, handleSearch, handleAsk])
+  }, [urlQuery, urlMode, handleSearch, handleAsk])
 
   // Handle URL param changes while on page (e.g., from command palette again)
   useEffect(() => {
@@ -179,43 +172,33 @@ export default function SearchPage() {
                   <p className="text-xs text-muted-foreground">{t('searchPage.pressToSubmit')}</p>
                 </div>
 
-                {/* Models Display */}
-                {!hasEmbeddingModel ? (
-                  <div className="flex items-center gap-2 p-3 text-sm text-amber-600 dark:text-amber-500 bg-amber-50 dark:bg-amber-950/20 rounded-md">
-                    <AlertCircle className="h-4 w-4" />
-                    <span>{t('searchPage.noEmbeddingModel')}</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <Button
-                        onClick={handleAsk}
-                        disabled={ask.isStreaming || !askQuestion.trim()}
-                        className="w-full"
-                      >
-                        {ask.isStreaming ? (
-                          <>
-                            <LoadingSpinner size="sm" className="mr-2" />
-                            {t('searchPage.processing')}
-                          </>
-                        ) : (
-                          t('searchPage.ask')
-                        )}
-                      </Button>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Button
+                    onClick={handleAsk}
+                    disabled={ask.isStreaming || !askQuestion.trim()}
+                    className="w-full"
+                  >
+                    {ask.isStreaming ? (
+                      <>
+                        <LoadingSpinner size="sm" className="mr-2" />
+                        {t('searchPage.processing')}
+                      </>
+                    ) : (
+                      t('searchPage.ask')
+                    )}
+                  </Button>
 
-                      {ask.answer && !ask.isStreaming && (
-                        <Button
-                          variant="outline"
-                          onClick={() => setShowSaveDialog(true)}
-                          className="w-full"
-                        >
-                          <Save className="h-4 w-4 mr-2" />
-                          {t('searchPage.saveToNotebooks')}
-                        </Button>
-                      )}
-                    </div>
-                  </>
-                )}
+                  {ask.answer && !ask.isStreaming && (
+                    <Button
+                      variant="outline"
+                      onClick={() => setShowSaveDialog(true)}
+                      className="w-full"
+                    >
+                      <Save className="h-4 w-4 mr-2" />
+                      {t('searchPage.saveToNotebooks')}
+                    </Button>
+                  )}
+                </div>
 
                 {/* Streaming Response */}
                 <StreamingResponse
@@ -286,17 +269,11 @@ export default function SearchPage() {
                   {/* Search Type */}
                   <div className="space-y-2" role="group" aria-labelledby="search-type-label">
                     <span id="search-type-label" className="text-sm font-medium leading-none">{t('searchPage.searchType')}</span>
-                    {!hasEmbeddingModel && (
-                      <div className="flex items-center gap-2 text-sm text-amber-600 dark:text-amber-500">
-                        <AlertCircle className="h-4 w-4" />
-                        <span>{t('searchPage.vectorSearchWarning')}</span>
-                      </div>
-                    )}
                     <RadioGroup
                       name="search-type"
                       value={searchType}
                       onValueChange={(value: 'text' | 'vector') => setSearchType(value)}
-                      disabled={modelsLoading || searchMutation.isPending}
+                      disabled={searchMutation.isPending}
                     >
                       <div className="flex items-center space-x-2">
                         <RadioGroupItem value="text" id="text" />
@@ -308,11 +285,11 @@ export default function SearchPage() {
                         <RadioGroupItem
                           value="vector"
                           id="vector"
-                          disabled={!hasEmbeddingModel || searchMutation.isPending}
+                          disabled={searchMutation.isPending}
                         />
                         <Label
                           htmlFor="vector"
-                          className={`font-normal ${!hasEmbeddingModel ? 'text-muted-foreground cursor-not-allowed' : 'cursor-pointer'}`}
+                          className="font-normal cursor-pointer"
                         >
                           {t('searchPage.vectorSearch')}
                         </Label>

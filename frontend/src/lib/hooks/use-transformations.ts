@@ -13,7 +13,6 @@ import {
 export const TRANSFORMATION_QUERY_KEYS = {
   transformations: ['transformations'] as const,
   transformation: (id: string) => ['transformations', id] as const,
-  defaultPrompt: ['transformations', 'default-prompt'] as const,
 }
 
 export function useTransformations() {
@@ -112,37 +111,6 @@ export function useExecuteTransformation() {
 
   return useMutation({
     mutationFn: (data: ExecuteTransformationRequest) => transformationsApi.execute(data),
-    onError: (error: unknown) => {
-      toast({
-        title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key)),
-        variant: 'destructive',
-      })
-    },
-  })
-}
-
-export function useDefaultPrompt() {
-  return useQuery({
-    queryKey: TRANSFORMATION_QUERY_KEYS.defaultPrompt,
-    queryFn: () => transformationsApi.getDefaultPrompt(),
-  })
-}
-
-export function useUpdateDefaultPrompt() {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const { t } = useTranslation()
-
-  return useMutation({
-    mutationFn: (prompt: { transformation_instructions: string }) => transformationsApi.updateDefaultPrompt(prompt),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: TRANSFORMATION_QUERY_KEYS.defaultPrompt })
-      toast({
-        title: t('common.success'),
-        description: t('transformations.updateSuccess'),
-      })
-    },
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),

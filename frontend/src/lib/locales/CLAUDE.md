@@ -58,7 +58,7 @@ export const enUS = {
 - `common`: Shared UI elements (buttons, labels, actions)
 - `notebooks`, `sources`, `notes`: Feature-specific strings
 - `chat`, `search`: Module-specific strings
-- `models`, `transformations`, `settings`: Configuration UI
+- `transformations`, `settings`: Configuration UI
 - `advanced`: System administration strings
 - `apiErrors`: Backend error message translations
 

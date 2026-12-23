@@ -57,10 +57,7 @@ async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dic
     from src.agentrag.services.llm_gateway import LLMGateway
 
     await _ensure_seeded()
-    try:
-        sid = uuid.UUID(source_id.removeprefix("source:"))
-    except (ValueError, TypeError):
-        raise HTTPException(400, "Invalid source_id")
+    sid = uuid.UUID(source_id.removeprefix("source:"))
 
     async with AsyncSessionLocal() as session:
         doc = await session.get(Document, sid)
@@ -109,10 +106,7 @@ async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dic
 
 @router.get("/sources/{source_id}/insights")
 async def list_source_insights(source_id: str):
-    try:
-        sid = uuid.UUID(source_id.removeprefix("source:"))
-    except (ValueError, TypeError):
-        return []
+    sid = uuid.UUID(source_id.removeprefix("source:"))
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
@@ -144,11 +138,7 @@ async def create_source_insight(source_id: str, body: dict):
 @router.get("/insights/{insight_id}")
 async def get_insight(insight_id: str):
     async with AsyncSessionLocal() as session:
-        try:
-            iid = uuid.UUID(insight_id)
-        except (ValueError, TypeError):
-            raise HTTPException(400, "Invalid id")
-        ins = await session.get(AdapterSourceInsight, iid)
+        ins = await session.get(AdapterSourceInsight, uuid.UUID(insight_id))
         if not ins:
             raise HTTPException(404, "Insight not found")
         return _fmt(ins)

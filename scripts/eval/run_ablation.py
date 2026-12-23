@@ -47,9 +47,6 @@ ABLATIONS: dict[str, dict[str, str]] = {
     "cr": {"CONTEXTUAL_RETRIEVAL_ENABLED": "true"},
     # Isolated single-WS rows (P1 Task 6) — clean attribution per feature.
     "crag_only": {"CRAG_ENABLED": "true"},
-    "fastpath_only": {"ADAPTIVE_ROUTING_ENABLED": "true"},
-    "semcache_only": {"SEMANTIC_CACHE_ENABLED": "true"},
-    "multihop_only": {"AGENT_MULTIHOP_ENABLED": "true"},
     "cr_raptor": {"CONTEXTUAL_RETRIEVAL_ENABLED": "true", "RAPTOR_ENABLED": "true"},
     "cr_raptor_crag": {
         "CONTEXTUAL_RETRIEVAL_ENABLED": "true",
@@ -60,8 +57,6 @@ ABLATIONS: dict[str, dict[str, str]] = {
         "CONTEXTUAL_RETRIEVAL_ENABLED": "true",
         "RAPTOR_ENABLED": "true",
         "CRAG_ENABLED": "true",
-        "SEMANTIC_CACHE_ENABLED": "true",
-        "AGENT_MULTIHOP_ENABLED": "true",
     },
 }
 
@@ -86,9 +81,6 @@ WS_FLAGS: tuple[str, ...] = (
     "CONTEXTUAL_RETRIEVAL_ENABLED",
     "RAPTOR_ENABLED",
     "CRAG_ENABLED",
-    "AGENT_MULTIHOP_ENABLED",
-    "ADAPTIVE_ROUTING_ENABLED",
-    "SEMANTIC_CACHE_ENABLED",
 )
 
 
@@ -184,7 +176,7 @@ def build_cmd(
 
     skip_ingest=True reuses the index already built by the first config of the
     same index-shape group (only CR/RAPTOR change the index; query-time flags
-    like CRAG/MULTIHOP/ADAPTIVE_ROUTING/SEMANTIC_CACHE don't), so siblings run
+    like CRAG don't), so siblings run
     against it without a costly re-ingest + graph-extraction.
 
     group_size>0 merges that many gold contexts per ingested doc (passed to the
@@ -259,7 +251,7 @@ def _build_markdown(date: str, suite: str, n: int, judge_provider: str, rows: li
         "known baseline (off) then its own flag(s) set in the child env before `settings`",
         "import. Configs are **grouped by index-shape** `(CR, RAPTOR)`: the first member of",
         "each shape re-ingests (`STRUCTMEM_INGEST_MODE=sync`); query-time-only siblings",
-        "(CRAG/MULTIHOP/ADAPTIVE_ROUTING/SEMANTIC_CACHE) reuse that index via `--skip-ingest`.",
+        "(CRAG) reuse that index via `--skip-ingest`.",
         "",
         "## Acceptance gates",
         "",

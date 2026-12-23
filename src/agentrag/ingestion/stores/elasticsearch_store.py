@@ -87,8 +87,6 @@ class ElasticsearchStore:
         # when one-shot scripts spin up multiple ES stores.
         self.client = _get_shared_es_client()
         self.index_name = settings.ELASTICSEARCH_INDEX_NAME
-        self.entity_index_name = settings.ELASTICSEARCH_ENTITY_INDEX_NAME
-        self.relationship_index_name = settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME
         # R4: unified doc memory index. `entries_index_name` and
         # `synthesis_index_name` are kept as aliases pointing at the same
         # physical index so existing call sites continue to compile; rows are
@@ -173,8 +171,10 @@ class ElasticsearchStore:
         plan = [
             (self.index_name, seg_q),
             (_settings.STRUCTMEM_INDEX, mem_q),
-            (self.entity_index_name, title_q),
-            (self.relationship_index_name, title_q),
+            # Left by the retired Graphiti version. Nothing fills them any more,
+            # but an old deployment may still hold document text in them.
+            (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, title_q),
+            (_settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME, title_q),
         ]
         result: dict[str, Any] = {}
         for idx, q in plan:
@@ -292,104 +292,6 @@ class ElasticsearchStore:
         except Exception:
             pass  # field already exists or index unavailable — safe to ignore
 
-    async def ensure_entity_index(self, embedding_dims: int) -> None:
-        await self._recreate_index_if_dims_changed(self.entity_index_name, embedding_dims)
-        exists = await self.client.indices.exists(index=self.entity_index_name)
-        if exists:
-            return
-        mapping = {
-            "settings": {
-                "analysis": {
-                    "analyzer": {
-                        "default": {
-                            "type": "standard",
-                        }
-                    }
-                }
-            },
-            "mappings": {
-                "properties": {
-                    "name": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "type": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "description": {"type": "text"},
-                    "document_title": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "group_id": {"type": "keyword"},
-                    "source_node_uuid": {"type": "keyword"},
-                    "embedding": {
-                        "type": "dense_vector",
-                        "dims": embedding_dims,
-                        "index": True,
-                        "similarity": "cosine",
-                    },
-                    "metadata": {"type": "object", "enabled": True},
-                }
-            },
-        }
-        await self.client.indices.create(index=self.entity_index_name, body=mapping)
-
-    async def ensure_relationship_index(self, embedding_dims: int) -> None:
-        await self._recreate_index_if_dims_changed(self.relationship_index_name, embedding_dims)
-        exists = await self.client.indices.exists(index=self.relationship_index_name)
-        if exists:
-            return
-        mapping = {
-            "settings": {
-                "analysis": {
-                    "analyzer": {
-                        "default": {
-                            "type": "standard",
-                        }
-                    }
-                }
-            },
-            "mappings": {
-                "properties": {
-                    "src_entity": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "tgt_entity": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "rel_type": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "keywords": {"type": "keyword"},
-                    "description": {"type": "text"},
-                    "document_title": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "group_id": {"type": "keyword"},
-                    "source_node_uuid": {"type": "keyword"},
-                    "target_node_uuid": {"type": "keyword"},
-                    "edge_uuid": {"type": "keyword"},
-                    "embedding": {
-                        "type": "dense_vector",
-                        "dims": embedding_dims,
-                        "index": True,
-                        "similarity": "cosine",
-                    },
-                    "metadata": {"type": "object", "enabled": True},
-                }
-            },
-        }
-        await self.client.indices.create(
-            index=self.relationship_index_name,
-            body=mapping,
-        )
-
     async def index_segments(
         self,
         chunks: list[dict[str, Any]],
@@ -442,60 +344,6 @@ class ElasticsearchStore:
         response = await self.client.bulk(body=actions, refresh=True)
         if response.get("errors"):
             raise RuntimeError(f"Elasticsearch bulk indexing had errors: {response}")
-
-    async def index_entities(self, entities: list[dict[str, Any]]) -> None:
-        if not entities:
-            return
-        first_embedding = entities[0].get("embedding")
-        if not isinstance(first_embedding, list) or not first_embedding:
-            raise ValueError("Entities must contain non-empty embeddings before indexing")
-        await self.ensure_entity_index(len(first_embedding))
-
-        actions: list[dict[str, Any]] = []
-        for entity in entities:
-            entity_id = self._stable_entity_id(entity)
-            actions.append(
-                {
-                    "index": {
-                        "_index": self.entity_index_name,
-                        "_id": entity_id,
-                    }
-                }
-            )
-            actions.append(entity)
-
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch entity indexing had errors: {response}")
-
-    async def index_relationships(self, relationships: list[dict[str, Any]]) -> None:
-        if not relationships:
-            return
-        first_embedding = relationships[0].get("embedding")
-        if not isinstance(first_embedding, list) or not first_embedding:
-            raise ValueError(
-                "Relationships must contain non-empty embeddings before indexing"
-            )
-        await self.ensure_relationship_index(len(first_embedding))
-
-        actions: list[dict[str, Any]] = []
-        for rel in relationships:
-            rel_id = self._stable_relationship_id(rel)
-            actions.append(
-                {
-                    "index": {
-                        "_index": self.relationship_index_name,
-                        "_id": rel_id,
-                    }
-                }
-            )
-            actions.append(rel)
-
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(
-                f"Elasticsearch relationship indexing had errors: {response}"
-            )
 
     async def fetch_all_segments(
         self,
@@ -961,13 +809,6 @@ class ElasticsearchStore:
         }
         await self.client.indices.create(index=self.memory_doc_index, body=mapping)
 
-    # Aliases preserved for callers.
-    async def ensure_entries_index(self, embedding_dims: int) -> None:
-        await self._ensure_memory_doc_index(embedding_dims)
-
-    async def ensure_synthesis_index(self, embedding_dims: int) -> None:
-        await self._ensure_memory_doc_index(embedding_dims)
-
     async def index_entries(self, entries: list[dict[str, Any]]) -> None:
         if not entries:
             return
@@ -1252,26 +1093,3 @@ class ElasticsearchStore:
             )
         return normalized
 
-    def _stable_entity_id(self, entity: dict[str, Any]) -> str:
-        material = "|".join(
-            [
-                str(entity.get("document_title", "")),
-                str(entity.get("group_id", "")),
-                str(entity.get("name", "")).strip().lower(),
-                str(entity.get("type", "")).strip().lower(),
-            ]
-        )
-        return sha256(material.encode("utf-8")).hexdigest()
-
-    def _stable_relationship_id(self, relationship: dict[str, Any]) -> str:
-        material = "|".join(
-            [
-                str(relationship.get("document_title", "")),
-                str(relationship.get("group_id", "")),
-                str(relationship.get("src_entity", "")).strip().lower(),
-                str(relationship.get("tgt_entity", "")).strip().lower(),
-                str(relationship.get("rel_type", "")).strip().lower(),
-                str(relationship.get("edge_uuid", "")),
-            ]
-        )
-        return sha256(material.encode("utf-8")).hexdigest()

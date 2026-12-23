@@ -1,12 +1,9 @@
 """S5 acceptance tests — domain partition end-to-end (mocked infra).
 
 Covers:
-  1. FederatedRetriever — explicit override skips router.
-  2. FederatedRetriever — no override consults router and passes filters.
-  3. FederatedRetriever — DOMAIN_FILTER_ENABLED=false short-circuits.
-  4. ContextVar — set_domain_filter is read by AgentTools._current_filters().
-  5. ContextVar isolation across concurrent tasks (async safety).
-  6. Adapter — /api/ontology/{systems,specialties} return non-empty taxonomy
+  1. ContextVar — set_domain_filter is read by AgentTools._current_filters().
+  2. ContextVar isolation across concurrent tasks (async safety).
+  3. Adapter — /api/ontology/{systems,specialties} return non-empty taxonomy
      used by DomainRouter prompt + SectionTagger.
 """
 from __future__ import annotations
@@ -23,72 +20,6 @@ from src.agentrag.agent.tools import AgentTools
 from src.agentrag.config import settings
 from src.agentrag.orchestration.domain_router import DomainRoute
 from src.agentrag.retrieval.context import get_domain_filter, set_domain_filter
-from src.agentrag.retrieval.federated import FederatedRetriever
-
-
-# -- Federated retriever -----------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_explicit_override_bypasses_router_and_passes_filters():
-    base = MagicMock()
-    base.search = AsyncMock(return_value={"hits": []})
-    router = MagicMock()
-    router.classify = AsyncMock()  # must NOT be called
-
-    fr = FederatedRetriever(base=base, router=router)
-    out = await fr.search(
-        query="đau ngực",
-        system_override="tim_mach",
-        specialty_override=["noi"],
-        mode="hybrid",
-    )
-
-    router.classify.assert_not_called()
-    assert "domain_route" not in out
-    call = base.search.await_args
-    assert call.kwargs["filters"] == {
-        "systems": ["tim_mach"],
-        "specialties": ["noi"],
-    }
-
-
-@pytest.mark.asyncio
-async def test_no_override_consults_router_and_uses_picks():
-    base = MagicMock()
-    base.search = AsyncMock(return_value={"hits": []})
-    router = MagicMock()
-    router.classify = AsyncMock(
-        return_value=DomainRoute(
-            systems=["ho_hap"], specialties=["noi"], confidence=0.92, raw={}
-        )
-    )
-
-    fr = FederatedRetriever(base=base, router=router)
-    out = await fr.search(query="ho có đờm 3 tuần", mode="hybrid")
-
-    router.classify.assert_awaited_once()
-    assert base.search.await_args.kwargs["filters"] == {
-        "systems": ["ho_hap"],
-        "specialties": ["noi"],
-    }
-    assert out["domain_route"]["systems"] == ["ho_hap"]
-    assert out["domain_route"]["confidence"] == 0.92
-
-
-@pytest.mark.asyncio
-async def test_domain_filter_disabled_short_circuits(monkeypatch):
-    base = MagicMock()
-    base.search = AsyncMock(return_value={"hits": []})
-    router = MagicMock()
-    router.classify = AsyncMock()
-
-    monkeypatch.setattr(settings, "DOMAIN_FILTER_ENABLED", False)
-    fr = FederatedRetriever(base=base, router=router)
-    await fr.search(query="anything", mode="hybrid")
-
-    router.classify.assert_not_called()
-    # Disabled path doesn't forward filters kwarg
-    assert "filters" not in base.search.await_args.kwargs
 
 
 # -- ContextVar plumbing -----------------------------------------------------

@@ -363,9 +363,10 @@ def collect_questions(corpus_dir: str, docs: list[str]) -> list[dict]:
 
 
 async def _embed_all(texts: list[str], batch: int = 32) -> list[list[float]]:
-    from src.agentrag.services.embedding_service import EmbeddingService
+    from src.agentrag.config import settings
+    from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 
-    svc = EmbeddingService()
+    svc = build_embedding_provider(settings)
     out: list[list[float]] = []
     for i in range(0, len(texts), batch):
         out.extend(await svc.embed(texts[i : i + batch]))

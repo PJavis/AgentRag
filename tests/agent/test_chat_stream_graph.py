@@ -12,7 +12,7 @@ class _FakeGraph:
             "reasoning_path": "fast",
             "sql_query": None,
             "tool_trace": [{"tool_name": "search_hybrid_kg", "tool_input": {"q": "x"},
-                            "tool_output": {"semantic_cache_hit": True, "mode": "hybrid_kg"}}],
+                            "tool_output": {"mode": "hybrid_kg"}}],
         }
 
 
@@ -49,7 +49,7 @@ def test_chat_stream_runs_graph_and_streams_answer(monkeypatch):
     done = [d for e, d in evs if e == "done"][0]
     assert done["reasoning_path"] == "fast"
     assert done["citations"] == [{"source": 1, "document_title": "Tim mạch"}]
-    assert done.get("semantic_cache_hit") is True  # from _message_signals
+    assert done["retrieval_mode"] == "hybrid_kg"  # from _message_signals
 
 
 def test_chat_stream_emits_error_frame_on_failure(monkeypatch):

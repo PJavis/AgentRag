@@ -769,68 +769,6 @@ class AgentService:
                 return {"grounded": False, "reason": "uncertain_answer"}
         return {"grounded": True, "reason": "ok"}
 
-    def _ground_citations(
-        self,
-        citations: list[dict[str, Any]],
-        packed_context: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        # Build lookup: content_hash → full context item (for page + excerpt enrichment)
-        hash_to_ctx: dict[str, dict[str, Any]] = {
-            item["content_hash"]: item
-            for item in packed_context
-            if item.get("content_hash")
-        }
-        allowed = {
-            (
-                item.get("document_title"),
-                item.get("section_path"),
-                item.get("position"),
-                item.get("content_hash"),
-            )
-            for item in packed_context
-        }
-        grounded: list[dict[str, Any]] = []
-        for citation in citations:
-            key = (
-                citation.get("document_title"),
-                citation.get("section_path"),
-                citation.get("position"),
-                citation.get("content_hash"),
-            )
-            if key not in allowed:
-                continue
-            ctx = hash_to_ctx.get(citation.get("content_hash", ""), {})
-            seg_type = ctx.get("segment_type") or citation.get("segment_type") or "text"
-            mime = self._mime_for_segment(ctx, seg_type)
-            excerpt = (ctx.get("excerpt") or ctx.get("content") or "")[:300]
-            entry: dict[str, Any] = {
-                "document_title": citation.get("document_title"),
-                "document_id": citation.get("document_id") or ctx.get("document_id"),
-                "section_path": citation.get("section_path"),
-                "position": citation.get("position"),
-                "content_hash": citation.get("content_hash"),
-                "excerpt": excerpt,
-                "segment_type": seg_type,
-                "mime": mime,
-            }
-            # Page-aware fields (PDF only)
-            page = ctx.get("page") or ctx.get("page_start")
-            if page is not None:
-                entry["page"] = page
-                entry["page_label"] = f"p.{page}"
-            if ctx.get("page_start") is not None:
-                entry["page_start"] = ctx["page_start"]
-            if ctx.get("page_end") is not None:
-                entry["page_end"] = ctx["page_end"]
-            # Image segments — expose URL so the UI can render <img>
-            if seg_type == "image":
-                meta = ctx.get("metadata") or {}
-                img = meta.get("image_url") or meta.get("image_path") or ctx.get("image_url")
-                if img:
-                    entry["image_url"] = self._normalize_image_url(img)
-            grounded.append(entry)
-        return grounded
-
     @staticmethod
     def _mime_for_segment(ctx: dict[str, Any], seg_type: str) -> str | None:
         """Infer mime from document filename suffix; falls back by segment_type."""

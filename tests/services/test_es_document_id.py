@@ -30,8 +30,6 @@ def store():
     s = es_mod.ElasticsearchStore.__new__(es_mod.ElasticsearchStore)
     s.client = FakeClient()
     s.index_name = "seg"
-    s.entity_index_name = "ent"
-    s.relationship_index_name = "rel"
 
     async def _ensure(_dims):
         return None
@@ -49,7 +47,6 @@ async def test_delete_by_id_also_takes_this_titles_legacy_segments(store, monkey
     legacy = [c for c in seg["should"] if "bool" in c][0]["bool"]
     assert legacy["must_not"] == [{"exists": {"field": "document_id"}}]
     assert store.client.deletes["mem"] == {"term": {"group_id": "G1"}}
-    assert store.client.deletes["ent"] == {"term": {"document_title.keyword": "report"}}
 
 
 async def test_shared_title_deletes_only_by_id(store, monkeypatch):
@@ -61,7 +58,6 @@ async def test_shared_title_deletes_only_by_id(store, monkeypatch):
     assert store.client.deletes["mem"] == {"term": {"group_id": "G1"}}
     # Entities / relationships are keyed by title only: the other document's.
     assert "ent" not in store.client.deletes and "rel" not in store.client.deletes
-    assert out["ent"].startswith("kept")
 
 
 async def test_shared_title_without_id_deletes_nothing(store, monkeypatch):

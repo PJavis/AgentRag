@@ -1,6 +1,6 @@
 'use client'
 
-import { Zap, Brain, Database, RotateCcw, Hospital, Sparkles } from 'lucide-react'
+import { Zap, Brain, Database, RotateCcw, Hospital } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import type { NotebookChatMessage, SourceChatMessage } from '@/lib/types/api'
@@ -41,16 +41,6 @@ export function MessageSignals({ message }: { message: ChatMsg }) {
     chips.push(
       <Badge key="path" variant="outline" className="text-[10px] h-5 font-mono animate-in fade-in">
         {path}
-      </Badge>,
-    )
-  }
-
-  if (message.semantic_cache_hit) {
-    chips.push(
-      <Badge key="cache" variant="secondary"
-        className="text-[10px] h-5 gap-1 animate-in fade-in text-amber-700 dark:text-amber-300"
-        title={t('ragSignals.cacheTitle')}>
-        <Sparkles className="h-3 w-3" />{t('ragSignals.instantCached')}
       </Badge>,
     )
   }

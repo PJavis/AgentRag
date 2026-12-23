@@ -100,34 +100,16 @@ _INNER = AgentService()
 # Each turn starts from its own input; history comes from chat_history.
 
 
-def _chain_query(subquery: str, prior_output: dict[str, Any] | None) -> str:
-    """Multi-hop chaining (WS3): seed a dependent sub-query with the top snippet
-    from the previous hop so later hops build on earlier answers instead of
-    being retrieved blind."""
-    if not prior_output:
-        return subquery
-    hits = prior_output.get("hits") or []
-    if not hits:
-        return subquery
-    snippet = (hits[0].get("content") or "")[:240]
-    if not snippet:
-        return subquery
-    return f"Bối cảnh: {snippet}\n\nCâu hỏi: {subquery}"
-
-
 def _message_signals(tool_trace: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Derive UI message-level signals from the tool trace: whether the first
-    retrieval was a semantic-cache hit, the retrieval mode, and the domain
-    route. All default-absent so the UI chips stay hidden when unavailable."""
-    cache_hit = False
+    """Derive UI message-level signals from the tool trace: the retrieval mode
+    and the domain route. Default-absent so the UI chips stay hidden when
+    unavailable."""
     mode: str | None = None
     domain: str | None = None
     for entry in tool_trace or []:
         out = entry.get("tool_output") or {}
         if not isinstance(out, dict):
             continue
-        if out.get("semantic_cache_hit"):
-            cache_hit = True
         if mode is None and out.get("mode"):
             mode = out.get("mode")
         dr = out.get("domain_route")
@@ -137,7 +119,7 @@ def _message_signals(tool_trace: list[dict[str, Any]] | None) -> dict[str, Any]:
                 domain = ", ".join(str(s) for s in systems) or None
             else:
                 domain = str(dr)
-    return {"semantic_cache_hit": cache_hit, "retrieval_mode": mode, "domain_route": domain}
+    return {"retrieval_mode": mode, "domain_route": domain}
 
 
 # ── Nodes ────────────────────────────────────────────────────────────────────
@@ -207,53 +189,30 @@ async def bootstrap(state: ChatState) -> dict[str, Any]:
     if state.get("plan_subqueries"):
         started = time.perf_counter()
         subqueries = state["plan_subqueries"]
-        if settings.AGENT_MULTIHOP_ENABLED:
-            prior_out: dict[str, Any] | None = None
-            for sq in subqueries:
-                chained = _chain_query(sq, prior_out)
-                try:
-                    sub_in, sub_out = await _INNER.knowledge.bootstrap_search(
-                        query=chained, document_title=doc_title,
-                    )
-                except BaseException:
-                    continue
-                sub_out = _INNER.security.filter_tool_results(
-                    tool_output=sub_out, document_title=doc_title
+        results = await _asyncio.gather(
+            *[
+                _INNER.knowledge.bootstrap_search(
+                    query=sq, document_title=doc_title,
                 )
-                prior_out = sub_out
-                fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
-                if fp in seen:
-                    continue
-                seen.add(fp)
-                tool_trace.append({
-                    "tool_name": "search_hybrid_kg", "tool_input": sub_in,
-                    "tool_output": sub_out, "plan_subquery": sq, "multihop": True,
-                })
-        else:
-            results = await _asyncio.gather(
-                *[
-                    _INNER.knowledge.bootstrap_search(
-                        query=sq, document_title=doc_title,
-                    )
-                    for sq in subqueries
-                ],
-                return_exceptions=True,
+                for sq in subqueries
+            ],
+            return_exceptions=True,
+        )
+        for sq, res in zip(subqueries, results):
+            if isinstance(res, BaseException):
+                continue
+            sub_in, sub_out = res
+            sub_out = _INNER.security.filter_tool_results(
+                tool_output=sub_out, document_title=doc_title
             )
-            for sq, res in zip(subqueries, results):
-                if isinstance(res, BaseException):
-                    continue
-                sub_in, sub_out = res
-                sub_out = _INNER.security.filter_tool_results(
-                    tool_output=sub_out, document_title=doc_title
-                )
-                fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
-                if fp in seen:
-                    continue
-                seen.add(fp)
-                tool_trace.append({
-                    "tool_name": "search_hybrid_kg", "tool_input": sub_in,
-                    "tool_output": sub_out, "plan_subquery": sq,
-                })
+            fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
+            if fp in seen:
+                continue
+            seen.add(fp)
+            tool_trace.append({
+                "tool_name": "search_hybrid_kg", "tool_input": sub_in,
+                "tool_output": sub_out, "plan_subquery": sq,
+            })
         tool_latency_ms += (time.perf_counter() - started) * 1000
 
     # Always run a final bootstrap on the original question.

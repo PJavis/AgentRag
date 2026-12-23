@@ -34,18 +34,6 @@ Rules:
 Return JSON: {"hypothetical": "<passage text>"}
 """
 
-_DECOMPOSE_SYSTEM = """\
-You are a query planner. Decompose a complex question into 2-4 independent sub-questions \
-that can each be answered with a single retrieval step.
-
-Rules:
-- Each sub-question must be simpler and more specific than the original.
-- Order them so later sub-questions can use answers from earlier ones.
-- If the question is simple enough for one retrieval, return just the original question.
-
-Return JSON: {"sub_questions": ["q1", "q2", ...]}
-"""
-
 
 class QueryRewriter:
     """LLM-powered query rewriting for improved retrieval quality."""
@@ -72,29 +60,6 @@ class QueryRewriter:
         except Exception as exc:
             logger.debug("HyDE generation failed (non-fatal): %s", exc)
             return None
-
-    async def decompose(self, question: str) -> list[str]:
-        """Decompose a complex question into ordered sub-questions.
-
-        Returns a list with at least the original question as fallback.
-        """
-        try:
-            raw, _ = await self._llm.json_response(
-                system_prompt=_DECOMPOSE_SYSTEM,
-                user_prompt=json.dumps({"question": question}, ensure_ascii=False),
-                task="decide",
-                temperature=0.0,  # deterministic: same question must not flip retrieval run-to-run
-            )
-            subs = raw.get("sub_questions")
-            if isinstance(subs, list) and subs:
-                # Filter empty strings, cap at 4 sub-questions
-                cleaned = [str(q).strip() for q in subs if str(q).strip()][:4]
-                if cleaned:
-                    logger.debug("Decomposed into %d sub-questions", len(cleaned))
-                    return cleaned
-        except Exception as exc:
-            logger.debug("Query decomposition failed (non-fatal): %s", exc)
-        return [question]
 
     def augment_with_hyde(self, original_query: str, hyde_text: str) -> str:
         """Append hypothetical text to the query string.

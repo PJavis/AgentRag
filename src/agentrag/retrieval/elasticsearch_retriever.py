@@ -14,7 +14,6 @@ from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.retrieval.reranker import LLMReranker
-from src.agentrag.services.semantic_cache import SemanticCache
 
 # Filter keys that restrict WHICH documents a search may touch. Never relaxed by
 # the zero-hit domain fallback.
@@ -64,15 +63,6 @@ class ElasticsearchRetriever:
         self.embedder = build_embedding_provider(settings)
         self.reranker = LLMReranker()
         self._last_rerank_reason = "not_attempted"
-        self._semantic_cache = (
-            SemanticCache(
-                threshold=settings.SEMANTIC_CACHE_THRESHOLD,
-                ttl_seconds=settings.SEMANTIC_CACHE_TTL_SECONDS,
-                max_items=settings.SEMANTIC_CACHE_MAX_ITEMS,
-            )
-            if settings.SEMANTIC_CACHE_ENABLED
-            else None
-        )
 
     async def search(
         self,
@@ -96,7 +86,7 @@ class ElasticsearchRetriever:
         any helper that builds its own filters) still gets the turn's scope:
         isolation must not depend on every call site remembering it."""
         filters = _with_turn_scope(filters)
-        payload = await self.search_cached(
+        payload = await self._search_uncached(
             query=query,
             mode=mode,
             top_k=top_k,
@@ -124,31 +114,6 @@ class ElasticsearchRetriever:
             fallback["domain_filter_attempted"] = filters
             return fallback
         return payload
-
-    async def search_cached(self, query: str | None = None, **kwargs: Any) -> dict:
-        """Semantic-cache wrapper around the per-query search. Only consulted
-        for unfiltered, default-scope queries (domain/document filters bypass
-        the semantic cache to avoid cross-scope leaks)."""
-        if query is not None:
-            kwargs["query"] = query
-        if (
-            self._semantic_cache is None
-            or kwargs.get("filters")
-            or kwargs.get("document_title")
-        ):
-            return await self._search_uncached(**kwargs)
-        query = kwargs["query"]
-        embed_text = kwargs.get("dense_query") or query
-        try:
-            q_emb = (await self.embedder.embed([embed_text]))[0]
-        except Exception:
-            return await self._search_uncached(**kwargs)
-        hit = self._semantic_cache.get(q_emb)
-        if hit is not None:
-            return {**hit, "semantic_cache_hit": True}
-        result = await self._search_uncached(**kwargs)
-        self._semantic_cache.put(q_emb, result)
-        return result
 
     async def _search_uncached(
         self,

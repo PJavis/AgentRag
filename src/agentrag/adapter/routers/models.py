@@ -53,10 +53,6 @@ _DEFAULT_FIELD_TO_PREFIX = {
 _FIXED_TS = "2025-01-01T00:00:00Z"
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _model_row(
     *, model_id: str, name: str, provider: str, mtype: str, default: bool = False
 ) -> dict[str, Any]:
@@ -94,15 +90,6 @@ def _agent_model() -> dict[str, Any]:
         provider=provider,
         mtype="language",
         default=True,
-    )
-
-
-def _extraction_model() -> dict[str, Any]:
-    return _model_row(
-        model_id=f"extract::{settings.EXTRACTION_PROVIDER}::{settings.EXTRACTION_MODEL}",
-        name=settings.EXTRACTION_MODEL,
-        provider=settings.EXTRACTION_PROVIDER,
-        mtype="language",
     )
 
 

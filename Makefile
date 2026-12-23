@@ -407,10 +407,6 @@ dashboard-open:
 	  || command -v open >/dev/null && open http://localhost:$(FRONTEND_PORT)/cost \
 	  || echo "Open http://localhost:$(FRONTEND_PORT)/cost"
 
-.PHONY: bench-ingest
-bench-ingest:
-	uv run python scripts/benchmark_ingest.py data/test_docs/SYSTEM_DESIGN.md
-
 # ── Finetune loop (16 GB GPU box) ─────────────────────────────────────────────
 # See docs/FINETUNE_STRATEGY.md for the full plan.
 

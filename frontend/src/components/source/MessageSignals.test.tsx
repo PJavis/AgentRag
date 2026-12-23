@@ -27,10 +27,9 @@ describe('deriveCritiqueState', () => {
 })
 
 describe('MessageSignals', () => {
-  it('shows fast-path + cache chips', () => {
-    render(<MessageSignals message={msg({ reasoning_path: 'fast', semantic_cache_hit: true })} />)
+  it('shows the fast-path chip', () => {
+    render(<MessageSignals message={msg({ reasoning_path: 'fast' })} />)
     expect(screen.getByText('ragSignals.fastPath')).toBeInTheDocument()
-    expect(screen.getByText('ragSignals.instantCached')).toBeInTheDocument()
   })
   it('renders nothing when no signals present', () => {
     const { container } = render(<MessageSignals message={msg({})} />)

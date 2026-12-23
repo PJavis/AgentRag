@@ -183,7 +183,6 @@ export interface SourceChatMessage {
   plan_subqueries?: unknown[]
   sql_query?: string | null
   follow_ups?: string[]
-  semantic_cache_hit?: boolean | null
   domain_route?: string | null
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
@@ -263,7 +262,6 @@ export interface NotebookChatMessage {
   plan_subqueries?: unknown[]
   sql_query?: string | null
   follow_ups?: string[]
-  semantic_cache_hit?: boolean | null
   domain_route?: string | null
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */

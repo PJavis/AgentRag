@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     # S5 — domain tagging during ingest (SectionTagger). Adds system_tag /
     # specialty_tag / canonical_terms to every chunk.
     TAGGING_ENABLED: bool = True
-    # S5 — federated retrieval (DomainRouter + FederatedRetriever).
+    # S5 — domain filter: DomainRouter guesses the medical field of a question.
     DOMAIN_FILTER_ENABLED: bool = True
     DOMAIN_ROUTER_CONFIDENCE_THRESHOLD: float = 0.7
     DOMAIN_ROUTER_TOP_K: int = 3
@@ -347,8 +347,6 @@ class Settings(BaseSettings):
     QUERY_REWRITE_ENABLED: bool = True   # 2026-07-17: HyDE A/B on clean_v2 — on 0.904 vs off 0.864 (−0.039, 2 regressions); ship on (matches validated eval; OOC 15/15 safe)
     # HyDE: generate hypothetical answer and augment query for better kNN match
     QUERY_REWRITE_HYDE: bool = True
-    # Decompose: split complex questions into sub-queries for multi-hop retrieval
-    QUERY_REWRITE_DECOMPOSE: bool = False
 
     # ── WS1: Contextual Retrieval (Anthropic) ────────────────────────────────
     #: When on, each chunk gets a 50–100 token LLM-generated context prepended
@@ -399,13 +397,6 @@ class Settings(BaseSettings):
     CRAG_MIN_HITS: int = 1
     CRAG_GROUNDING_ENABLED: bool = True
     AGENT_CRITIQUE_MAX_RETRIES: int = 1
-    AGENT_MULTIHOP_ENABLED: bool = False
-
-    # ── WS5: Semantic retrieval cache ────────────────────────────────────────
-    SEMANTIC_CACHE_ENABLED: bool = False
-    SEMANTIC_CACHE_THRESHOLD: float = 0.97
-    SEMANTIC_CACHE_TTL_SECONDS: int = 120
-    SEMANTIC_CACHE_MAX_ITEMS: int = 256
 
     #: Exact-match answer cache (valkey). EXACT match only — never semantic: at
     #: a 0.97 similarity threshold "liều cho người lớn" and "liều cho trẻ em"

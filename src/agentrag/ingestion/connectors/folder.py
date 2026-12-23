@@ -1,6 +1,6 @@
 """
 FolderConnector: scan thư mục cho tất cả định dạng tài liệu được hỗ trợ.
-Trả về cùng format dict như MarkdownConnector để pipeline không cần thay đổi.
+Trả về list[dict], mỗi dict là một tài liệu cho pipeline.
 """
 from __future__ import annotations
 

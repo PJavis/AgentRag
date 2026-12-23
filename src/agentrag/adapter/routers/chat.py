@@ -267,33 +267,6 @@ async def _resolve_document_hint(question: str, notebook_id: str | None) -> str 
         return rows[0][0] if rows else None
 
 
-def _summary_to_markdown(summary: dict) -> str:
-    """Render a SummaryService.generate() result into a Markdown chat answer."""
-    title = summary.get("title") or "Tóm tắt"
-    parts: list[str] = [f"## Tóm tắt: {title}\n"]
-    overview = summary.get("overview")
-    if isinstance(overview, str) and overview.strip():
-        parts.append(overview.strip() + "\n")
-    sections = summary.get("sections") or []
-    for sec in sections:
-        heading = sec.get("heading") or ""
-        if heading:
-            parts.append(f"\n### {heading}\n")
-        body_text = sec.get("summary")
-        if isinstance(body_text, str) and body_text.strip():
-            parts.append(body_text.strip())
-        key_points = sec.get("key_points") or []
-        if isinstance(key_points, list) and key_points:
-            parts.append("")
-            for kp in key_points:
-                if isinstance(kp, str) and kp.strip():
-                    clean = kp.strip().lstrip("-•* ").strip()
-                    parts.append(f"- {clean}")
-        # Note: important_terms intentionally NOT rendered as a separate block.
-        # Terms are highlighted inline via **bold** within summary/key_points.
-    return "\n".join(parts).strip() or "Không trích xuất được tóm tắt từ tài liệu."
-
-
 _SUMMARY_REQUEST_TOKENS = (
     "tóm tắt", "tom tat", "summary", "summarize", "summarise",
     "tổng quan", "tong quan", "overview", "tổng hợp", "khái quát",

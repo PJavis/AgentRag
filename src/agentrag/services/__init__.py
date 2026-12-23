@@ -14,7 +14,7 @@ __all__ = [
 ]
 
 # Lazy re-exports (PEP 562) so that importing a leaf submodule such as
-# `src.agentrag.services.semantic_cache` does not eagerly pull
+# `src.agentrag.services.answer_cache` does not eagerly pull
 # `knowledge_service` -> `agent.tools` -> `elasticsearch_retriever`, which
 # would create a circular import.
 _LAZY = {

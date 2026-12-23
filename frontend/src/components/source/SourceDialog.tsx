@@ -18,23 +18,19 @@ interface SourceDialogProps {
  */
 export function SourceDialog({ open, onOpenChange, sourceId }: SourceDialogProps) {
   const { t } = useTranslation()
-  // Ensure source ID has 'source:' prefix for API calls and routing
-  const sourceIdWithPrefix = sourceId
-    ? (sourceId.includes(':') ? sourceId : `source:${sourceId}`)
-    : null
+  // References in an answer read "source:<id>"; pages and requests take the id.
+  const plainId = sourceId?.replace(/^source:/, '')
 
   const handleChatClick = () => {
-    if (sourceIdWithPrefix) {
-      window.open(`/sources/${sourceIdWithPrefix}`, '_blank')
-      // Modal stays open after opening chat
-    }
+    window.open(`/sources/${plainId}`, '_blank')
+    // Modal stays open after opening chat
   }
 
   const handleClose = () => {
     onOpenChange(false)
   }
 
-  if (!sourceIdWithPrefix) {
+  if (!plainId) {
     return null
   }
 
@@ -47,7 +43,7 @@ export function SourceDialog({ open, onOpenChange, sourceId }: SourceDialogProps
         {/* Source detail content */}
         <div className="flex-1 overflow-y-auto min-h-0">
           <SourceDetailContent
-            sourceId={sourceIdWithPrefix}
+            sourceId={plainId}
             showChatButton={true}
             onChatClick={handleChatClick}
             onClose={handleClose}

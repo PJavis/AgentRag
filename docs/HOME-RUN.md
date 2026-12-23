@@ -11,7 +11,7 @@ Your home GPU: **RTX 5060 Ti 16 GB** (the embedding/reranker/KTO/ORPO trains fit
 ## 0. ⚠️ Critical `.env` settings (the gotchas this effort uncovered)
 
 ```bash
-# Reranker — local cross-encoder is the ONLY backend that emits rerank_score, which
+# Reranker — only a cross-encoder (local_cross_encoder, or tei) emits rerank_score, which
 # powers abstain/floor safety. Startup REJECTS an API model name under this backend.
 RETRIEVAL_RERANK_BACKEND=local_cross_encoder
 RETRIEVAL_RERANK_MODEL=BAAI/bge-reranker-v2-m3         # cached, free, GPU
@@ -36,7 +36,8 @@ OBSERVABILITY_CAPTURE_CONTENT=false
 
 ```bash
 cp .env.example .env && $EDITOR .env          # keys + the §0 gotchas
-make docker-up                                 # postgres + elasticsearch + valkey + ollama
+make docker-up                                 # postgres + elasticsearch + valkey + reranker
+docker compose --profile local-llm up -d ollama  # or an Ollama already running on this machine
 ollama pull llama3.2:3b                         # orchestration (skip if cloud LLM)
 ollama pull nomic-embed-text                    # default embeddings
 make migrate                                    # alembic upgrade head (incl. adapter_chat_feedback)
@@ -66,7 +67,7 @@ docker compose up -d langfuse langfuse-db       # UI at http://localhost:3002 (a
 1. `make test-fast` → green backend gate.
 2. **Chat works** (regression fixes): in-corpus question → answer with `[n]` citations, no `TypeError` in `make logs`.
 3. **Abstain safety**: ask an out-of-corpus question (a made-up drug, e.g. *"Thuốc Zxylopraxin-9 dùng để làm gì?"*) → it refuses ("Tài liệu hiện có không có thông tin…") and cites nothing. If it answers confidently, your rerank backend is wrong (§0).
-4. **Account deletion** (right-to-delete): as an authenticated user, `DELETE /chat/account` wipes all your data (documents/segments/conversations/messages/feedback/events). Refuses anonymous/legacy with 403.
+4. **Account deletion** (right-to-delete): as an authenticated user, `DELETE /on/api/chat/account` wipes all your data (documents/segments/conversations/messages/feedback/events). Refuses anonymous/legacy with 403.
 
 ## 3. Fine-tuning at home (the real quality lever)
 

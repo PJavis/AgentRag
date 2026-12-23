@@ -18,7 +18,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
   node graph (`classify → {fast_answer | plan} → bootstrap → decide ⇄ tool →
   assemble → answer → critique → {ground | corrective_retrieve}`) +
   expandable tool I/O + plan sub-queries + SQL.
-- **Embedding cache** (S3) — TTL 600s cho query path; ES result cache 60s đã có.
+- **Result cache** — kết quả tìm kiếm giữ 60s trong process.
 - **Semantic path** — Hybrid (BM25 + kNN + RRF + KG) với plan-then-execute và
   multi-hop retrieval; single LangGraph flow (structured SQL path đã loại bỏ).
 - **Chat StructMem** — Semantic conversation memory thay sliding-window.
@@ -30,10 +30,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
   - **Contextual Retrieval** — LLM thêm câu ngữ cảnh vào mỗi chunk trước khi
     embed/BM25 (cite vẫn dùng `content` gốc).
   - **RAPTOR** — lớp tóm tắt đa tầng (cluster + summarize đệ quy) trong cùng index.
-  - **CRAG critique + multi-hop** — node kiểm tra grounding/relevance,
-    re-retrieve sửa lỗi có giới hạn + chuỗi multi-hop.
-  - **Adaptive routing** — fast-path bỏ qua vòng lặp agent cho câu hỏi đơn giản.
-  - **Semantic retrieval cache** — cache kết quả theo độ tương đồng embedding.
+  - **CRAG critique** — node kiểm tra grounding/relevance, re-retrieve sửa lỗi có giới hạn.
 - **UI signal surfacing** — MessageSignals chips, TraceDialog nâng cấp,
   RAPTOR/contextual citation hover, cost-dashboard recharts charts làm lộ các
   tín hiệu RAG enhancement trên UI.
@@ -61,7 +58,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
 15. [Mindmap & Structured Summary](#15-mindmap--structured-summary)
 16. [Open-Notebook Adapter & Admin Panel](#16-open-notebook-adapter--admin-panel) — bao gồm Cost dashboard (S1) + Trace dialog (S2)
 17. [Authentication (JWT + Google OAuth)](#17-authentication-jwt--google-oauth)
-18. [Security Policy](#18-security-policy)
+18. ~~Security Policy~~ (removed — no policy could ever be loaded)
 19. [Benchmark & Kiểm thử](#19-benchmark--kiểm-thử)
 20. [Reset môi trường](#20-reset-môi-trường)
 21. [Cấu trúc thư mục](#21-cấu-trúc-thư-mục)
@@ -104,7 +101,7 @@ POST /ingest/folder
     │     .pptx → MarkItDownParser
     │     .docx/.html → MarkItDownParser
     │     .jpg/.png/...     → ImageParser → vision_response()
-    │     .md/.txt          → MarkdownConnector
+    │     .md/.txt          → FolderConnector
     │     .xlsx/.csv        → ExcelParser (markdown | sql mode)
     ├── Chunk (search 512 tok + graph 1536 tok)
     │     — strip page markers + assign page_start/page_end per chunk
@@ -237,7 +234,7 @@ curl http://localhost:8000/on/api/metrics/cost       # S1 — ledger
 |---|---|
 | `make dev` | Chạy api + worker + frontend song song foreground (Ctrl+C tắt tất cả) |
 | `make api` | Chỉ Uvicorn dev (`--reload`) |
-| `make api-prod` | Gunicorn multi-worker (đọc `UVICORN_WORKERS` từ env) |
+| `make api-prod UVICORN_WORKERS=4` | Gunicorn multi-worker |
 | `make frontend` | Chỉ Next.js dev server |
 | `make worker` | 1 ARQ worker |
 | `make scaler` | ARQ auto-scaling worker pool |
@@ -278,7 +275,6 @@ VISION_BASE_URL=http://127.0.0.1:11434/v1/
 | `make health` | Probe `/config/validate` + `/on/api/auth/status` |
 | `make test` | `pytest -q` (full — cần Postgres + ES) |
 | `make test-fast` | `pytest` minus `tests/ontology` + `tests/ingestion` (no Postgres) |
-| `make bench-ingest` | Benchmark ingest pipeline |
 | `make cost-reset` | **S1** — clear in-memory LLM cost ledger |
 | `make dashboard-open` | **S1** — open `/cost` dashboard in browser |
 | `make clean` | Xoá `.cache`, `__pycache__`, `.next` |
@@ -404,7 +400,7 @@ make vision-pull               # pulls llava:13b vào agentrag-ollama
 
 Nginx config: `deploy/nginx.conf` (proxy `/on/*`, `/admin`, `/images/*`, `/chat`, `/ingest`, ... → API; còn lại → Next.js).
 
-Multi-worker: set `UVICORN_WORKERS=4` trong `.env` (dùng cho `make api-prod` hoặc Dockerfile CMD).
+Multi-worker: `make api-prod UVICORN_WORKERS=4`. Docker image luôn chạy 4 worker (`Dockerfile` CMD).
 
 ### Ingest tài liệu
 
@@ -462,7 +458,7 @@ OLLAMA_BASE_URL=http://127.0.0.1:11434/v1/
 
 ```env
 EMBEDDING_PROVIDER=ollama             # ollama | openai | gemini | hf_inference
-EMBEDDING_MODEL=nomic-embed-text      # use bge-m3 via TEI (below) for best VN quality
+EMBEDDING_MODEL=nomic-embed-text      # use agentrag-embed-v1 via TEI (below) for best VN quality
 EMBEDDING_BASE_URL=                   # blank = OLLAMA_BASE_URL
 ```
 
@@ -470,7 +466,6 @@ EMBEDDING_BASE_URL=                   # blank = OLLAMA_BASE_URL
 |---|---|---|
 | **Ollama (default)** | `EMBEDDING_PROVIDER=ollama`, `EMBEDDING_MODEL=nomic-embed-text` | Free local, 768-dim, stable. ⚠ Ollama's `bge-m3` GGUF can emit NaN at batch scale — serve bge-m3 via TEI instead. |
 | **TEI — finetuned agentrag-embed-v1 (best quality, `make serve-embed`)** | `EMBEDDING_PROVIDER=openai`, `EMBEDDING_MODEL` is ignored by TEI (dummy value), `EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1/` | GPU server pulling `dung6903/agentrag-embed-v1` from HF Hub, 768-dim, MEAN pooling, tuned on AgentRag VN-medical data. |
-| **TEI — bge-m3 (stock quality, root compose)** | `docker compose up -d tei` → `EMBEDDING_PROVIDER=openai`, `EMBEDDING_MODEL=BAAI/bge-m3`, `EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1/` | Local GPU server, 1024-dim, strong VN, no finetune. |
 | **Cloud** | `EMBEDDING_PROVIDER=gemini` (or `hf_inference`) + key | No local GPU. |
 
 **TEI (Text Embeddings Inference) — finetuned embedding (recommended):**
@@ -482,7 +477,6 @@ make stop-embed
 
 - Serves `dung6903/agentrag-embed-v1` (the finetuned e5 model) straight from HF Hub — no local `models/` checkout needed. First start pulls ~1.1 GB into the `tei_hf_cache` Docker volume, which then survives restarts.
 - CPU-only boxes: `docker compose -f deploy/tei.compose.yml --profile cpu up -d` runs the `tei-cpu` service instead, serving `BAAI/bge-m3` (no GPU required).
-- **TEI (bge-m3), stock quality:** the root `docker-compose.yml` `tei` service (started with plain `docker compose up -d`, no profile) pulls `BAAI/bge-m3` from HF Hub the same way — also no local model dir needed.
 - **Blackwell GPUs (RTX 50xx, compute cap sm_120):** pinned TEI images are sm_80-only and fail with `Runtime compute cap 120 is not compatible`. The compose defaults to `text-embeddings-inference:cuda-1.9` (all-arch PTX: runs on sm_120 and older GPUs, but JIT-compiles for ~4-5 min per start on sm_120). On RTX 50xx set `TEI_IMAGE=ghcr.io/huggingface/text-embeddings-inference:120-1.9` in `.env` (native build, ready in ~35 s). Do not use `cuda-latest`: the 2026-04 build fails with `CUDA_ERROR_NO_DEVICE` on Windows driver 621 / WSL and silently serves on CPU.
 - TEI ignores the bearer key, so `OPENAI_API_KEY` holding a DeepSeek key is harmless.
 - **Switching embed model changes the vector dimension** (agentrag-embed-v1 / e5 768-dim vs bge-m3 1024-dim vs nomic 768-dim) → delete + re-ingest the index.
@@ -561,12 +555,7 @@ MessageSignals chips, TraceDialog, RAPTOR/contextual citation hovers, cost chart
 - **RAPTOR** (`RAPTOR_ENABLED`) — lớp tóm tắt đa tầng (cluster + summarize đệ
   quy), node `node_level>=1` nằm trong cùng index. Cần re-ingest.
 - **CRAG critique** (`CRAG_ENABLED`) — node kiểm tra grounding/relevance sau
-  answer, re-retrieve sửa lỗi có giới hạn (`AGENT_CRITIQUE_MAX_RETRIES`); kèm
-  multi-hop chaining (`AGENT_MULTIHOP_ENABLED`).
-- **Adaptive routing** (`ADAPTIVE_ROUTING_ENABLED`) — câu hỏi đơn giản, một
-  domain, độ tự tin cao → fast-path bỏ qua vòng lặp agent (giảm latency).
-- **Semantic cache** (`SEMANTIC_CACHE_ENABLED`) — cache kết quả retrieval theo
-  độ tương đồng embedding (chỉ cho truy vấn không filter).
+  answer, re-retrieve sửa lỗi có giới hạn (`AGENT_CRITIQUE_MAX_RETRIES`).
 
 ### 5.6 LLM Routing & Cost Tracking
 
@@ -657,8 +646,7 @@ share one venv. So the agent dumps eval rows in the app venv, and RAGAS scores
 them in an isolated env.
 
 ```bash
-# once, if no golden set
-python scripts/eval/generate_dataset.py achievement-system
+# The golden set is data/eval/<title>.json (see src/agentrag/eval/dataset.py).
 
 # STEP 1 (app venv): run agent → rows JSON. No extra deps.
 python scripts/eval/run_ragas.py achievement-system --limit 5
@@ -754,9 +742,8 @@ AGENT_PLAN_MAX_SUBQUERIES=4
 **Orchestrator** — single backend: `GraphAgentService` (LangGraph `StateGraph`,
 nodes: validate → memory → chitchat_check → {chitchat_answer | semantic_plan} →
 bootstrap → decide ⇄ tool_exec → assemble → answer → critique →
-{ground | corrective_retrieve}) with `InMemorySaver` checkpoint. Each turn's
-state is persisted by `thread_id = conversation_id` → resume from any node,
-inspect state via `_GRAPH.aget_state(config)`. Self-critique is the `critique`
+{ground | corrective_retrieve}). No checkpointer: each turn starts from its own
+input, and history comes from the saved conversation. Self-critique is the `critique`
 node (active when `CRAG_ENABLED=true`); on a failed grounding check it loops
 through `corrective_retrieve` up to `AGENT_CRITIQUE_MAX_RETRIES` times before
 grounding.
@@ -791,7 +778,7 @@ PDF_OCR_LANG=vie+eng
 PDF_OCR_MIN_TEXT_CHARS=50
 PDF_OCR_DPI=300
 PDF_OCR_VISION_FALLBACK=true     # tier-3 escalation when Tesseract output still thin
-PDF_OCR_VISION_THRESHOLD=30
+PDF_OCR_VISION_THRESHOLD=250
 ```
 
 ```env
@@ -836,8 +823,8 @@ Knowledge base chia theo **hệ cơ quan × chuyên khoa lâm sàng** với shar
 ontology + cross-domain federation. Mọi chunk được gắn `system_tag`
 (15 hệ: `tim_mach`, `ho_hap`, `tieu_hoa`, …) và `specialty_tag`
 (14 chuyên khoa: `noi`, `ngoai`, `san`, …). Mỗi câu hỏi đi qua
-`DomainRouter` (SLM, JSON-only) chấm điểm domain rồi `FederatedRetriever`
-truy hồi top-1 (confidence ≥ 0.7) hoặc top-K khi mơ hồ.
+`DomainRouter` (SLM, JSON-only) chấm điểm domain rồi bộ lọc của lượt chat
+giữ top-1 (confidence ≥ 0.7) hoặc top-K khi mơ hồ.
 
 ```env
 TAGGING_ENABLED=true
@@ -886,6 +873,9 @@ Chi tiết kiến trúc: xem `src/agentrag/ontology/README.md`.
 ---
 
 ## 6. API Reference
+
+Với `AUTH_ENABLED=true` (mặc định), mọi route trừ `/health` và đăng nhập cần header
+`-H "Authorization: Bearer $TOKEN"`; các ví dụ bên dưới lược bỏ nó.
 
 ### `GET /config/validate`
 ```bash
@@ -1156,6 +1146,9 @@ python scaler.py
 | `graph_ingest` | POST /ingest/folder (async mode) | Parse → chunk → extract StructMem → index |
 | `consolidate` | Sau graph_ingest khi chunks ≥ threshold | Cross-chunk synthesis |
 | `chat_memory` | Sau mỗi chat turn (CHAT_STRUCTMEM_ENABLED) | Extract + index chat memory entries |
+| `upload_ingest` | Upload từ UI (`POST /sources`) | Parse → chunk → embed → index một tài liệu |
+| `vision_extract` | Tài liệu có ảnh (VISION_INGEST_MODE=async) | Mô tả ảnh bằng Vision LLM → thêm segment |
+| `enrich_segments` | Sau upload khi bật Contextual Retrieval / RAPTOR | Bổ sung ngữ cảnh cho chunk, viết lại tại chỗ |
 
 ### Auto-scaler logic
 
@@ -1465,28 +1458,12 @@ Nếu cả `AUTH_ENABLED=false` và `OPEN_NOTEBOOK_PASSWORD` được set, middl
 
 ---
 
-## 18. Security Policy
-
-```python
-registry.load_from_list([{
-    "document_title": "internal_report",
-    "denied_section_prefixes": ["Confidential/", "HR/"],
-    "denied_section_patterns": [".*salary.*"],
-    "max_results": 5,
-}])
-```
-
-Áp dụng tại `SecurityService.filter_tool_results()` sau mỗi retrieval step.
-
----
-
 ## 19. Benchmark & Kiểm thử
 
 ```bash
-python3 scripts/benchmark_ingest.py data/test_docs/SYSTEM_DESIGN.md
-python3 scripts/benchmark_ingest.py data/test_docs/SYSTEM_DESIGN.md --embed
-python3 scripts/benchmark_retrieval.py data/benchmarks/retrieval_baseline.json --top-k 5
-python3 scripts/benchmark_agent.py data/benchmarks/agent_baseline.json --repeat 1
+make test-fast                                   # unit + integration tests
+uv run python scripts/eval/run_benchmark.py --help   # answer quality, needs the live stack
+uv run python scripts/eval/oracle_probe.py --help    # which stage loses the gold passage
 ```
 
 **Kiểm tra nhanh:**
@@ -1608,15 +1585,9 @@ AgentRag/
     │   ├── llm.py                       # AgentLLM (multi-provider)
     │   └── tools.py                     # Tool registry + executor
     │
-    ├── agents/                          # Multi-agent workers
-    │   ├── data_agent.py
-    │   ├── insight_agent.py
-    │   └── report_agent.py
-    │
     ├── chat/                            # Conversation + Chat StructMem
     │   ├── history.py                   # ConversationStore (Valkey + PG)
     │   ├── structmem.py                 # ChatMemoryService (dual-perspective)
-    │   └── memory_jobs.py               # ChatMemoryJob dataclass
     │
     ├── cli/                             # CLI (Typer + Rich)
     │   ├── app.py                       # CLI main entry
@@ -1640,7 +1611,6 @@ AgentRag/
     │
     ├── mcp/                             # Model Context Protocol server
     │   ├── app.py                       # FastMCP tools (search)
-    │   └── server.py                    # MCPServer wrapper
     │
     ├── retrieval/
     │   ├── elasticsearch_retriever.py   # Hybrid search (BM25+kNN+StructMem)
@@ -1677,7 +1647,7 @@ AgentRag/
     │   └── routers/                     # notebooks, sources, chat, notes, search, config
     │
     ├── database/                        # ORM models + AsyncSessionLocal
-    ├── common/                          # StageTracer, SecurityPolicy
+    ├── common/                          # tracing clients, ingest progress
     └── health/                          # Provider health checks
 ```
 

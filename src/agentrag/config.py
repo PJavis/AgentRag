@@ -1,4 +1,3 @@
-# src/pam/config.py
 import re
 from pathlib import Path
 from typing import Literal
@@ -120,9 +119,10 @@ class Settings(BaseSettings):
     RETRIEVAL_RRF_K: int = 60
     RETRIEVAL_RERANK_ENABLED: bool = False
 
-    #: PROBE-ONLY (throwaway, 2026-07-24). When True, PDFParser appends each page's
-    #: detected tables as GFM markdown, gated on table_quality.is_safe_to_markdown.
-    #: Arm B of the table-data probe. Delete with table_quality.py. Default OFF.
+    #: When True, PDFParser appends each page's detected tables as GFM markdown,
+    #: gated on table_quality.is_safe_to_markdown. Shipped on 2026-09-07: a corpus
+    #: ingested with it loses its tables if it is re-ingested with this off
+    #: (docs/eval/table_arm_b_rollout_2026-09-06.md).
     PDF_PRESERVE_TABLES: bool = False
     RETRIEVAL_RERANK_TOP_N: int = 20
     # local_cross_encoder: bge-reranker-v2-m3 on CPU/GPU (free, no API). Default.
@@ -478,7 +478,6 @@ class Settings(BaseSettings):
     ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE: bool = False
 
     # Worker concurrency (for uvicorn / gunicorn)
-    UVICORN_WORKERS: int = 1
 
     def __repr_args__(self):
         # Mask credentials wherever the object is printed (repr/str, pytest and

@@ -28,7 +28,7 @@ one, name the artefact that would differ if it were lying, and look at it.
 ## Before you start
 
 - [ ] `.venv/bin/python scripts/ops/stack_monitor.py` is OK (see the `agentrag-stack-monitor` skill for triage). Rerank on CPU makes every timing meaningless.
-- [ ] Re-ingest planned? Check the DeepSeek balance in that output: one pass is ~4.6k contextualize calls. Run ingest **in-process on the host** (has tesseract; gunicorn kills HTTP ingest at 120 s).
+- [ ] Re-ingest planned? Check the DeepSeek balance in that output: one pass is ~4.6k contextualize calls. Run ingest **in-process on the host** (has tesseract; gunicorn kills HTTP ingest at 600 s in Docker, 30 s with `make api-prod`).
 - [ ] Back up what you are about to rewrite (corpus text per document) so you can diff afterwards.
 
 ## While changing code

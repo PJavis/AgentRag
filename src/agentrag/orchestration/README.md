@@ -5,15 +5,8 @@ This module holds the **routers/planners that decide WHERE to send a query** bef
 retrieval runs. Today it contains a single concern: `DomainRouter`, an SLM-driven
 classifier that maps a free-text Vietnamese medical query to a set of body
 **systems** (e.g. `tim_mach`, `ho_hap`) and clinical **specialties** (e.g. `noi`,
-`cap_cuu`). The Reasoning Plane calls `DomainRouter.classify(query)` and forwards the
-picks as `system_override` / `specialty_override` filters into retrieval, so search
-can be federated/narrowed to the right medical domain (S5 federated retrieval).
-
-## Plane
-**Reasoning Plane.** It owns a prompt (`SYSTEM_PROMPT`) and makes an LLM decision
-about routing — it never does the IO of filtering/searching itself. It calls the
-Execution Plane (`LLMGateway`) to run the classification, then hands the decision
-back to the caller, who translates it into retrieval filters.
+`cap_cuu`). `adapter/routers/chat.py` calls `DomainRouter.classify(query)` and stores the
+picks as the domain filter of the turn, so search is narrowed to that field.
 
 ## Key files
 | File | Responsibility |
@@ -43,13 +36,7 @@ from src.agentrag.services.container import get_container
 route = await get_container().domain_router.classify(query)
 ```
 
-(`container.py::domain_router` is a lazy property — note the property itself
-comments that this is a Reasoning-Plane service that merely *lives* in the
-container for single-instance reuse.)
-
-The legacy/back-compat path is `FederatedRetriever(router=DomainRouter())` in
-`retrieval/federated.py`, which auto-routes internally — but only when an explicit
-router is injected (kept for tests + legacy entry points; cold in normal S4 flow).
+(`container.py::domain_router` is a lazy property: one instance per process.)
 
 ## Data flow
 **Inputs:** a raw user query string.
@@ -74,8 +61,8 @@ router is injected (kept for tests + legacy entry points; cold in normal S4 flow
   true. The UI `domain_filter` override always wins over the router. The picks are
   translated into `{"system": route.systems[0], "specialties": route.specialties}`.
 
-**Downstream:** the picks become `system_override` / `specialty_override` kwargs to
-`RetrievalService` / `FederatedRetriever`, which apply them as ES filter clauses.
+**Downstream:** `set_domain_filter()` keeps the picks for the turn;
+`AgentTools._current_filters()` turns them into ES filter clauses.
 
 ## Config
 Read from `src/agentrag/config.py` (`settings.*`):
@@ -84,7 +71,7 @@ Read from `src/agentrag/config.py` (`settings.*`):
 |---|---|---|
 | `DOMAIN_ROUTER_CONFIDENCE_THRESHOLD` | `0.7` | At/above this confidence, collapse to the single top-1 system. |
 | `DOMAIN_ROUTER_TOP_K` | `3` | Max systems (when below threshold) and max specialties returned. |
-| `DOMAIN_FILTER_ENABLED` | `True` | Gates whether callers (`chat.py`, `FederatedRetriever`) invoke routing at all. Read by callers, **not** by `DomainRouter` itself. |
+| `DOMAIN_FILTER_ENABLED` | `True` | Gates whether `chat.py` invokes routing at all. Read by the caller, **not** by `DomainRouter` itself. |
 
 Routing model selection is governed indirectly by `LLM_ROUTING_ENABLED` +
 `LLM_TASK_MODEL_MAP` via the `task="domain_router"` tag (see `services/llm_gateway.py`).
@@ -104,7 +91,4 @@ Routing model selection is governed indirectly by `LLM_ROUTING_ENABLED` +
   than expecting reliable probabilities.
 - **Top-1 vs top-K asymmetry:** the threshold collapses *systems* to a single pick,
   but specialties are always returned up to `top_k` regardless of confidence.
-- **`DomainRoute.raw` carries the full payload** for debugging, but `out["domain_route"]`
-  surfaced for the UI signal (built in `FederatedRetriever.search` and read in
-  `agent/graph_service.py` to populate `domain_route`) only includes
-  `{systems, specialties, confidence}` — not `raw`.
+- **`DomainRoute.raw` carries the full payload** for debugging.

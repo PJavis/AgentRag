@@ -4,7 +4,7 @@
 
 Quản lý **background jobs** qua [ARQ](https://arq-docs.helpmanual.io/) (Async Redis
 Queue). Module này không chứa business logic — nó chỉ là **runtime glue**: định nghĩa
-4 task functions (mỗi loại job một hàm), giữ một ARQ Redis pool singleton để API process
+6 task functions (mỗi loại job một hàm), giữ một ARQ Redis pool singleton để API process
 enqueue jobs, và khai báo `WorkerSettings` cho `arq` CLI khởi động worker process. Jobs
 được persist trong Redis nên survive process restart và có thể chạy song song trên nhiều
 worker processes. Logic thật nằm ở các module downstream (`graph.*`, `chat.structmem`).

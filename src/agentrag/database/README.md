@@ -9,9 +9,8 @@ session từ đây để đọc/ghi trạng thái persistent. This is the single
 truth for the relational schema; it does NOT contain business logic.
 
 ## Plane
-**Infrastructure.** Đây là tầng IO thuần (raw DB primitives) mà cả Reasoning
-Plane lẫn Execution Plane dùng tới. Bản thân module không tham gia DI
-`ServiceContainer` — nó được import trực tiếp như một singleton process-wide
+**Infrastructure.** Đây là tầng IO thuần (raw DB primitives) dùng khắp nơi,
+import trực tiếp như một singleton process-wide
 (`engine` + `AsyncSessionLocal` được tạo một lần khi module load).
 
 ## Key files
@@ -22,8 +21,7 @@ Plane lẫn Execution Plane dùng tới. Bản thân module không tham gia DI
 | `models.py` | Định nghĩa các ORM model cốt lõi: `User`, `Project`, `Document`, `Segment`, `SyncLog`, `Conversation`, `ChatMessage`, `EventLog`. |
 
 ## Public interface
-Truy cập bằng **import trực tiếp** (không qua `ServiceContainer`, không qua
-Protocol trong `services/protocols.py`):
+Truy cập bằng **import trực tiếp**:
 
 ```python
 from src.agentrag.database import AsyncSessionLocal, engine, Base
@@ -62,7 +60,7 @@ Inputs (callers mở session): ingestion (`ingestion/pipeline.py`,
 auth (`adapter/auth_service.py`), API routers (`adapter/routers/*` —
 chat/sources/notebooks/insights/transformations), ontology resolver
 (`ontology/resolver.py`), upload dedupe (`adapter/upload_dedupe.py`), activity
-log (`observability/activity.py`), storage (`services/storage_service.py`).
+log (`observability/activity.py`).
 
 Flow: caller `async with AsyncSessionLocal()` → đọc/ghi các model trong
 `models.py` → Postgres. Module này phụ thuộc downstream chỉ vào
@@ -107,8 +105,8 @@ Schema thay đổi (qua Alembic), KHÔNG phải logic trong module này:
   mang `node_level` / `context_text` (RAPTOR / Contextual Retrieval), và
   `timings_ms.critique` (CRAG). Module này chỉ **lưu** các trường JSON đó nguyên
   trạng — không sinh, không validate. Các flag default-OFF gating những tính
-  năng ấy nằm ở module sinh ra chúng (`agent/`, `ingestion/`,
-  `services/semantic_cache.py`), không nằm ở đây.
+  năng ấy nằm ở module sinh ra chúng (`agent/`, `ingestion/`),
+  không nằm ở đây.
 
 ## Gotchas
 - **Alembic là nguồn sự thật của schema, không phải `create_all`.** Bảng được
@@ -130,8 +128,5 @@ Schema thay đổi (qua Alembic), KHÔNG phải logic trong module này:
 - `engine` là singleton process-wide tạo lúc import; với multi-worker
   (`UVICORN_WORKERS > 1`) mỗi worker có pool riêng — đừng giả định một connection
   pool dùng chung giữa các process.
-- Tên file header còn ghi `src/pam/...` (di sản đổi tên dự án PAM → AgentRag);
-  package thật là `src.agentrag.database`. Chỉ là comment lạc hậu, không ảnh
-  hưởng runtime.
 - `Conversation`/`Document`/`EventLog` có `user_id` nullable — code đọc phải chịu
   được NULL (bản ghi tạo trước khi auth được bật).

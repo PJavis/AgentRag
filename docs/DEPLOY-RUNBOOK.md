@@ -5,7 +5,8 @@ verified, deploy steps, worker autoscaling).
 
 ## 1. Services & compose profiles
 
-Infra (always on): `postgres` (+pgvector), `elasticsearch`, `valkey`, `tei` (embeddings).
+Infra (always on): `postgres`, `elasticsearch`, `valkey`, `tei-rerank`. Embeddings run separately:
+`make serve-embed`, or the `bundled-tei` profile below.
 Profiled services (`docker compose --profile <p> up -d`):
 
 | Profile | Services | Use |
@@ -23,8 +24,8 @@ A full self-host: `--profile app --profile edge --profile local-llm` (+ `observa
 - LLM key: `DEEPSEEK_API_KEY` (committed default stack) or `GEMINI_API_KEY` (cloud alt).
 - Ollama models if self-hosting: `ollama pull llama3.2:3b` (orchestration) + the embedding
   model. **Reranker gotcha:** `RETRIEVAL_RERANK_BACKEND=local_cross_encoder` +
-  `RETRIEVAL_RERANK_MODEL=dengcao/bge-reranker-v2-m3` — the ONLY backend that emits the
-  `rerank_score` powering abstain/floor safety; startup guards an API model-name here.
+  `RETRIEVAL_RERANK_MODEL=dengcao/bge-reranker-v2-m3` (or the `tei` backend, which serves the same
+  model) — other backends do not emit the `rerank_score` powering abstain/floor safety; startup guards an API model-name here.
 
 ## 3. First deploy
 
@@ -49,7 +50,7 @@ Migrations are the schema source of truth (never rely on the `create_all` startu
 | Doc-scope filter | `DOMAIN_FILTER_ENABLED` | retrieval | answers stay within allowed docs |
 | **PHI trace gate** | `OBSERVABILITY_CAPTURE_CONTENT=false` (default) | `common/langfuse_client.py` | Redacts prompts and answers in Langfuse and Phoenix. Run the live check in `docs/ops/langfuse-observability.md` before enabling either on PHI data |
 | **Prompt-injection defense** | (always on) | `ANTI_INJECTION_RULE` in `agent/service.py` | retrieved doc content is treated as data, not instructions |
-| **Right-to-delete** | (always on, auth-gated) | `DELETE /chat/account` → `adapter/account_deletion.py` | authed user wipes their documents (with original files), chats, chat memory, feedback and activity; their old token → `401`; anonymous/legacy → `403`. Notebooks and notes have no owner and stay |
+| **Right-to-delete** | (always on, auth-gated) | `DELETE /on/api/chat/account` → `adapter/account_deletion.py` | authed user wipes their documents (with original files), chats, chat memory, feedback and activity; their old token → `401`; anonymous/legacy → `403`. Notebooks and notes have no owner and stay |
 
 **Hardening checklist before exposing publicly:**
 - Keep `AUTH_ENABLED=true`; set `AUTH_ALLOW_SIGNUP=false` after creating accounts if closed.

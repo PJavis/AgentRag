@@ -1,4 +1,3 @@
-# src/pam/ingestion/pipeline.py
 from __future__ import annotations
 
 import hashlib
@@ -507,7 +506,7 @@ async def ingest_folder(
             else:
                 timings["elasticsearch_ms"] = 0.0
 
-            skip_graph = (
+            skip_graph = not settings.STRUCTMEM_ENABLED or (
                 settings.STRUCTMEM_SKIP_SPREADSHEETS and source_type in _EXCEL_SOURCE_TYPES
             )
             try:

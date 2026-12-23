@@ -1,6 +1,6 @@
-"""Table-quality gate + deterministic markdown rendering for the table-data probe.
+"""Table-quality gate + deterministic markdown rendering for PDF tables.
 
-PROBE-SCOPED (2026-08-02) — delete together with `PDF_PRESERVE_TABLES`.
+Started as a probe (2026-08-02), in use since 2026-09-07 behind `PDF_PRESERVE_TABLES`.
 
 Why this exists: PyMuPDF's `page.find_tables()` fires on any bordered layout
 box, not only on data grids. Measured on the real corpus (29 unique PDFs,

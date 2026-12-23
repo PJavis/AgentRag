@@ -1,4 +1,3 @@
-# src/pam/ingestion/stores/postgres_store.py
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError

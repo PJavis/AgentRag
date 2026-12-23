@@ -9,7 +9,7 @@ trên prompt. Đây là các "one-shot generators" cho UI (notebook summary, min
 
 ## Plane
 **Hybrid (chủ yếu Execution).** Hai service là IO worker stateless: ES read + LLM call + (mindmap)
-cache. Chúng KHÔNG nằm trong `ServiceContainer` và KHÔNG được type qua `services/protocols.py` —
+cache. Chúng KHÔNG nằm trong `ServiceContainer`;
 chúng tự instantiate `ElasticsearchStore()` + `LLMGateway()` trực tiếp (giống `AgentTools` instantiate
 retriever trực tiếp, một boundary leak đã biết). Phần "reasoning" duy nhất nằm trong các system prompt
 hard-coded (template y khoa, hướng dẫn văn phong) — không có classify/route động ở runtime.

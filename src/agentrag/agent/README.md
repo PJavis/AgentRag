@@ -10,20 +10,11 @@ cuối kèm citations. Đây là "bộ não" quyết định *WHAT to do* —
 nó không tự gọi IO mà điều phối các execution-plane services. Có cả blocking
 (`GraphAgentService.chat`) và streaming SSE (`chat_stream`).
 
-## Plane
-
-**Reasoning Plane.** Module này sở hữu state machine (LangGraph), prompts,
-decision loops và branching. Nó KHÔNG khởi tạo concrete IO classes — mọi
-execution service được lấy qua `ServiceContainer.get_container()` trong
-`AgentService.__init__`. (Ngoại lệ tồn dư: `agent/tools.py::AgentTools` vẫn
-`new ElasticsearchRetriever()` trực tiếp — boundary leak đã ghi nhận trong
-`ARCHITECTURE.md`.)
-
 ## Key files
 
 | File | Class / Function | Responsibility |
 |---|---|---|
-| `graph_service.py` | `GraphAgentService`, 13-node `StateGraph` | **Orchestrator chính.** LangGraph state machine wiring các phase; mỗi node gọi helper trên `_INNER = AgentService()`. Resumable per `thread_id = conversation_id` (InMemorySaver). |
+| `graph_service.py` | `GraphAgentService`, 13-node `StateGraph` | **Orchestrator chính.** LangGraph state machine wiring các phase; mỗi node gọi helper trên `_INNER = AgentService()`. Không có checkpointer: mỗi lượt bắt đầu từ input của nó. |
 | `service.py` | `AgentService` | Helper container — security/knowledge + các pha `_decide`/`_answer`/`_plan_subqueries`/`_critique`/`_build_packed_citations`. Cũng có `chat_stream` (đường streaming SSE riêng, không qua graph). |
 | `context.py` | `ContextAssembler`, `_lost_in_middle_reorder` | Dedup → rank → token-budget trim → global rerank → citation-pack context trước khi đưa vào LLM. |
 | `llm.py` | `AgentLLM` | Wrapper `AsyncOpenAI` (OpenAI-compatible). Resolve backend/provider, json/text/stream/multimodal responses, sticky model fallback. |
@@ -45,8 +36,8 @@ result = await agent.chat(question, document_title, chat_history,
 
 - `GraphAgentService.chat(...) -> dict` — blocking. Trả về `answer`, `citations`,
   `tool_trace`, `reasoning_path`, `highlights`, `timings_ms`,
-  `context` (= packed_context, cho RAGAS eval), và 3 UI signals
-  `semantic_cache_hit` / `retrieval_mode` / `domain_route` (xem `_message_signals`).
+  `context` (= packed_context, cho RAGAS eval), và 2 UI signals
+  `retrieval_mode` / `domain_route` (xem `_message_signals`).
 - `GraphAgentService.chat_stream(...) -> AsyncIterator[str]` — SSE. **Chưa
   port sang graph**; nó delegate thẳng tới `AgentService.chat_stream` (loop
   thủ công). Events: `status` / `token` / `done` / `error`.
@@ -118,7 +109,6 @@ chỉ áp lên **bản prompt**, packed_context trả về vẫn giữ relevance
 | `CRAG_MIN_HITS` | `1` | Số passage tối thiểu để coi là đủ context |
 | `CRAG_GROUNDING_ENABLED` | `true` | Critique fail nếu thiếu citation / answer mơ hồ |
 | `AGENT_CRITIQUE_MAX_RETRIES` | `1` | Số lần corrective_retrieve tối đa |
-| `AGENT_MULTIHOP_ENABLED` | `false` | Sub-queries chạy tuần tự + chain snippet hop trước |
 | `AGENT_PROVIDER` / `AGENT_MODEL` / `AGENT_TEMPERATURE` / `AGENT_BASE_URL` | (fallback `EXTRACTION_*`) | Backend cho `AgentLLM` |
 | `LLM_FALLBACK_MODEL` | `qwen2.5:7b-instruct` | Sticky fallback khi model 404 |
 | `LLM_OLLAMA_NUM_CTX` | `32768` | num_ctx ép cho Ollama base URL (11434) |
@@ -134,12 +124,9 @@ Tất cả default-OFF trừ khi ghi rõ. Branch `feat/ragas-langfuse-reranker`:
   call**. Nếu fail → `corrective_retrieve` (step-back query rewrite → re-retrieve
   → re-answer), loop về critique tới `AGENT_CRITIQUE_MAX_RETRIES`. `timings_ms.critique`
   surface verdict latency cho UI.
-- **Multi-hop chaining** (`AGENT_MULTIHOP_ENABLED`). Trong `bootstrap`, sub-queries
-  chạy tuần tự; `_chain_query` seed mỗi hop bằng top snippet của hop trước
-  ("Bối cảnh: …\n\nCâu hỏi: …"). Khi OFF → fan-out song song qua `asyncio.gather`.
 - **UI-signal shim.** `_build_packed_citations` / `ContextAssembler._stage_citation_pack`
   carry `node_level` (RAPTOR layer) + `context_text` (Contextual Retrieval prefix).
-  `_message_signals` derive `semantic_cache_hit` / `retrieval_mode` / `domain_route`
+  `_message_signals` derive `retrieval_mode` / `domain_route`
   từ tool_trace cho UI chips.
 
 > **Lưu ý:** các flag `AGENT_SELF_CRITIQUE_*` trong README cũ **đã bị bỏ** — pha
@@ -156,8 +143,7 @@ Tất cả default-OFF trừ khi ghi rõ. Branch `feat/ragas-langfuse-reranker`:
   `AgentService.chat_stream` vẫn còn loop thủ công (không qua graph, không CRAG)
   nhưng **không** còn là đường public — factory trả về `GraphAgentService`.
 - **`GraphAgentService` tái dùng một instance toàn cục** `_INNER = AgentService()`
-  + một `_GRAPH` compiled. State pickle qua InMemorySaver nên `seen_calls` được
-  serialize thành list (không phải set).
+  + một `_GRAPH` compiled.
 - **Verbose/summary follow-up rewrite.** `GraphAgentService.chat` viết lại câu
   hỏi ngắn kiểu "viết dài hơn được không?" bằng cách prepend câu hỏi user gần
   nhất (`effective_question`) — nếu không retrieval miss sạch. Câu trả về vẫn là
@@ -173,8 +159,7 @@ Tất cả default-OFF trừ khi ghi rõ. Branch `feat/ragas-langfuse-reranker`:
   (`{"summary": …}`, `{"search_results": […]}`, hoặc decide-shape). `_find_answer_field`
   walk cây để cứu; cuối cùng synthesize câu "chưa tìm được…" để UI không hiện
   bubble rỗng.
-- **`AgentTools` là boundary leak.** Tự `new ElasticsearchRetriever()` thay vì lấy
-  từ container; đọc `domain_filter` + document scope qua ContextVar
+- **`AgentTools`** đọc `domain_filter` + document scope qua ContextVar
   (`retrieval.context`), không qua tham số.
 - **Coverage diversity trong trim.** `ContextAssembler._stage_rank_trim` cap ≤ 3
   chunk / (document, page/section) bucket ở pass đầu rồi backfill — tránh dồn hết

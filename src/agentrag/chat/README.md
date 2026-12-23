@@ -17,14 +17,12 @@ lưu trữ bền vững (PG + Redis) khỏi reasoning của agent.
   prompts + LLM extraction/synthesis (Reasoning) vừa tự gọi IO (ES, embedder, LLM client)
   trực tiếp — KHÔNG đi qua `ServiceContainer`. Giống `KnowledgeService`, đây là một
   reasoning-service tự-chứa, không phải worker thuần.
-- `memory_jobs.py` chỉ là một dataclass payload (Infrastructure).
 
 ## Key files
 | File | Responsibility |
 |---|---|
 | `history.py` | `ConversationStore` — CRUD conversations + messages. Two-tier: Redis cache (TTL) trước, PostgreSQL là source of truth. |
 | `structmem.py` | `ChatMemoryService` — dual-perspective extraction (factual + relational), cross-turn consolidation/synthesis, semantic retrieve. Tự quản ES index + embedder + LLM client. |
-| `memory_jobs.py` | `ChatMemoryJob` — frozen dataclass mô tả payload của ARQ `chat_memory` job. Hiện **chưa có caller** (worker nhận kwargs trực tiếp); giữ làm typed contract. |
 
 ## Public interface
 
@@ -129,8 +127,6 @@ Tất cả từ `src/agentrag/config.py` (`settings.*`):
   `agentrag_memory_chat` với discriminator `kind`. `CHAT_MEMORY_SYNTHESIS_INDEX` không
   còn tồn tại.
 - **`CHAT_STRUCTMEM_ENABLED` mặc định `True`** (không phải off). Tắt phải set explicit.
-- **`ChatMemoryJob` hiện chưa được dùng** — ARQ `chat_memory` worker nhận kwargs rời, không
-  nhận dataclass. Dataclass giữ làm typed contract; nếu thêm enqueue site, cân nhắc dùng nó.
 - **`ChatMemoryService` tự gọi IO, KHÔNG qua `ServiceContainer`** — đây là boundary leak có
   chủ đích (tương tự `KnowledgeService`). Test mock bằng patch ES/LLM/embedder trực tiếp,
   không qua `container.override(...)`.

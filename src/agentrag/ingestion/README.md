@@ -10,7 +10,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 *trước khi* embedding/indexing.
 
 ## Plane
-**Execution Plane** — Infrastructure IO worker. Module này parse/chunk/embed/index;
+IO worker. Module này parse/chunk/embed/index;
 không có vòng lặp reasoning, không có prompt-branching quyết định. Ngoại lệ đáng
 chú ý: `contextualizer.py` và `raptor.py` *gọi LLM* (`LLMGateway.text_response`) để
 sinh context/summary, nhưng đó là enrichment phụ trợ cố định trên đường ingest, không
@@ -25,7 +25,6 @@ LLM).
 | `raptor.py` | WS2 RAPTOR — cluster embeddings + summarize đệ quy → summary nodes |
 | `section_tagger.py` | S5 — gán `system_tag` / `specialty_tag` / `canonical_terms` cho chunk |
 | `connectors/folder.py` | `FolderConnector` — quét đệ quy, map extension → `source_type`, tính `content_hash` |
-| `connectors/markdown.py` | `MarkdownConnector` — legacy, chỉ quét `.md` |
 | `parsers/pdf_parser.py` | `PDFParser` — page-aware (PyMuPDF) + Tesseract/vision OCR escalation; page markers; `extract_images()` |
 | `parsers/markitdown_parser.py` | `MarkItDownParser` — DOCX/PPTX/HTML → Markdown (không có page info) |
 | `parsers/excel_parser.py` | `ExcelParser` — XLSX/XLS/CSV → markdown table hoặc CSV-for-SQL |
@@ -191,5 +190,3 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   field `kind` lúc query, không phải index riêng.
 - **Chunk < 80 chars bị drop** ở lớp search (loại heading-only như "## API"). Threshold
   này chỉ áp cho `chunks_search`, không áp `chunks_graph`.
-- **`connectors/markdown.py` (`MarkdownConnector`) là legacy** — pipeline dùng
-  `FolderConnector` (đa định dạng). Giữ lại cho back-compat.

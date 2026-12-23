@@ -932,7 +932,7 @@ class AgentService:
             "answer in it — do NOT say the document has no information just because the "
             "evidence comes from image descriptions. Translate to Vietnamese when needed. "
             "You MAY perform simple arithmetic (×, ÷, +, −) on numeric values explicitly stated in the context; "
-            "show the calculation briefly (e.g. '10 × 3000 = 30,000 gold')."
+            "show the calculation briefly (e.g. '15 mg/kg × 20 kg = 300 mg')."
         )
         history_view = self.summarize_history(chat_history, limit=10)
         # When verbose follow-up and ChatStructMem suppressed the slidng window,

@@ -17,7 +17,7 @@ Exit 0 = OK, 1 = WARN, 2 = FAIL. Run it from the host (it reads the host `.env`,
 the same one `make api` uses). Use `--chat` before a demo or eval, not in a loop:
 each run writes a "stack_monitor smoke" conversation and spends one answer call.
 
-`/health/providers` (what `make health` hits) only opens TCP sockets. This script
+`/health/providers` only opens TCP sockets. This script
 does a real embed, a real rerank, reads Ollama's model list, the DeepSeek balance,
 and with `--chat` validates the `/chat` **payload** — `/chat` returns errors with
 HTTP 200.
@@ -32,7 +32,7 @@ investigating anything.
 | `elasticsearch ... yellow nodes=1` | **Benign** — script already reports OK | Single-node dev cluster cannot place replicas. |
 | `tei-device WARN ... on CPU` | **Real, high impact** | TEI could not see the GPU. Compose still says Healthy (TEI images have no healthcheck). CPU rerank = ~35-49 s per turn vs ~0.4 s. `docker restart` of the container alone did NOT fix it on 2026-11-08 (Ollama on the same daemon had CUDA). Try restarting Docker Desktop / `wsl --shutdown`, then re-run. |
 | `tei-rerank FAIL Connection reset` right after start | Usually **warming up** | Port is open, model still loading. On CPU this takes minutes. Re-run after a minute; if `tei-device` is WARN, that is the real problem. |
-| `tei-embed dim=` not 768 | **Real, silent corruption** | Index holds 768-dim e5-FT vectors. `docker-compose.yml`'s own `tei` service serves `BAAI/bge-m3` (1024) under the SAME container name `agentrag-tei` — start TEI with `make serve-embed` (deploy/tei.compose.yml), never let bare compose create it. |
+| `tei-embed dim=` not 768 | **Real, silent corruption** | Index holds 768-dim e5-FT vectors. Another model is being served on :8080. Start TEI with `make serve-embed` (deploy/tei.compose.yml), or the `bundled-tei` profile of `docker-compose.yml`, which serves the same e5-FT model. |
 | `tei-rerank FAIL scores outside [0,1]` | **Real** | Raw logits. Relevance floor `RETRIEVAL_RELEVANCE_MIN_PROB` assumes probabilities since #23; every turn would gate wrongly.  Note: this probes TEI directly — an app-side double sigmoid (the #23 bug) is NOT visible here; the reranker unit tests cover that. |
 | `deepseek-balance WARN < 2.00` | **Real before ingest**, fine for chat | One full re-ingest is ~4.6k calls (~$1 per ~700). A 402 takes chat down too. Top up before any ingest. |
 | `deepseek-balance FAIL is_available=false` | **Real, chat down** | Every answer call 402s. |
@@ -46,9 +46,7 @@ investigating anything.
 
 ## Starting the stack (the way that works)
 
-Bare `make docker-up` collides with the deploy TEI container (`Conflict. The container
-name "/agentrag-tei" is already in use`) and, worse, would serve the wrong model if
-that container were gone. Instead:
+`make docker-up` does not start the embedding server. Start that first:
 
 ```bash
 make serve-embed                                                     # e5-FT TEI on :8080

@@ -116,6 +116,8 @@ def test_spreadsheets_skip_structmem_extraction():
     # 1,163 extract calls for one workbook; the doc goes straight to done.
     src = inspect.getsource(pipeline.ingest_folder)
     assert "settings.STRUCTMEM_SKIP_SPREADSHEETS and source_type in _EXCEL_SOURCE_TYPES" in src
+    # STRUCTMEM_ENABLED=false used to change nothing here.
+    assert "skip_graph = not settings.STRUCTMEM_ENABLED or (" in src
     assert 'if mode == "async" and not skip_graph:' in src
     assert src.index("if skip_graph:") < src.index('elif mode == "sync":')
 

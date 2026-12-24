@@ -12,7 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.database.models import Document, Project, Segment, User
@@ -164,6 +164,45 @@ async def test_duplicate_rows_are_merged_but_another_users_document_is_not(db, i
         assert await s.get(Document, twin_id) is None
         assert await s.get(Document, foreign_id) is not None
         assert await _links(s, keep) == ({notebook}, {"Ghi trên bản sao"})
+
+
+@pytest.mark.parametrize("theirs", ["another text", "the new version already", "never read"])
+async def test_the_document_of_the_folder_is_updated_not_the_one_of_a_user(db, ingest, theirs):
+    """Uploads used to be stored under the bare file name too, so a user's document can
+    have the source_id of a file in the folder, and can be the older one of the two."""
+    text = ingest.new if theirs == "the new version already" else (
+        f"Bệnh án của tôi: đang dùng metformin 500 mg mỗi ngày, chức năng thận bình thường. [{ingest.source_id}]")
+    own_id = uuid.UUID((await ingest(text))["document_id"])
+    async with db() as s:
+        own = await s.get(Document, own_id)
+        owner = User(email=f"{uuid.uuid4()}@t.test")
+        shared = Document(project_id=own.project_id, source_type="markdown", source_id=ingest.source_id,
+                          title="Phác đồ metformin", content_hash="older", graph_status="done")
+        s.add_all([owner, shared])
+        await s.flush()
+        own.user_id, own.title = owner.id, "Của tôi"
+        if theirs == "never read":
+            own.graph_status = "pending"
+            await s.execute(delete(Segment).where(Segment.document_id == own_id))
+        s.add(Segment(document_id=shared.id, content=ingest.old, content_hash="old", segment_type="text",
+                      position=0, version=1))
+        await s.commit()
+    before = [(str(own_id), text)]
+    FakeES.rows, FakeES.titles = [*before, (str(shared.id), ingest.old)], set()
+
+    reports = [await ingest(ingest.new), await ingest(ingest.new)]
+
+    assert [(r["status"], r["document_id"]) for r in reports] == [
+        ("ingested", str(shared.id)), ("skipped", str(shared.id))]
+    # The name is also sent to the model that writes the context of each passage.
+    assert {r["title"] for r in reports} == {"Phác đồ metformin"}
+    assert FakeES.rows == [*before, (str(shared.id), ingest.new)]
+    assert FakeES.titles == {"Phác đồ metformin"}
+    async with db() as s:
+        own = await s.get(Document, own_id)
+        assert (own.user_id, own.title) == (owner.id, "Của tôi")
+        kept = (await s.execute(select(Segment.content).where(Segment.document_id == own_id))).scalars().all()
+        assert kept == ([] if theirs == "never read" else [text])
 
 
 async def test_the_dedupe_tool_keeps_insights_written_on_the_dropped_copy(db, ingest, tmp_path):

@@ -181,7 +181,9 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   chưa có segment, tạo trước bởi `/sources` upload) hoặc doc `"failed"` → được
   populate/reset thay vì tạo mới. Doc `done`/`done_partial` mà không có segment nào (scan không
   mô tả được) cũng được ingest lại, trừ khi job `vision_extract` của nó còn chờ hoặc đang chạy. Hash khác → cập nhật
-  document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment.
+  document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment. Upload cũ cũng dùng
+  tên file trần làm `source_id`: nếu nhiều dòng trùng `source_id` thì file trong thư mục là dòng
+  không có owner, document của người dùng để yên.
 - **Mỗi file chỉ một ingest tại một thời điểm.** `ingest_folder` giữ `ingest_lock(source_id)` từ trước
   khi hỏi "file có đổi không" đến khi document có trạng thái cuối của lần chạy đó. Ingest thứ hai của
   cùng file chờ, rồi thấy file không đổi → `skipped`, không parse hay trả tiền lần nữa. Lock nằm trên

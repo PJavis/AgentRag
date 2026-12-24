@@ -20,6 +20,14 @@ class PostgresStore:
         return doc.graph_status in ("done", "done_partial") and not await self._has_segments(session, doc.id)
 
     @staticmethod
+    def _prefer_shared(docs: List) -> List:
+        """Of the rows with one source_id: those without an owner, if there are any.
+
+        Uploads used to be stored under the bare file name too, so a user's document can
+        have the source_id of a file in the folder. It is not the document of that file."""
+        return [d for d in docs if getattr(d, "user_id", None) is None] or docs
+
+    @staticmethod
     async def _repopulate(session: AsyncSession, doc, doc_data: Dict, chunks: List[Dict]) -> None:
         """Give an existing row this version's content. The row keeps its id, so
         its owner, notebook links, insights, chats and stored citations stay."""
@@ -53,11 +61,11 @@ class PostgresStore:
 
         `pictures_waiting(document id, content hash)`: will its pictures still be described?
         A scan without text is "done" long before."""
-        docs = (await session.execute(
+        docs = self._prefer_shared((await session.execute(
             select(Document)
             .where(Document.source_id == doc_data["source_id"])
             .order_by(Document.created_at, Document.id)
-        )).scalars().all()
+        )).scalars().all())
         if any(d.graph_status in ("pending", "parsing") for d in docs):
             return None  # an upload, or a run that was cut off: save_document_and_segments decides
         same = next((d for d in docs if d.content_hash == doc_data["content_hash"]), None)
@@ -102,7 +110,8 @@ class PostgresStore:
             else:
                 stmt = stmt.where(Document.id == document_id)
             result = await session.execute(stmt)
-            existing_docs = result.scalars().all()  # Dùng .all() thay vì .scalar_one_or_none()
+            # Dùng .all() thay vì .scalar_one_or_none()
+            existing_docs = self._prefer_shared(result.scalars().all())
             if document_id is not None and not existing_docs:
                 await session.rollback()
                 return document_id, "deleted"

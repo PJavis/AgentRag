@@ -163,6 +163,7 @@ async def _kept_title(session: Any, doc: dict[str, Any]) -> str | None:
         select(Document.title)
         .where(Document.source_id == doc["source_id"])
         .order_by(
+            Document.user_id.is_(None).desc(),
             Document.graph_status.in_(("pending", "parsing")).desc(),
             (Document.content_hash == doc["content_hash"]).desc(),
             Document.created_at,

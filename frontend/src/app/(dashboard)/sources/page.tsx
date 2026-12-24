@@ -28,7 +28,9 @@ export default function SourcesPage() {
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [sortBy, setSortBy] = useState<'created' | 'updated'>('updated')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
-  const { sources, isLoading, error, hasNextPage, isFetchingNextPage, fetchNextPage } = useAllSources(sortBy, sortOrder)
+  const {
+    sources, isLoading, error, hasNextPage, isFetching, isFetchingNextPage, fetchNextPage, refetch,
+  } = useAllSources(sortBy, sortOrder)
   const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; source: SourceListResponse | null }>({
     open: false,
     source: null
@@ -44,12 +46,11 @@ export default function SourcesPage() {
 
   // Client-side filter over loaded sources. Search filters by title + URL.
   const visible = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    // File names from a Mac have their accents as letters of their own.
+    const plain = (text?: string | null) => (text || '').normalize('NFC').toLowerCase()
+    const q = plain(search.trim())
     if (!q) return sources
-    return sources.filter(s =>
-      (s.title || '').toLowerCase().includes(q) ||
-      (s.asset?.url || '').toLowerCase().includes(q)
-    )
+    return sources.filter(s => plain(s.title).includes(q) || plain(s.asset?.url).includes(q))
   }, [sources, search])
 
   const allVisibleSelected = visible.length > 0 && visible.every(s => selectedIds.has(s.id))
@@ -81,11 +82,16 @@ export default function SourcesPage() {
   const loadMore = () => {
     const list = scrollContainerRef.current
     const nearEnd = list && list.scrollHeight - list.scrollTop - list.clientHeight < 200
-    if ((nearEnd || search.trim()) && hasNextPage && !isFetchingNextPage) fetchNextPage()
+    if ((nearEnd || search.trim()) && hasNextPage && !isFetchingNextPage && !error) fetchNextPage()
   }
-  useEffect(() => {
-    if (!error) loadMore()
-  })
+  useEffect(loadMore)
+
+  // After an error, once more what is here; the next page follows by itself.
+  const tryAgain = () => refetch({ cancelRefetch: false })
+  const changeSearch = (text: string) => {
+    setSearch(text)
+    if (error) tryAgain()
+  }
 
   useEffect(() => {
     // Not while somebody types: rows arrive then, too.
@@ -204,7 +210,7 @@ export default function SourcesPage() {
   const deleteSources = async (ids: string[]) => {
     const results = await Promise.allSettled(ids.map((id) => sourcesApi.delete(id)))
     const gone = new Set(ids.filter((_, i) => results[i].status === 'fulfilled'))
-    await queryClient.invalidateQueries({ queryKey: ['sources'] })
+    queryClient.invalidateQueries({ queryKey: ['sources'] })
     setSelectedIds((prev) => new Set([...prev].filter((id) => !gone.has(id))))
 
     const refused = results.find((r) => r.status === 'rejected')
@@ -218,17 +224,14 @@ export default function SourcesPage() {
     })
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteDialog.source) return
-    await deleteSources([deleteDialog.source.id])
-    setDeleteDialog({ open: false, source: null })
+  const handleDeleteConfirm = () => {
+    if (deleteDialog.source) deleteSources([deleteDialog.source.id])
   }
 
   const handleBulkDeleteConfirm = async () => {
     setBulkDeleting(true)
     await deleteSources([...selectedIds])
     setBulkDeleting(false)
-    setBulkDeleteOpen(false)
   }
 
   if (isLoading) {
@@ -279,14 +282,14 @@ export default function SourcesPage() {
             <Input
               ref={searchRef}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => changeSearch(e.target.value)}
               placeholder={t('common.search')}
               className="pl-9 pr-9"
             />
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch('')}
+                onClick={() => changeSearch('')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
                 <X className="h-4 w-4" />
@@ -302,6 +305,7 @@ export default function SourcesPage() {
             <Button
               variant="destructive"
               size="sm"
+              disabled={bulkDeleting}
               onClick={() => setBulkDeleteOpen(true)}
             >
               <Trash2 className="h-4 w-4 mr-2" />
@@ -436,13 +440,20 @@ export default function SourcesPage() {
                   </td>
                 </tr>
               ))}
-              {isFetchingNextPage && (
+              {(isFetchingNextPage || error) && (
                 <tr>
                   <td colSpan={7} className="h-16 text-center">
-                    <div className="flex items-center justify-center">
-                      <LoadingSpinner />
-                      <span className="ml-2 text-muted-foreground">{t('sources.loadingMore')}</span>
-                    </div>
+                    {isFetching ? (
+                      <div className="flex items-center justify-center">
+                        <LoadingSpinner />
+                        <span className="ml-2 text-muted-foreground">{t('sources.loadingMore')}</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center gap-3">
+                        <span className="text-red-500">{t('sources.failedToLoad')}</span>
+                        <Button variant="outline" size="sm" onClick={tryAgain}>{t('common.retry')}</Button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
@@ -466,7 +477,7 @@ export default function SourcesPage() {
         onOpenChange={setBulkDeleteOpen}
         title={t('sources.delete')}
         description={t('sources.deleteConfirmWithTitle').replace('{title}', `${selectedIds.size} ${t('common.selected')}`)}
-        confirmText={bulkDeleting ? t('common.loading') : t('common.delete')}
+        confirmText={t('common.delete')}
         confirmVariant="destructive"
         onConfirm={handleBulkDeleteConfirm}
       />

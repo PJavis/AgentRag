@@ -7,7 +7,7 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { CreateSourceRequest, SourceListResponse } from '@/lib/types/api'
 
-const PAGE_SIZE = 30
+const PAGE_SIZE = 100
 
 export function useSources(notebookId?: string) {
   return useQuery({
@@ -45,13 +45,19 @@ function useSourcePages(queryKey: QueryKey, which: Parameters<typeof sourcesApi.
     () => query.data?.pages.flatMap(page => page.sources) ?? [],
     [query.data?.pages]
   )
+  const { isRefetching } = query
 
   return {
     sources,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isFetchingNextPage: query.isFetchingNextPage,
     hasNextPage: query.hasNextPage,
-    fetchNextPage: query.fetchNextPage,
+    // After a reload that is under way, not instead of it: the old rows would stay.
+    fetchNextPage: async () => {
+      const { error } = await query.fetchNextPage({ cancelRefetch: false })
+      if (isRefetching && !error) await query.fetchNextPage({ cancelRefetch: false })
+    },
     refetch: query.refetch,
     error: query.error,
   }

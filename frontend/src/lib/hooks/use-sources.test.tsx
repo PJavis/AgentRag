@@ -28,3 +28,22 @@ it('asks for the list again while a document is being read, one request for all 
   await act(() => vi.advanceTimersByTimeAsync(60_000))
   expect(list.mock.calls.length).toBe(asked)
 })
+
+it('loads the next page after a reload that is under way, not instead of it', async () => {
+  const stored = sources(...Array(150).fill('completed'))
+  list.mockImplementation(({ limit, offset }) => {
+    const rows = stored.slice(offset, offset + limit)
+    return new Promise((resolve) => setTimeout(() => resolve(rows), 100))
+  })
+  const { result } = renderHook(() => useNotebookSources('n'), { wrapper })
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  await wait(200)
+  expect(result.current.sources).toHaveLength(100)
+
+  stored.shift() // somebody deletes one, and the reader comes back to the page
+  void result.current.refetch()
+  await wait(50)
+  void result.current.fetchNextPage() // at the end of the list
+  await wait(300)
+  expect(result.current.sources.map((s) => s.id)).toEqual(stored.map((s) => s.id))
+})

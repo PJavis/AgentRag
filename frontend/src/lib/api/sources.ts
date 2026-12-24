@@ -61,7 +61,8 @@ export const sourcesApi = {
   },
 
   delete: async (id: string) => {
-    await apiClient.delete(`/sources/${id}`)
+    // One that somebody else has deleted meanwhile is gone as well.
+    await apiClient.delete(`/sources/${id}`, { validateStatus: (s) => (s >= 200 && s < 300) || s === 404 })
   },
 
   retry: async (id: string) => {

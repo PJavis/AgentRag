@@ -55,16 +55,16 @@ class PostgresStore:
     async def unchanged_document(
         self, session: AsyncSession, doc_data: Dict,
         pictures_waiting: Callable[[uuid.UUID, str], Awaitable[bool]],
+        document_id: uuid.UUID | None = None,
     ) -> uuid.UUID | None:
         """The document this file is already stored as, when saving it would answer
         "skipped". Asked before the file is parsed, contextualized and embedded.
 
         `pictures_waiting(document id, content hash)`: will its pictures still be described?
-        A scan without text is "done" long before."""
+        A scan without text is "done" long before. `document_id`: as in `save_document_and_segments`."""
+        which = Document.id == document_id if document_id else Document.source_id == doc_data["source_id"]
         docs = self._prefer_shared((await session.execute(
-            select(Document)
-            .where(Document.source_id == doc_data["source_id"])
-            .order_by(Document.created_at, Document.id)
+            select(Document).where(which).order_by(Document.created_at, Document.id)
         )).scalars().all())
         if any(d.graph_status in ("pending", "parsing") for d in docs):
             return None  # an upload, or a run that was cut off: save_document_and_segments decides

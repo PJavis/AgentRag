@@ -224,6 +224,26 @@ async def test_the_document_of_the_folder_is_updated_not_the_one_of_a_user(db, i
         assert kept == ([] if theirs == "never read" else [text])
 
 
+async def test_retry_of_an_old_upload_reads_that_upload(db, ingest, tmp_path):
+    """It has the name and the content of a file in the folder. "Unchanged" was said of the
+    document of the folder, and the upload stayed "processing"."""
+    shared = await ingest(ingest.old)
+    async with db() as s:
+        doc = await s.get(Document, uuid.UUID(shared["document_id"]))
+        owner = User(email=f"{uuid.uuid4()}@t.test")
+        s.add(owner)
+        await s.flush()
+        theirs = Document(project_id=doc.project_id, user_id=owner.id, title="Metformin", source_type=doc.source_type,
+                          source_id=doc.source_id, content_hash=doc.content_hash, graph_status="pending")
+        s.add(theirs)
+        await s.commit()
+
+    run = await pipeline.ingest_folder(str(tmp_path / "docs"), skip_content_duplicates=False, document_id=str(theirs.id))
+
+    assert [(d["status"], d["document_id"]) for d in run["documents"]] == [("ingested", str(theirs.id))]
+    assert (str(theirs.id), ingest.old) in FakeES.rows
+
+
 async def test_the_dedupe_tool_keeps_insights_written_on_the_dropped_copy(db, ingest, tmp_path):
     first = await ingest(ingest.old)
     keep = first["document_id"]

@@ -344,7 +344,9 @@ async def ingest_folder(
                                 doc["source_id"], dup_of)
                     return
 
-            unchanged = await pg_store.unchanged_document(session, doc, _pictures_waiting)
+            unchanged = await pg_store.unchanged_document(
+                session, doc, _pictures_waiting, uuid.UUID(document_id) if document_id else None)
+            await session.rollback()  # reading the file can take an hour: not inside a transaction
             if unchanged:
                 report["status"] = "skipped"
                 report["document_id"] = str(unchanged)

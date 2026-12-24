@@ -29,12 +29,14 @@ async def _passages(db, source_id: str) -> list[str]:
             .where(Document.source_id == source_id)))
 
 
-async def _locks(db) -> list[tuple[str, bool]]:
-    """(state of the connection, does it have the lock) of every ingest lock in this database."""
+async def _locks(db, source_id: str) -> list[tuple[str, bool]]:
+    """(state of the connection, does it have the lock) of all that ask for the lock of this file."""
     async with db() as s:
         return [tuple(r) for r in await s.execute(text(
             "SELECT a.state, l.granted FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
-            "WHERE l.locktype = 'advisory' AND a.datname = current_database() ORDER BY l.granted DESC"))]
+            "WHERE l.locktype = 'advisory' AND a.datname = current_database() "
+            "AND (l.classid::bigint << 32 | l.objid::bigint) = hashtextextended(:name, 0) ORDER BY l.granted DESC"),
+            {"name": f"ingest:{source_id}"})]
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -68,21 +70,30 @@ async def test_a_file_sent_twice_is_read_and_stored_once(db, ingest, monkeypatch
 
 async def test_the_lock_is_free_again_when_an_ingest_is_cancelled(db, ingest, monkeypatch):  # noqa: F811
     reading = asyncio.Event()
+    sessions, in_transaction = [], []
+
+    def _session():
+        sessions.append(db())
+        return sessions[-1]
 
     class _Endless(_Embedder):
         async def embed(self, _texts):
+            in_transaction.extend(s for s in sessions if s.in_transaction())
             reading.set()
             await asyncio.sleep(60)
 
+    monkeypatch.setattr(pipeline, "AsyncSessionLocal", _session)
     monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Endless())
     first = asyncio.create_task(ingest(ingest.new))
     await reading.wait()
     second = asyncio.create_task(ingest(ingest.new))
-    while len(await _locks(db)) < 2:
-        await asyncio.sleep(0.02)
+    async with asyncio.timeout(10):
+        while len(await _locks(db, ingest.source_id)) < 2:
+            await asyncio.sleep(0.02)
     # Open for as long as the ingest takes, but not in a transaction: Postgres can be set
     # up to end a session that sits in one, and the lock would go with it.
-    assert await _locks(db) == [("idle", True), ("active", False)]
+    assert await _locks(db, ingest.source_id) == [("idle", True), ("active", False)]
+    assert in_transaction == []
     async with ingest_lock(ingest.source_id, wait=False) as free, ingest_lock("another file", wait=False) as other:
         assert (free, other) == (False, True)
 
@@ -94,7 +105,7 @@ async def test_the_lock_is_free_again_when_an_ingest_is_cancelled(db, ingest, mo
     monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Embedder())
     assert (await asyncio.wait_for(ingest(ingest.new), 5))["status"] == "ingested"
     async with asyncio.timeout(5):
-        while await _locks(db):  # Postgres notices a closed connection a moment later
+        while await _locks(db, ingest.source_id):  # Postgres notices a closed connection a moment later
             await asyncio.sleep(0.02)
 
 

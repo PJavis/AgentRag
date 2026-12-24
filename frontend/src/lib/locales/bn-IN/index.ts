@@ -218,7 +218,6 @@ export const bnIN = {
     deleteConfirmWithTitle: "আপনি কি নিশ্চিত \"{title}\" মুছে ফেলতে চান?",
     sourceQueued: "উৎস কিউ করা হয়েছে",
     sourceQueuedDesc: "ব্যাকগ্রাউন্ড প্রক্রিয়াকরণের জন্য উৎস জমা দেওয়া হয়েছে। আপনি উৎসের তালিকায় অগ্রগতি পর্যবেক্ষণ করতে পারেন।",
-    sourceAddedSuccess: "উৎস সফলভাবে যোগ করা হয়েছে",
     failedToAddSource: "উৎস যোগ করতে ব্যর্থ",
     sourceDeletedSuccess: "উৎস সফলভাবে মুছে ফেলা হয়েছে",
     failedToDeleteSource: "উৎস মুছে ফেলতে ব্যর্থ",

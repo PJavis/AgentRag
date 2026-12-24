@@ -202,7 +202,6 @@ export function AddSourceDialog({
       notebooks: selectedNotebooks,
       title: data.title,
       ...(data.type === 'text' ? { content: data.content } : { file }),
-      async_processing: true,
     }
 
     await createSource.mutateAsync(createRequest)
@@ -230,7 +229,6 @@ export function AddSourceDialog({
           type: 'upload',
           notebooks: selectedNotebooks,
           file,
-          async_processing: true,
         }
         await createSource.mutateAsync(createRequest)
         results.success++

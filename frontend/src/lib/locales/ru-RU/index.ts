@@ -218,7 +218,6 @@ export const ruRU = {
     deleteConfirmWithTitle: "Вы уверены, что хотите удалить «{title}»?",
     sourceQueued: "Источник в очереди",
     sourceQueuedDesc: "Источник отправлен на фоновую обработку. Отслеживайте прогресс в списке источников.",
-    sourceAddedSuccess: "Источник успешно добавлен",
     failedToAddSource: "Не удалось добавить источник",
     sourceDeletedSuccess: "Источник успешно удалён",
     failedToDeleteSource: "Не удалось удалить источник",

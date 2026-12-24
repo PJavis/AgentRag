@@ -218,7 +218,6 @@ export const viVN = {
     deleteConfirmWithTitle: "Bạn có chắc muốn xóa \"{title}\"?",
     sourceQueued: "Đã đưa vào hàng đợi",
     sourceQueuedDesc: "Tài liệu sẽ được xử lý ở chế độ nền. Bạn có thể theo dõi tiến độ trong danh sách tài liệu.",
-    sourceAddedSuccess: "Đã thêm tài liệu",
     failedToAddSource: "Không thêm được tài liệu",
     sourceDeletedSuccess: "Đã xóa tài liệu",
     failedToDeleteSource: "Không xóa được tài liệu",

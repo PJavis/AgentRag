@@ -218,7 +218,6 @@ export const itIT = {
     deleteConfirmWithTitle: "Sei sicuro di voler eliminare \"{title}\"?",
     sourceQueued: "Fonte in coda",
     sourceQueuedDesc: "Fonte inviata per l'elaborazione in background. Puoi monitorare il progresso nella lista fonti.",
-    sourceAddedSuccess: "Fonte aggiunta con successo",
     failedToAddSource: "Impossibile aggiungere la fonte",
     sourceDeletedSuccess: "Fonte eliminata con successo",
     failedToDeleteSource: "Impossibile eliminare la fonte",

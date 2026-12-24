@@ -24,5 +24,5 @@ it('sends the title with the text', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /done/i }))
 
   await vi.waitFor(() => expect(create).toHaveBeenCalledWith(
-    { type: 'text', content: 'Metformin', title: 'Phác đồ', notebooks: ['n'], async_processing: true }))
+    { type: 'text', content: 'Metformin', title: 'Phác đồ', notebooks: ['n'] }))
 })

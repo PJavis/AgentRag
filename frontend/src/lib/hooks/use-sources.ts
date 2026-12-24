@@ -5,7 +5,7 @@ import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import { CreateSourceRequest, SourceResponse, SourceListResponse } from '@/lib/types/api'
+import { CreateSourceRequest, SourceListResponse } from '@/lib/types/api'
 
 const PAGE_SIZE = 30
 
@@ -73,22 +73,13 @@ export function useCreateSource() {
 
   return useMutation({
     mutationFn: (data: CreateSourceRequest) => sourcesApi.create(data),
-    onSuccess: (_: SourceResponse, variables) => {
+    onSuccess: () => {
       // Every list of sources: those of its notebooks and the one with all of them.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
-
-      // Show different messages based on processing mode
-      if (variables.async_processing) {
-        toast({
-          title: t('sources.sourceQueued'),
-          description: t('sources.sourceQueuedDesc'),
-        })
-      } else {
-        toast({
-          title: t('common.success'),
-          description: t('sources.sourceAddedSuccess'),
-        })
-      }
+      toast({
+        title: t('sources.sourceQueued'),
+        description: t('sources.sourceQueuedDesc'),
+      })
     },
     onError: (error: unknown) => {
       toast({

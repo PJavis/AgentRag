@@ -218,7 +218,6 @@ export const ptBR = {
     deleteConfirmWithTitle: "Tem certeza que deseja excluir \"{title}\"?",
     sourceQueued: "Fonte Enfileirada",
     sourceQueuedDesc: "Fonte enviada para processamento em segundo plano. Você pode monitorar o progresso na lista de fontes.",
-    sourceAddedSuccess: "Fonte adicionada com sucesso",
     failedToAddSource: "Falha ao adicionar fonte",
     sourceDeletedSuccess: "Fonte excluída com sucesso",
     failedToDeleteSource: "Falha ao excluir fonte",

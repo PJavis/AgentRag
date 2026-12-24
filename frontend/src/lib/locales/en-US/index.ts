@@ -218,7 +218,6 @@ export const enUS = {
     deleteConfirmWithTitle: "Are you sure you want to delete \"{title}\"?",
     sourceQueued: "Source Queued",
     sourceQueuedDesc: "Source submitted for background processing. You can monitor progress in the sources list.",
-    sourceAddedSuccess: "Source added successfully",
     failedToAddSource: "Failed to add source",
     sourceDeletedSuccess: "Source deleted successfully",
     failedToDeleteSource: "Failed to delete source",

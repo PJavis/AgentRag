@@ -91,8 +91,6 @@ export interface CreateSourceRequest {
   type: 'upload' | 'text'
   content?: string
   title?: string
-  // New async processing support
-  async_processing?: boolean
 }
 
 export interface UpdateNoteRequest {

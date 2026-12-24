@@ -218,7 +218,6 @@ export const zhCN = {
     deleteConfirmWithTitle: "确定要删除 \"{title}\" 吗？",
     sourceQueued: "来源已加入队列",
     sourceQueuedDesc: "来源已提交进行后台处理。您可以在来源列表中监控进度。",
-    sourceAddedSuccess: "来源添加成功",
     failedToAddSource: "添加来源失败",
     sourceDeletedSuccess: "来源删除成功",
     failedToDeleteSource: "删除来源失败",

@@ -218,7 +218,6 @@ export const esES = {
     deleteConfirmWithTitle: "¿Estás seguro de que quieres eliminar \"{title}\"?",
     sourceQueued: "Fuente en cola",
     sourceQueuedDesc: "Fuente enviada para procesamiento en segundo plano. Puedes monitorear el progreso en la lista de fuentes.",
-    sourceAddedSuccess: "Fuente agregada exitosamente",
     failedToAddSource: "Error al agregar la fuente",
     sourceDeletedSuccess: "Fuente eliminada exitosamente",
     failedToDeleteSource: "Error al eliminar la fuente",

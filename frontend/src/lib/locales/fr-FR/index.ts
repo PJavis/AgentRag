@@ -218,7 +218,6 @@ export const frFR = {
     deleteConfirmWithTitle: "Êtes-vous sûr de vouloir supprimer \"{title}\" ?",
     sourceQueued: "Source mise en attente",
     sourceQueuedDesc: "Source soumise pour traitement en arrière-plan. Vous pouvez suivre la progression dans la liste des sources.",
-    sourceAddedSuccess: "Source ajoutée avec succès",
     failedToAddSource: "Échec de l'ajout de la source",
     sourceDeletedSuccess: "Source supprimée avec succès",
     failedToDeleteSource: "Échec de la suppression de la source",

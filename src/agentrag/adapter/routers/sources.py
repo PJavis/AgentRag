@@ -351,7 +351,6 @@ async def create_source(
     title: str = Form(None),
     url: str = Form(None),
     content: str = Form(None),
-    async_processing: bool = Form(False),
 ):
     """Upload a file. Returns a placeholder ASAP; ingest runs in background."""
     if file is None and content is None and url is None:

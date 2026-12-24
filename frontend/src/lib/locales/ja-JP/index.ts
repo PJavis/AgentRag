@@ -218,7 +218,6 @@ export const jaJP = {
     deleteConfirmWithTitle: "「{title}」を削除しますか？",
     sourceQueued: "ソースをキューに追加",
     sourceQueuedDesc: "ソースをバックグラウンド処理に送信しました。ソース一覧で進捗を確認できます。",
-    sourceAddedSuccess: "ソースを追加しました",
     failedToAddSource: "ソースの追加に失敗しました",
     sourceDeletedSuccess: "ソースを削除しました",
     failedToDeleteSource: "ソースの削除に失敗しました",

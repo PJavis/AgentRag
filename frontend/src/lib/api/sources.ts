@@ -50,9 +50,7 @@ export const sourcesApi = {
     if (dataWithFile.file instanceof File) {
       formData.append('file', dataWithFile.file)
     }
-    
-    formData.append('async_processing', String(data.async_processing ?? false))
-    
+
     const response = await apiClient.post<SourceResponse>('/sources', formData)
     return response.data
   },

@@ -58,7 +58,6 @@ const response = await sourcesApi.create({
   type: 'upload',
   file: fileObj,
   notebook_id: notebookId,
-  async_processing: true
 })
 
 // With auth token (auto-added by interceptor)

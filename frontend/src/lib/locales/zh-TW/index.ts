@@ -218,7 +218,6 @@ export const zhTW = {
     deleteConfirmWithTitle: "確定要刪除 \"{title}\" 嗎？",
     sourceQueued: "來源已加入隊列",
     sourceQueuedDesc: "來源已提交進行後台處理。您可以在來源列表中監控進度。",
-    sourceAddedSuccess: "來源新增成功",
     failedToAddSource: "新增來源失敗",
     sourceDeletedSuccess: "來源刪除成功",
     failedToDeleteSource: "刪除來源失敗",

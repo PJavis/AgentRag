@@ -16,6 +16,7 @@ interface ChatLikeMessage {
   reasoning_path?: string | null
   error?: string | null
   question?: string
+  source_ids?: string[] | null
 }
 
 export interface ChatFailure {
@@ -43,13 +44,13 @@ export function chatFailure(message: ChatLikeMessage): ChatFailure {
   return { failed: false, incomplete: message.reasoning_path === 'interrupted', detail: '', partial: '' }
 }
 
-/** The user question that produced the AI message at `index`, for Retry. */
-export function retryQuestionFor(messages: ChatLikeMessage[], index: number): string | null {
-  if (messages[index].question) return messages[index].question
-  for (let i = index - 1; i >= 0; i--) {
-    if (messages[i].type === 'human') return messages[i].content
-  }
-  return null
+/** What the AI message at `index` was to answer, for Retry, and from which
+ *  sources if the question named them (a quick summary). */
+export function retryQuestionFor(messages: ChatLikeMessage[], index: number) {
+  const failed = messages[index]
+  if (failed.question) return { text: failed.question, sourceIds: failed.source_ids ?? undefined }
+  const asked = messages.slice(0, index).findLast(m => m.type === 'human')
+  return asked ? { text: asked.content, sourceIds: asked.source_ids ?? undefined } : null
 }
 
 interface IdentifiedMessage {

@@ -63,6 +63,14 @@ it('asks again what the failed answer was about', () => {
   expect(ask).toHaveBeenCalledWith('Tóm tắt "b"', undefined, undefined, null, ['b'])
 })
 
+it('asks about the same sources again when the server has stored the failure', () => {
+  const ask = vi.fn()
+  const [question, answer] = turn({ content: '⚠️ Agent failed: busy', reasoning_path: 'error' })
+  show({ messages: [{ ...question, source_ids: ['b'] }, answer], onSendMessage: ask })
+  fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
+  expect(ask).toHaveBeenCalledWith(question.content, undefined, undefined, null, ['b'])
+})
+
 describe('the end of the conversation', () => {
   // The panel has no size while another tab of a phone is open.
   const resized: (() => void)[] = []

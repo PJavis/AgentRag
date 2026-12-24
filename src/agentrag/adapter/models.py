@@ -150,6 +150,7 @@ class ChatMessage(BaseModel):
     sql_query: str | None = None
     # B3 — NotebookLM-style follow-up suggestions
     follow_ups: list[str] | None = None
+    source_ids: list[str] | None = None  # of a question that names its sources; Retry asks them again
     timestamp: str | None = None
 
 

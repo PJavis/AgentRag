@@ -317,7 +317,7 @@ export function ChatPanel({
                     // affordances (feedback, save, follow-ups) of a real answer.
                     const showAnswerActions = !isActiveStream && !failure.failed && message.content.trim()
                     if (failure.failed && !isActiveStream) {
-                      const retryText = retryQuestionFor(messages, messageIndex)
+                      const retry = retryQuestionFor(messages, messageIndex)
                       return (
                         <div className="group space-y-2">
                           {failure.partial.trim() && (
@@ -339,7 +339,7 @@ export function ChatPanel({
                                 <p className="text-xs text-muted-foreground break-words">{failure.detail}</p>
                               )}
                             </div>
-                            {retryText && (
+                            {retry && (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -347,11 +347,11 @@ export function ChatPanel({
                                 disabled={isStreaming}
                                 onClick={() =>
                                   onSendMessage(
-                                    retryText,
+                                    retry.text,
                                     modelOverride,
                                     contextType === 'notebook' ? domainFilter : undefined,
                                     verbosity,
-                                    message.source_ids,
+                                    retry.sourceIds,
                                   )
                                 }
                               >

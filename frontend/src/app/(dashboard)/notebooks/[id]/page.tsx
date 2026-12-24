@@ -52,7 +52,7 @@ export default function NotebookPage() {
   const handleQuickSummary = (sourceId: string, sourceTitle: string) => {
     // Switch to chat tab on mobile so the user sees the answer appear.
     setMobileActiveTab('chat')
-    const text = t('chat.summaryRequest').replace('{title}', sourceTitle)
+    const text = t('chat.summaryRequest').replace('{title}', () => sourceTitle) // it may hold a "$&"
     setQuickSummaries(prev => prev.some(s => s.sourceId === sourceId) ? prev : [...prev, { sourceId, text }])
   }
 

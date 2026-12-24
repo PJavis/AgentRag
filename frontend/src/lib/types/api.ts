@@ -159,9 +159,10 @@ export interface SourceChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
-  /** Client-only, with `error`: what was asked, and about which sources, for Retry. */
+  /** Client-only, with `error`: what was asked, for Retry. */
   question?: string
-  source_ids?: string[]
+  /** Of a question that names its sources (a quick summary). */
+  source_ids?: string[] | null
 }
 
 export interface SourceChatSessionWithMessages extends SourceChatSession {
@@ -227,9 +228,10 @@ export interface NotebookChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
-  /** Client-only, with `error`: what was asked, and about which sources, for Retry. */
+  /** Client-only, with `error`: what was asked, for Retry. */
   question?: string
-  source_ids?: string[]
+  /** Of a question that names its sources (a quick summary). */
+  source_ids?: string[] | null
 }
 
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {

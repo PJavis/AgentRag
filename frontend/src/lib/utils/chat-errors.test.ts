@@ -42,12 +42,17 @@ describe('retryQuestionFor', () => {
   ]
 
   it('returns the question right before the failed answer', () => {
-    expect(retryQuestionFor(messages, 3)).toBe('câu 2')
+    expect(retryQuestionFor(messages, 3)).toEqual({ text: 'câu 2' })
+  })
+
+  it('returns the sources that a stored question names', () => {
+    const summary = { type: 'human' as const, content: 'tóm tắt', source_ids: ['a'] }
+    expect(retryQuestionFor([...messages, summary, messages[3]], 5)).toEqual({ text: 'tóm tắt', sourceIds: ['a'] })
   })
 
   it('returns the question that the failed answer carries', () => {
     const failed = { type: 'ai' as const, content: '', error: 'offline', question: 'câu 3' }
-    expect(retryQuestionFor([...messages, failed], 4)).toBe('câu 3')
+    expect(retryQuestionFor([...messages, failed], 4)).toEqual({ text: 'câu 3' })
   })
 
   it('returns null when there is no earlier question', () => {

@@ -15,7 +15,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 ## Important Patterns
 
 - **TanStack Query integration**: All data hooks use `useQuery`/`useMutation` with `QUERY_KEYS` for cache consistency
-- **Local turn**: `useNotebookChat` keeps the last question and its answer in state until the server's list has them; `messagesOnScreen` joins the two
+- **Local turn**: `useNotebookChat` keeps the last question of each conversation and its answer in `chat-turns-store` until the server's list has them; `messagesOnScreen` joins the two. Not in the component: an answer goes on, with Stop, while the reader is in another conversation or on another page
 - **Cache invalidation**: Broad invalidation of query keys on mutations (e.g., `['sources']` catches all source queries)
 - **Auto-refetch on return**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh

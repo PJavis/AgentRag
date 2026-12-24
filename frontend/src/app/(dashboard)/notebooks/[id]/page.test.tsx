@@ -65,6 +65,12 @@ it('hands quick summaries to the chat, one after the other and each source once'
   expect(next()).toBeUndefined()
 })
 
+it('names the source in a quick summary letter for letter', () => {
+  render(<NotebookPage />)
+  act(() => columns.sources.mock.lastCall![0].onQuickSummary('a', 'Ghi chép $& Aspirin $$.txt'))
+  expect(columns.chat.mock.lastCall![0].nextSummary.text).toBe('Summarize "Ghi chép $& Aspirin $$.txt"')
+})
+
 it('shows the chat after a quick summary on a phone', () => {
   render(<NotebookPage />)
   open(0)

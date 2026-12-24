@@ -178,3 +178,4 @@ async def test_a_question_that_is_asked_again_after_a_failure_stands_once(db, re
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as ui:
         messages = (await ui.get(f"/chat/sessions/{session}")).json()["messages"]
     assert [m["content"] for m in messages] == ["Liều?", "Liều?", "Trả lời", "Liều?", "Trả lời"]
+    assert [m["source_ids"] for m in messages] == [None, docs[:1], None, None, None]  # for Retry

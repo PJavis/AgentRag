@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useCallback, useEffect, useMemo } from 'react'
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, keepPreviousData, onlineManager } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -9,11 +9,11 @@ import { chatApi } from '@/lib/api/chat'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { getApiUrl } from '@/lib/config'
 import { useAuthStore } from '@/lib/stores/auth-store'
-import { messagesOnScreen, type ChatTurn } from '@/lib/utils/chat-turn'
+import { useChatTurnsStore, type NotebookTurn } from '@/lib/stores/chat-turns-store'
+import { messagesOnScreen } from '@/lib/utils/chat-turn'
 import {
   NotebookChatMessage,
   NotebookChatSession,
-  NotebookChatSessionWithMessages,
   CreateNotebookChatSessionRequest,
   UpdateNotebookChatSessionRequest,
   SendNotebookChatMessageRequest,
@@ -43,11 +43,10 @@ interface UseNotebookChatParams {
   contextSelections: Record<string, ContextMode>
 }
 
-interface LocalTurn extends ChatTurn<NotebookChatMessage> {
-  running: boolean
-  step: StreamingStep
-  /** Stop ends the request through it. It also tells this turn from a later one. */
-  controller: AbortController
+interface TurnHandle {
+  /** Does nothing any more once another turn has taken its place. */
+  update: (changes: Partial<NotebookTurn>) => void
+  signal: AbortSignal
 }
 
 const NO_MESSAGES: NotebookChatMessage[] = []
@@ -60,8 +59,11 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
-  // The last question and its answer, as far as the server does not have them.
-  const [turn, setTurn] = useState<LocalTurn | null>(null)
+  // Each conversation has its own: an answer that is written in one does not hold
+  // up another. With findLast a question that did not know its conversation yet
+  // comes before what was already running there.
+  const isHere = (t: NotebookTurn) => t.notebookId === notebookId && t.sessionId === currentSessionId
+  const turn = useChatTurnsStore(state => state.turns.findLast(isHere))
   // Pending model override for when user changes model before a session exists
   const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(null)
 
@@ -93,11 +95,10 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
   // Worked out from what the server has, never copied from it: a copy went back
   // to an older state whenever a request had ended.
   const messages = useMemo(
-    () => messagesOnScreen(serverMessages, turn, currentSessionId),
-    [serverMessages, turn, currentSessionId]
+    () => messagesOnScreen(serverMessages, isPlaceholderData ? undefined : turn),
+    [serverMessages, isPlaceholderData, turn]
   )
-  // An answer that is written in another conversation does not hold up this one.
-  const isSending = !!turn?.running && turn.sessionId === currentSessionId
+  const isSending = !!turn?.running
 
   // Auto-select most recent session when sessions are loaded
   useEffect(() => {
@@ -179,15 +180,12 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
   const reloadSession = (sessionId: string) =>
     queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebookChatSession(sessionId) })
 
-  // Puts a turn on screen. What it brings later goes through `update`, which
-  // does nothing any more once another turn has taken its place.
-  const startTurn = (bubbles: Partial<LocalTurn>) => {
-    // One answer at a time in a conversation. In another conversation it goes
-    // on, and whoever returns there finds what the server has of it.
+  // Puts a turn on screen. One at a time in a conversation.
+  const startTurn = (bubbles: Partial<NotebookTurn>): TurnHandle => {
     if (isSending) turn?.controller.abort()
-    else if (turn?.running && turn.sessionId) reloadSession(turn.sessionId)
     const controller = new AbortController()
-    setTurn({
+    const started: NotebookTurn = {
+      notebookId,
       sessionId: currentSessionId,
       // A question that failed goes: with Retry it would stand there twice.
       before: turn?.answer?.error ? serverMessages : messages,
@@ -195,22 +193,33 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       step: 'idle',
       controller,
       ...bubbles,
-    })
-    const update = (changes: Partial<LocalTurn>) =>
-      setTurn(now => (now?.controller === controller ? { ...now, ...changes } : now))
-    return { update, signal: controller.signal }
+    }
+    useChatTurnsStore.setState(({ turns }) => ({ turns: [...turns.filter(t => !isHere(t)), started] }))
+    return {
+      update: changes => useChatTurnsStore.setState(({ turns }) => ({
+        turns: turns.map(t => (t.controller === controller ? { ...t, ...changes } : t)),
+      })),
+      signal: controller.signal,
+    }
   }
 
   // The conversation a turn belongs to, opened if the notebook has none yet.
-  const openSession = async (question: string, update: (changes: Partial<LocalTurn>) => void) => {
+  const openSession = async (question: string, { update, signal }: TurnHandle) => {
+    // What is loaded already, else one request; Stop ends the waiting for it. Without a
+    // connection it would wait for that: the question is to fail at once, with Retry.
+    const load = <T,>(query: { queryKey: readonly unknown[]; queryFn: () => Promise<T> }) => {
+      const loaded = () => queryClient.getQueryData<T>(query.queryKey)
+      if (!onlineManager.isOnline()) return loaded()
+      return Promise.race([
+        queryClient.fetchQuery({ ...query, staleTime: Infinity, retry: false }).catch(loaded),
+        new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+      ])
+    }
     let sessionId = currentSessionId
     if (!sessionId) {
       // The list may still be on its way. Without it, a quick question would open
       // a conversation of its own next to the one it belongs to.
-      const existing = await queryClient
-        .fetchQuery({ ...sessionsQuery, staleTime: Infinity, retry: false })
-        .catch((): NotebookChatSession[] => [])
-      sessionId = existing[0]?.id ?? null
+      sessionId = (await load(sessionsQuery))?.[0]?.id ?? null
     }
     if (!sessionId) {
       const newSession = await chatApi.createSession({
@@ -230,10 +239,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
 
     // Loaded already, unless this is quick or the server got more than we know:
     // the text of a stopped answer, a question whose request broke.
-    const query = sessionQuery(sessionId)
-    const session = await queryClient
-      .fetchQuery({ ...query, staleTime: Infinity, retry: false })
-      .catch(() => queryClient.getQueryData<NotebookChatSessionWithMessages>(query.queryKey))
+    const session = await load(sessionQuery(sessionId))
     update({ known: new Set(session?.messages.map(m => m.id)) })
     return { sessionId, model: session?.model_override ?? undefined }
   }
@@ -241,16 +247,20 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
   // Send a message with an attached image — routes to /chat/with-image
   // (ad-hoc multimodal Q&A, no retrieval, vision LLM grounds on the bytes).
   const sendImageMessage = async (message: string, file: File) => {
-    const { update } = startTurn({ question: bubble('human', message || 'Mô tả hình này') })
+    const started = startTurn({ question: bubble('human', message || 'Mô tả hình này') })
+    const { update, signal } = started
     let sessionId: string | null = null
     try {
-      sessionId = (await openSession(message || file.name, update)).sessionId
+      sessionId = (await openSession(message || file.name, started)).sessionId
       const response = await chatApi.sendWithImage(sessionId, message, file)
       update({ answer: response?.messages?.at(-1) })
     } catch (err: unknown) {
-      console.error('sendImageMessage error', err)
-      toast.error(getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage'))
+      if (!signal.aborted) {
+        console.error('sendImageMessage error', err)
+        toast.error(getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage'))
+      }
     }
+    update({ ended: true })
     if (sessionId) await reloadSession(sessionId)
     update({ running: false })
   }
@@ -266,14 +276,15 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
     sourceIds?: string[]
   ) => {
     const answer = bubble('ai', '')
-    const { update, signal } = startTurn({ question: bubble('human', message), answer, step: 'connecting' })
+    const turnHandle = startTurn({ question: bubble('human', message), answer, step: 'connecting' })
+    const { update, signal } = turnHandle
     // Declared outside the try so the error path can keep what already streamed.
     let sessionId: string | null = null
     let accumulated = ''
     let started = false
     let complete = false
     try {
-      const session = await openSession(message, update)
+      const session = await openSession(message, turnHandle)
       sessionId = session.sessionId
 
       // Strip out empty fields so backend treats unset = no filter
@@ -345,7 +356,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
               update({ step: 'writing', answer: { ...answer, content: accumulated } })
             } else if (eventName === 'done') {
               complete = true
-              update({ answer: { ...answer, content: accumulated, reasoning_path: data.reasoning_path } })
+              update({ answer: { ...answer, content: accumulated, reasoning_path: data.reasoning_path }, ended: true })
             } else if (eventName === 'error') {
               // Backend emits {"message": ...}; older paths use {"detail": ...}.
               // Read on: at the end of the stream the server has saved the text.
@@ -362,7 +373,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
           // run the agent, so the non-streaming path is a first attempt, not a re-run.
           console.warn('streaming did not start, falling back to non-streaming:', err)
           const response = await chatApi.sendMessage(request)
-          update({ answer: response?.messages?.at(-1) })
+          update({ answer: response?.messages?.at(-1), ended: true })
         }
       }
       update({ step: 'finalizing' })
@@ -376,6 +387,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
         // (gives them what was produced so far); drop empty placeholder.
         update({
           answer: accumulated ? { ...answer, content: accumulated, reasoning_path: 'interrupted' } : undefined,
+          ended: true,
           running: false,
         })
         toast.info(t('chat.generationStopped'))
@@ -383,7 +395,8 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
         if (sessionId) {
           const queryKey = QUERY_KEYS.notebookChatSession(sessionId)
           queryClient.invalidateQueries({ queryKey, refetchType: 'none' })
-          setTimeout(() => queryClient.invalidateQueries({ queryKey }), 1000)
+          // Without disturbing the next question, which may be loading the list just then.
+          setTimeout(() => queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }), 1000)
         }
         return
       }
@@ -392,7 +405,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       // partial answer, and let the user Retry.
       console.warn('no complete answer:', err)
       const error = getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage')
-      update({ answer: { ...answer, content: accumulated, error, question: message, source_ids: sourceIds } })
+      update({ answer: { ...answer, content: accumulated, error, question: message, source_ids: sourceIds }, ended: true })
       toast.error(started ? t('chat.answerFailed') : error)
       if (sessionId) await reloadSession(sessionId)
       update({ running: false })
@@ -433,7 +446,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
         verbosity: verbosity ?? undefined,
         model_override: currentSession?.model_override ?? undefined
       })
-      update({ answer: response?.messages?.at(-1) })
+      update({ answer: response?.messages?.at(-1), ended: true })
     } catch (err: unknown) {
       console.error('Error regenerating message:', err)
       toast.error(getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage'))

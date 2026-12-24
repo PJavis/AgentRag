@@ -1,10 +1,11 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContextMode } from '@/app/(dashboard)/notebooks/[id]/page'
 import { chatApi } from '@/lib/api/chat'
+import { useChatTurnsStore } from '@/lib/stores/chat-turns-store'
 import { retryQuestionFor } from '@/lib/utils/chat-errors'
 import { useNotebookChat } from './useNotebookChat'
 
@@ -15,6 +16,8 @@ const server = vi.hoisted(() => {
   const chats = new Map<string, Message[]>()
   let ids = 0
   const say = (chat: string, type: Message['type'], content: string, reasoning_path?: string) => {
+    const last = chats.get(chat)!.at(-1)
+    if (type === 'human' && last?.type === 'human' && last.content === content) return // asked again: once is enough
     chats.set(chat, [...chats.get(chat)!, { id: `m${++ids}`, type, content, reasoning_path }])
   }
   return { chats, say, reply: (chat: string) => ({ id: chat, session_id: chat, messages: chats.get(chat)! }) }
@@ -67,13 +70,15 @@ const openStream = vi.fn(async (_url: string, init: RequestInit) => {
 
 type Chat = { current: ReturnType<typeof useNotebookChat> }
 
-function render(contextSelections: Record<string, ContextMode> = {}): Chat {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, retry: false } } })
+let client: QueryClient
+
+function visit(contextSelections: Record<string, ContextMode> = {}) {
   const wrapper = ({ children }: { children: ReactNode }) =>
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   const sources = [{ id: 'a' }, { id: 'b' }] as Parameters<typeof useNotebookChat>[0]['sources']
-  return renderHook(() => useNotebookChat({ notebookId: 'n', sources, contextSelections }), { wrapper }).result
+  return renderHook(() => useNotebookChat({ notebookId: 'n', sources, contextSelections }), { wrapper })
 }
+const render = (contextSelections?: Record<string, ContextMode>): Chat => visit(contextSelections).result
 
 /** The chat of a notebook with a conversation of one turn, on screen. */
 async function open(contextSelections?: Record<string, ContextMode>) {
@@ -100,6 +105,8 @@ beforeEach(() => {
   server.say('s', 'human', 'old question')
   server.say('s', 'ai', 'old answer')
   streams.length = 0
+  client = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, retry: false } } })
+  useChatTurnsStore.setState({ turns: [] })
   vi.mocked(chatApi).regenerate.mockResolvedValue({ session_id: 's', messages: [] })
   vi.stubGlobal('fetch', openStream)
 })
@@ -195,7 +202,11 @@ describe('an answer that breaks off', () => {
     const chat = await open()
     await breakOff(chat)
     expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !model down'])
-    expect(retryQuestionFor(chat.current.messages, 3)).toBe('new question')
+    expect(retryQuestionFor(chat.current.messages, 3)).toEqual({ text: 'new question', sourceIds: undefined })
+
+    const again = await ask(chat, 'new question')
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: '])
+    await again.end()
   })
 
   it('does so when the server cannot be asked what it has', async () => {
@@ -290,6 +301,46 @@ describe('Stop', () => {
     expect(stopped).not.toHaveBeenCalled()
   })
 
+  it('does not disturb the next question when the server saves the text late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      const chat = await open()
+      await (await ask(chat, 'new question')).send('token', { text: 'part' })
+      await act(async () => chat.current.cancelStreaming())
+      server.say('s', 'ai', 'part', 'interrupted')
+      // The list takes longer than the second after which it is loaded again.
+      vi.mocked(chatApi).getSession.mockImplementationOnce(id => new Promise(resolve => {
+        setTimeout(() => resolve(server.reply(id) as unknown as Awaited<ReturnType<typeof chatApi.getSession>>), 1500)
+      }))
+      const before = streams.length
+      act(() => { void chat.current.sendMessageStreaming('next question') })
+      for (let waited = 0; streams.length === before && waited < 4000; waited += 100) {
+        expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part', 'Q: next question', 'A: '])
+        await act(() => vi.advanceTimersByTimeAsync(100))
+      }
+      await act(() => vi.advanceTimersByTimeAsync(2000))
+      expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part', 'Q: next question', 'A: '])
+      await streams[before].send('token', { text: 'next answer' })
+      await streams[before].send('done', {})
+      expect(onScreen(chat).slice(-2)).toEqual(['Q: next question', 'A: next answer'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends the waiting for the list of conversations, and opens none', async () => {
+    let arrive!: () => void
+    vi.mocked(chatApi).listSessions.mockImplementationOnce(() => new Promise(resolve => { arrive = () => resolve([]) }))
+    const chat = render()
+    act(() => { void chat.current.sendMessageStreaming('too early') })
+    await act(async () => chat.current.cancelStreaming())
+    expect(chat.current.isSending).toBe(false)
+    expect(onScreen(chat)).toEqual(['Q: too early'])
+    await act(async () => arrive())
+    expect(chatApi.createSession).not.toHaveBeenCalled()
+    expect(streams).toHaveLength(0)
+  })
+
   it('leaves the turn on screen when the next question follows at once', async () => {
     const chat = await open()
     await (await ask(chat, 'new question')).send('token', { text: 'part' })
@@ -297,6 +348,22 @@ describe('Stop', () => {
     server.say('s', 'ai', 'part', 'interrupted')
     await ask(chat, 'next question')
     expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part', 'Q: next question', 'A: '])
+  })
+})
+
+describe('without a connection', () => {
+  afterEach(() => onlineManager.setOnline(true))
+
+  it('a question fails instead of waiting, and Retry too', async () => {
+    const chat = await open()
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+    for (const call of [chatApi.getSession, chatApi.sendMessage]) vi.mocked(call).mockRejectedValue(new Error('Network Error'))
+    onlineManager.setOnline(false)
+    for (let round = 0; round < 2; round++) {
+      await act(() => chat.current.sendMessageStreaming('new question'))
+      expect(chat.current.isSending).toBe(false)
+      expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !Network Error'])
+    }
   })
 })
 
@@ -323,16 +390,56 @@ describe('two answers at a time', () => {
     expect(chat.current.isSending).toBe(false)
     const second = await ask(chat, 'second')
     act(() => chat.current.switchSession('later'))
-    await waitFor(() => expect(onScreen(chat)).toEqual(['Q: first']))
+    // The first one is still being written: Stop is there, and the box is closed.
+    expect(chat.current.isSending).toBe(true)
+    await first.send('token', { text: ' and more' })
+    expect(onScreen(chat)).toEqual(['Q: first', 'A: one and more'])
     server.say('later', 'ai', 'one is ready')
     await first.finish()
     await waitFor(() => expect(onScreen(chat)).toEqual(['Q: first', 'A: one is ready']))
+    expect(chat.current.isSending).toBe(false)
 
     act(() => chat.current.switchSession('s'))
     expect(chat.current.isSending).toBe(true)
     server.say('s', 'ai', 'two is ready')
     await second.finish()
     expect(onScreen(chat)).toEqual([...OLD, 'Q: second', 'A: two is ready'])
+  })
+
+  it('may be stopped one by one', async () => {
+    server.chats.set('later', [])
+    const chat = render()
+    await waitFor(() => expect(chat.current.currentSessionId).toBe('later'))
+    await (await ask(chat, 'first')).send('token', { text: 'one' })
+    act(() => chat.current.switchSession('s'))
+    await waitFor(() => expect(onScreen(chat)).toEqual(OLD))
+    await ask(chat, 'second')
+    await act(async () => chat.current.cancelStreaming())
+    expect(chat.current.isSending).toBe(false)
+    act(() => chat.current.switchSession('later'))
+    expect(chat.current.isSending).toBe(true)
+    expect(onScreen(chat)).toEqual(['Q: first', 'A: one'])
+  })
+})
+
+describe('leaving the page', () => {
+  it('and coming back finds the answer that is being written, with Stop', async () => {
+    const page = visit()
+    await waitFor(() => expect(onScreen(page.result)).toEqual(OLD))
+    const stream = await ask(page.result, 'new question')
+    await stream.send('token', { text: 'part' })
+    page.unmount()
+    await stream.send('token', { text: ' two' })
+
+    const chat = render()
+    await waitFor(() => expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part two']))
+    expect(chat.current.isSending).toBe(true)
+    await stream.send('token', { text: ' three' })
+    expect(onScreen(chat).at(-1)).toBe('A: part two three')
+    server.say('s', 'ai', 'all of it')
+    await stream.finish()
+    await waitFor(() => expect(chat.current.isSending).toBe(false))
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: all of it'])
   })
 })
 

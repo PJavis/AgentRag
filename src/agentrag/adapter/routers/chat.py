@@ -107,6 +107,7 @@ def _msg_to_chat(msg: dict) -> dict:
         plan_subqueries=extra.get("plan_subqueries"),
         sql_query=extra.get("sql_query"),
         follow_ups=extra.get("follow_ups"),
+        source_ids=extra.get("source_ids"),
         timestamp=msg.get("created_at"),
     ).model_dump()
 

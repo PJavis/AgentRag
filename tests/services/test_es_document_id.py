@@ -47,7 +47,7 @@ async def test_delete_by_id_also_takes_this_titles_legacy_segments(store, monkey
     legacy = [c for c in seg["should"] if "bool" in c][0]["bool"]
     assert legacy == {"filter": [{"terms": {"document_title.keyword": ["report", "scan_0412"]}}],
                       "must_not": [{"exists": {"field": "document_id"}}]}
-    assert store.client.deletes["mem"] == {"term": {"group_id": "G1"}}
+    assert store.client.deletes["mem"] == es_mod.with_id("group_id", ["G1"])
 
 
 async def test_shared_title_deletes_only_by_id(store, monkeypatch):
@@ -56,7 +56,7 @@ async def test_shared_title_deletes_only_by_id(store, monkeypatch):
     assert store.client.deletes["seg"] == {
         "bool": {"should": [{"term": {"document_id": "D1"}}], "minimum_should_match": 1}
     }
-    assert store.client.deletes["mem"] == {"term": {"group_id": "G1"}}
+    assert store.client.deletes["mem"] == es_mod.with_id("group_id", ["G1"])
     # Entities / relationships are keyed by title only: the other document's.
     assert "ent" not in store.client.deletes and "rel" not in store.client.deletes
 

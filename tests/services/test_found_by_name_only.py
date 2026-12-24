@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import update
 
 from scripts.ops import backfill_document_ids
+from src.agentrag.chat.history import ConversationStore
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment
 from src.agentrag.graph.structmem_service import StructMemService
@@ -188,3 +189,19 @@ async def test_a_new_version_of_the_other_file_leaves_them_too(document, ingest,
     index.rows["mem"] = [{"group_id": group, "document_title": title} for title in (name, "Bản khác")]
     await ingest(ingest.new)
     assert [f["document_title"] for f in index.rows["mem"]] == ["Bản khác"]
+
+
+async def test_a_delete_finds_the_ids_in_an_index_that_has_them_as_text(document, index, monkeypatch):
+    """scripts/migrate_structmem_indices.py makes such indexes. The delete was reported as done,
+    and what the document or the chat had said was still found."""
+    index.as_text = {"mem", "chat"}
+    name = f"{uuid.uuid4()}/Phác đồ.pdf"
+    doc = await document("Phác đồ", source_id=name)
+    index.rows["mem"] = [{"group_id": StructMemService.normalize_group_id(name)}, {"group_id": "other"}]
+    index.rows["chat"] = [{"conversation_id": "a"}, {"conversation_id": "b"}]
+    monkeypatch.setattr(settings, "CHAT_MEMORY_INDEX", "chat")
+
+    await document_service.delete_document(doc)
+    await ConversationStore().purge_artifacts(["a"])
+
+    assert index.rows["mem"] == [{"group_id": "other"}] and index.rows["chat"] == [{"conversation_id": "b"}]

@@ -231,7 +231,7 @@ class ConversationStore:
         for conversation_id in conversation_ids:
             shutil.rmtree(chat_upload_dir(conversation_id), ignore_errors=True)
         try:
-            from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+            from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore, with_id
 
             client = ElasticsearchStore().client
             # Entries written in the last second are not searchable yet, and
@@ -239,7 +239,7 @@ class ConversationStore:
             await client.indices.refresh(index=settings.CHAT_MEMORY_INDEX, ignore_unavailable=True)
             await client.delete_by_query(
                 index=settings.CHAT_MEMORY_INDEX,
-                body={"query": {"terms": {"conversation_id": conversation_ids}}},
+                body={"query": with_id("conversation_id", conversation_ids)},
                 conflicts="proceed", refresh=True, ignore_unavailable=True,
             )
         except Exception as exc:  # noqa: BLE001 — the chat itself is already deleted

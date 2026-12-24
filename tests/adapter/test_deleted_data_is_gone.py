@@ -36,7 +36,7 @@ def purged(tmp_path, monkeypatch):
 
     async def _delete_by_query(*, index, body, **_kw):
         assert index == settings.CHAT_MEMORY_INDEX
-        ids.extend(body["query"]["terms"]["conversation_id"])
+        ids.extend(body["query"]["bool"]["should"][0]["terms"]["conversation_id.keyword"])
 
     class _Store:
         client = SimpleNamespace(indices=SimpleNamespace(refresh=_refresh), delete_by_query=_delete_by_query)

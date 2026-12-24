@@ -9,20 +9,25 @@ from types import SimpleNamespace
 from elasticsearch import ApiError, BadRequestError
 
 
-def _matches(row: dict, query: dict) -> bool:
+def _matches(row: dict, query: dict, as_text: bool = False) -> bool:
     (kind, what), = query.items()
     if kind == "bool":
         should = what.get("should")
-        return (all(_matches(row, q) for q in what.get("filter", []))
-                and not any(_matches(row, q) for q in what.get("must_not", []))
-                and (not should or any(_matches(row, q) for q in should)))
+        return (all(_matches(row, q, as_text) for q in what.get("filter", []))
+                and not any(_matches(row, q, as_text) for q in what.get("must_not", []))
+                and (not should or any(_matches(row, q, as_text) for q in should)))
     if kind == "match_all":
         return True
+    field = what["field"] if kind == "exists" else next(iter(what))
+    name = field.removesuffix(".keyword")
+    value = row.get(name)
+    if field != name and name != "document_title" and not as_text:
+        value = None  # there is no such field
     if kind == "exists":
-        return row.get(what["field"]) is not None
-    (field, wanted), = what.items()
-    value = row.get(field.removesuffix(".keyword"))
-    return value in wanted if kind == "terms" else value == wanted
+        return value is not None
+    if as_text and field == name:
+        return False  # a text is cut into words, and none of them is the id
+    return value in what[field] if kind == "terms" else value == what[field]
 
 
 class SearchIndex:
@@ -35,13 +40,13 @@ class SearchIndex:
         self.asked: list[str] = []
         #: Indexes whose ids are text with a keyword field below, as `_reindex` makes them.
         self.as_text: set[str] = set()
-        self.indices = SimpleNamespace(
-            exists=self._exists, put_mapping=self._put_mapping, get_field_mapping=self._get_field_mapping)
+        self.indices = SimpleNamespace(exists=self._exists, get_field_mapping=self._get_field_mapping,
+                                       put_mapping=self._nothing, refresh=self._nothing)
 
     async def _exists(self, *, index) -> bool:
         return index in self.rows
 
-    async def _put_mapping(self, **_kw) -> None:
+    async def _nothing(self, **_kw) -> None:
         pass
 
     async def _get_field_mapping(self, *, index, fields, **_kw):
@@ -83,5 +88,5 @@ class SearchIndex:
         if index in self.refuses:
             raise ApiError("index has read-only-allow-delete block", SimpleNamespace(status=429), {})
         rows = self.rows.get(index, [])
-        self.rows[index] = [row for row in rows if not _matches(row, body["query"])]
+        self.rows[index] = [row for row in rows if not _matches(row, body["query"], index in self.as_text)]
         return {"deleted": len(rows) - len(self.rows[index])}

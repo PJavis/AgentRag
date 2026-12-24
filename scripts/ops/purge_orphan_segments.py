@@ -36,6 +36,13 @@ if str(ROOT) not in sys.path:
 WITHOUT_ID = {"bool": {"must_not": [{"exists": {"field": "document_id"}}]}}
 
 
+async def _whole(client, index: str, field: str) -> str:
+    """In an index made by migrate_structmem_indices.py an id is text, which cannot be
+    listed. The keyword field below it can."""
+    below = await client.indices.get_field_mapping(index=index, fields=f"{field}.keyword")
+    return f"{field}.keyword" if any(i["mappings"] for i in below.values()) else field
+
+
 async def _indexed(client, index: str, key: str, query: dict | None = None) -> dict[str, dict]:
     """Value of `key` -> {"entries": n, "title": one of its titles}."""
     found: dict[str, dict] = {}
@@ -72,7 +79,7 @@ async def purge(apply: bool, force: bool = False) -> dict:
     for index, field in ((store.index_name, "document_id"), (settings.STRUCTMEM_INDEX, "group_id"),
                          (settings.CHAT_MEMORY_INDEX, "conversation_id")):
         if await client.indices.exists(index=index):
-            key = await store.exact_field(index, field)
+            key = await _whole(client, index, field)
             indexed[index] = (field, key, await _indexed(client, index, key))
     if store.index_name not in indexed:
         return {"error": f"index {store.index_name} does not exist"}

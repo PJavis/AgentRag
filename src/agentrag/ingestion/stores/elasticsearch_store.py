@@ -39,6 +39,17 @@ async def close_shared_es_client() -> None:
             _SHARED_ES_CLIENT = None
 
 
+def with_id(field: str, ids: list[str]) -> dict[str, Any]:
+    """Query for the entries that have one of `ids`. In an index that was made by
+    scripts/migrate_structmem_indices.py the ids are text, cut into words; the whole
+    id is in a keyword field below."""
+    whole = f"{field}.keyword"
+    return {"bool": {"should": [
+        {"terms": {whole: ids}},
+        {"bool": {"filter": [{"terms": {field: ids}}], "must_not": [{"exists": {"field": whole}}]}},
+    ]}}
+
+
 def _tag_filter_clauses(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Build ES `terms` filter clauses for S5 domain tags + document scope.
 
@@ -139,12 +150,6 @@ class ElasticsearchStore:
         await self.client.indices.delete(index=index_name)
         return True
 
-    async def exact_field(self, index: str, field: str) -> str:
-        """The field that holds an id as a whole. In an index that was made by
-        scripts/migrate_structmem_indices.py the ids are text, with a keyword field below."""
-        found = await self.client.indices.get_field_mapping(index=index, fields=f"{field}.keyword")
-        return f"{field}.keyword" if any(i["mappings"] for i in found.values()) else field
-
     async def delete_document(
         self,
         titles: Collection[str],
@@ -180,7 +185,7 @@ class ElasticsearchStore:
             (self.index_name, seg_q),
             # Callers pass no group_id when another document has the same one:
             # then the title has to do.
-            (_settings.STRUCTMEM_INDEX, {"term": {"group_id": group_id}} if group_id else by_title),
+            (_settings.STRUCTMEM_INDEX, with_id("group_id", [group_id]) if group_id else by_title),
             # Left by the retired Graphiti version. Nothing fills them any more,
             # but an old deployment may still hold document text in them.
             (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, by_title),

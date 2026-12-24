@@ -4,7 +4,11 @@ import { test as setup, expect } from '@playwright/test'
 // every spec can reuse it (no per-test login).
 const authFile = 'e2e/.auth/user.json'
 
-setup('authenticate', async ({ page }) => {
+setup('authenticate', async ({ page, request }) => {
+  // The account the specs use. Refused when it is there already.
+  await request.post('http://localhost:8000/on/api/auth/signup', {
+    data: { email: 'e2e@test.local', password: 'e2epass123' },
+  })
   await page.goto('/login')
   // When auth is disabled the /login page auto-redirects to /notebooks; when it
   // is enabled we log in via the form. Handle both: try the form, but tolerate

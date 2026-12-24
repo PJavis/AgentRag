@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   // Enable standalone output for optimized Docker deployment
   output: "standalone",
 
+  // With `agentUpgrade` below: `next dev` would write an AGENTS.md into this folder.
+  agentRules: false,
+
   // Experimental features
   // Type assertion needed: proxyClientMaxBodySize is valid in Next.js 15 but types lag behind
   experimental: {
@@ -15,6 +18,7 @@ const nextConfig: NextConfig = {
     // where each LLM call can take 5–10s. Set to 10 minutes; backend
     // still bounds total work via its own timeouts.
     proxyTimeout: 600_000,
+    agentUpgrade: false,
   } as NextConfig['experimental'],
 
   // API Rewrites: Proxy /api/* requests to FastAPI backend

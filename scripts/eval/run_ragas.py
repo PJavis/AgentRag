@@ -7,7 +7,8 @@ conflicts with this project's `langchain-core 1.x` (via langgraph) — the two
 cannot share one venv.
 
 Usage:
-  # Step 1 (this venv): produce rows
+  # Step 1 (this venv): produce rows. Reads the questions and the right answers from
+  # data/eval/<title>.json (format: src/agentrag/eval/dataset.py)
   python scripts/eval/run_ragas.py achievement-system --limit 5
   #   → writes data/eval/achievement-system_ragas_rows.json
 
@@ -54,7 +55,10 @@ async def main() -> None:
     dataset_path = Path(args.dataset) if args.dataset else ROOT / "data" / "eval" / f"{doc}.json"
     if not dataset_path.exists():
         print(f"[ERROR] Golden dataset not found at {dataset_path}")
-        print(f"  Generate first: python scripts/eval/generate_dataset.py {doc}")
+        print("  Write it (every field: src/agentrag/eval/dataset.py), or name another file with --dataset:")
+        question = {"id": "q001", "question": "...", "expected_answer": "...",
+                    "question_type": "factual", "difficulty": "easy"}
+        print("  " + json.dumps({"document_title": doc, "questions": [question]}, ensure_ascii=False))
         sys.exit(1)
 
     dataset = GoldenDataset.load(dataset_path)

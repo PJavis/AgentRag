@@ -4,10 +4,9 @@ import { useMemo } from 'react'
 import { toast } from 'sonner'
 import type { ContextMode } from '@/app/(dashboard)/notebooks/[id]/page'
 import { chatApi } from '@/lib/api/chat'
-import { getApiUrl } from '@/lib/config'
+import { postForStream } from '@/lib/api/stream'
 import { bubble, useConversations } from '@/lib/hooks/use-conversations'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { useAuthStore } from '@/lib/stores/auth-store'
 import type {
   DomainFilterValue,
   NotebookChatSession,
@@ -67,18 +66,9 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       domain_filter: filledIn(domainFilter),
       verbosity: verbosity ?? undefined,
     }
-    const token = useAuthStore.getState().token
     // When the connection is lost here, the question may have arrived. Sent again, it
     // would be asked twice: Retry leaves that to the reader.
-    const response = await fetch(`${await getApiUrl()}/api/chat/execute-stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(request),
-      signal: answer.signal,
-    })
+    const response = await postForStream('/chat/execute-stream', request, answer.signal)
     if (!response.ok) {
       console.warn('no streaming, status', response.status)
       answer.complete((await chatApi.sendMessage(request)).messages.at(-1))

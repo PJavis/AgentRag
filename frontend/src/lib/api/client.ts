@@ -1,6 +1,6 @@
 import axios, { AxiosResponse } from 'axios'
 import { getApiUrl } from '@/lib/config'
-import { rememberPage } from '@/lib/utils/page-before-login'
+import { signInAgain } from '@/lib/utils/page-before-login'
 
 // API client with runtime-configurable base URL
 // The base URL is fetched from the API config endpoint on first request
@@ -53,15 +53,8 @@ apiClient.interceptors.request.use(async (config) => {
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error) => {
-    // Without a sign-in (see auth-store.ts) there is no page that could help
-    const canSignIn = error.config?.headers?.Authorization !== 'Bearer not-required'
-    if (error.response?.status === 401 && canSignIn) {
-      // Clear auth and redirect to login
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('auth-storage')
-        rememberPage()
-        window.location.href = '/login'
-      }
+    if (error.response?.status === 401) {
+      signInAgain(String(error.config?.headers?.Authorization ?? '').replace('Bearer ', ''))
     }
     return Promise.reject(error)
   }

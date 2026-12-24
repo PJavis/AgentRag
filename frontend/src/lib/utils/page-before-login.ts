@@ -13,6 +13,15 @@ export function rememberPage() {
   sessionStorage.setItem(KEY, window.location.pathname + window.location.search)
 }
 
+/** The server refused the session: sign in, and come back to this page. */
+export function signInAgain(token: string | null | undefined) {
+  // Without a sign-in (see auth-store.ts) there is no page that could help
+  if (token === 'not-required' || typeof window === 'undefined') return
+  localStorage.removeItem('auth-storage')
+  rememberPage()
+  window.location.href = '/login'
+}
+
 export const pageBeforeLogin = () => sessionStorage.getItem(KEY) ?? '/notebooks'
 
 export function forgetPage() {

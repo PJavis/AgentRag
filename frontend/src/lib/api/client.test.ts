@@ -1,7 +1,10 @@
 import { AxiosError } from 'axios'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { useAuthStore } from '@/lib/stores/auth-store'
 import { pageBeforeLogin } from '@/lib/utils/page-before-login'
 import { apiClient } from './client'
+import { searchApi } from './search'
+import { sourceChatApi } from './source-chat'
 
 vi.mock('@/lib/config', () => ({ getApiUrl: async () => '' }))
 
@@ -35,4 +38,22 @@ it('stays on the page when there is no sign-in', async () => {
   await refusedWith('not-required')
   expect(page.href).toBe('')
   expect(localStorage.getItem('auth-storage')).toContain('not-required')
+})
+
+// Their answers come piece by piece, past axios. The search page said "Invalid
+// token" to every question until it was loaded again.
+it.each([
+  ['the search page', () => searchApi.askKnowledgeBase({ question: 'Liều?' })],
+  ['the chat about a document', () => sourceChatApi.sendMessage('s', 'c', { message: 'Liều?' })],
+])('does so for a question on %s too', async (_, ask) => {
+  vi.stubGlobal('fetch', async () => Response.json({ detail: 'Invalid token' }, { status: 401 }))
+  useAuthStore.setState({ token: 'a-jwt' })
+  await expect(ask()).rejects.toThrow('Invalid token')
+  expect(page.href).toBe('/login')
+  expect(pageBeforeLogin()).toBe('/activity?tab=chats')
+
+  page.href = ''
+  useAuthStore.setState({ token: 'not-required' })
+  await expect(ask()).rejects.toThrow('Invalid token')
+  expect(page.href).toBe('')
 })

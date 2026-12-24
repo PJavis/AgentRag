@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { postForStream } from './stream'
 import { refusal } from '@/lib/utils/error-handler'
 import {
   SourceChatSession,
@@ -54,40 +55,9 @@ export const sourceChatApi = {
     return response.data.starters ?? []
   },
 
-  // Messaging with streaming
-  sendMessage: (sourceId: string, sessionId: string, data: SendMessageRequest, signal?: AbortSignal) => {
-    // Get auth token using the same logic as apiClient interceptor
-    let token = null
-    if (typeof window !== 'undefined') {
-      const authStorage = localStorage.getItem('auth-storage')
-      if (authStorage) {
-        try {
-          const { state } = JSON.parse(authStorage)
-          if (state?.token) {
-            token = state.token
-          }
-        } catch (error) {
-          console.error('Error parsing auth storage:', error)
-        }
-      }
-    }
-
-    // Use relative URL to leverage Next.js rewrites
-    // This works both in dev (Next.js proxy) and production (Docker network)
-    const url = `/api/sources/${sourceId}/chat/sessions/${sessionId}/messages`
-
-    // Use fetch with ReadableStream for SSE
-    return fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token && { 'Authorization': `Bearer ${token}` })
-      },
-      body: JSON.stringify(data),
-      signal,
-    }).then(async response => {
-      if (!response.ok) throw await refusal(response)
-      return response.body
-    })
+  sendMessage: async (sourceId: string, sessionId: string, data: SendMessageRequest, signal?: AbortSignal) => {
+    const response = await postForStream(`/sources/${sourceId}/chat/sessions/${sessionId}/messages`, data, signal)
+    if (!response.ok) throw await refusal(response)
+    return response.body
   }
 }

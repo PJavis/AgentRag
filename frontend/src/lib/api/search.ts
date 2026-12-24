@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { postForStream } from './stream'
 import { refusal } from '@/lib/utils/error-handler'
 import { SearchRequest, SearchResponse, AskRequest } from '@/lib/types/search'
 
@@ -9,39 +10,8 @@ export const searchApi = {
     return response.data
   },
 
-  // Ask with streaming (uses relative URL for Docker compatibility)
   askKnowledgeBase: async (params: AskRequest, signal?: AbortSignal) => {
-    // Get auth token using the same logic as apiClient interceptor
-    let token = null
-    if (typeof window !== 'undefined') {
-      const authStorage = localStorage.getItem('auth-storage')
-      if (authStorage) {
-        try {
-          const { state } = JSON.parse(authStorage)
-          if (state?.token) {
-            token = state.token
-          }
-        } catch (error) {
-          console.error('Error parsing auth storage:', error)
-        }
-      }
-    }
-
-    // Use relative URL to leverage Next.js rewrites
-    // This works both in dev (Next.js proxy) and production (Docker network)
-    const url = '/api/search/ask'
-
-    // Use fetch with ReadableStream for SSE
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token && { Authorization: `Bearer ${token}` })
-      },
-      body: JSON.stringify(params),
-      signal
-    })
-
+    const response = await postForStream('/search/ask', params, signal)
     if (!response.ok) throw await refusal(response)
 
     if (!response.body) {

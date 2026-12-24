@@ -53,10 +53,11 @@ If the embedding server is TEI on this machine, set
 `EMBEDDING_BASE_URL_DOCKER=http://host.docker.internal:8080/v1/` in `.env`: inside a container
 `127.0.0.1` is the container itself.
 
-Upgrades: `git pull && docker compose --profile app up -d --build`. The `api` container runs
-`alembic upgrade head` before it starts, and `worker` waits for it. With nginx, then
+Upgrades: `git pull`, then read `docs/CHANGELOG.md`: a version can need steps before the rebuild.
+Then `docker compose --profile app up -d --build`. The `api` container runs `alembic upgrade head`
+before it starts, and `worker` and `frontend` wait for it. With nginx, then
 `docker compose restart nginx`: it reads its configuration and looks up the other containers only
-when it starts. Read `docs/CHANGELOG.md` first: a version can need steps before the rebuild.
+when it starts.
 
 **A database without a version.** Before 2026-12-23 the API created missing tables itself, so a
 database that never saw `make migrate` has no version, and the `api` container stops with a message
@@ -71,7 +72,8 @@ make migrate
 ```
 
 Without `uv`: `docker compose --profile app run --rm api alembic stamp …` with the same number, and
-instead of `make migrate` start the containers again.
+no `make migrate`. Either way, then run `docker compose --profile app up -d` once more: `worker` and
+`frontend` were waiting for the `api` and were never started.
 
 Not `stamp head`: the migration after these two adds what the API never created (the table of the
 medical terms, the `pg_trgm` extension, some indexes). Then seed the terms, as for a first deploy.

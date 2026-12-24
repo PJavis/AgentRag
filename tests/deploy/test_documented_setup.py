@@ -126,6 +126,16 @@ async def test_the_health_check_asks_an_address_that_exists():
         assert [(a, (await probe.get(a)).status_code) for a in addresses] == [(a, 200) for a in addresses]
 
 
+def test_the_web_server_reads_the_address_of_the_browser_before_it_starts():
+    """Without forwarded-for.js all browsers share one sign-in limit, and an address that
+    a browser makes up is believed."""
+    image = (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8").split(" AS runner\n")[1]
+    assert re.search(r"^COPY .*/forwarded-for\.js \./$", image, flags=re.M)
+    assert json.loads(re.search(r"^CMD (.*)$", image, flags=re.M)[1]) == ["node", "-r", "./forwarded-for.js", "server.js"]
+    script = (ROOT / "frontend/start-server.js").read_text(encoding="utf-8")
+    assert re.findall(r"require\('(.*?)'\)", script) == ["./forwarded-for.js", "./.next/standalone/server.js"]
+
+
 @pytest.mark.parametrize("service, setting, port", [("langfuse", "LANGFUSE_HOST", 3000), ("phoenix", "PHOENIX_COLLECTOR_ENDPOINT", 6006)])
 def test_a_tracing_server_is_looked_for_where_compose_publishes_it(service, setting, port):
     """Langfuse was looked for on port 3000, where the web app is. And both were open to the

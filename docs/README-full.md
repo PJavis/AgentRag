@@ -1456,11 +1456,11 @@ JWT_TTL_DAYS=7
 
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-GOOGLE_REDIRECT_URI=http://localhost:8000/on/api/auth/google/callback
+GOOGLE_REDIRECT_URI=
 FRONTEND_URL=http://localhost:3000
 ```
 
-`GOOGLE_REDIRECT_URI` để trống = `<FRONTEND_URL>/api/auth/google/callback`. Địa chỉ nào được dùng thì phải đăng ký đúng địa chỉ đó ở Google.
+`GOOGLE_REDIRECT_URI` để trống = `<FRONTEND_URL>/api/auth/google/callback`. Địa chỉ nào được dùng thì phải đăng ký đúng địa chỉ đó ở Google. Chỉ khi `API_URL` của web app trỏ tới một host khác với `FRONTEND_URL` mới cần đặt: `<API_URL>/api/auth/google/callback`.
 
 ### Endpoints
 
@@ -1539,19 +1539,17 @@ Drives the real UI end-to-end: login → every route → notebook chat (streamed
 reply) → source ingest → retrieval-grounded answer.
 
 ```bash
-# Prereqs: API (:8000) + frontend running, and a test user (sign up in the UI
-# or POST /on/api/auth/signup). First time only: install browsers.
+# Prereqs: API (:8000), worker or not, and the web app on :3001. The browser is
+# needed once; the test account is created on the first run.
 cd frontend
-npm i -D @playwright/test && npx playwright install chromium
+npx playwright install chromium
 npm run e2e            # = playwright test
 ```
 
 - `e2e/auth.setup.ts` logs in once → reuses the session (storageState).
 - `e2e/full-ui.spec.ts` smokes all routes; `e2e/deep.spec.ts` drives chat + RAG.
-- The login credentials + `baseURL` (`:3001` in config) are set for the local dev
-  stack — adjust to your ports/user.
-- ⚠ The burst of page loads can trip `RATE_LIMIT_PER_MIN_DEFAULT` (429); lower the
-  test burst or raise the limit for the test session to get a clean pass.
+- `baseURL` (`:3001`) is in `playwright.config.ts`, the API address (`:8000`) in the
+  specs — adjust to your ports.
 
 ---
 

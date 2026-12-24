@@ -25,14 +25,16 @@ it, run the `python` ones in the project folder with `uv run` in front.
    - Google sign-in with an empty `GOOGLE_REDIRECT_URI`: Google returned to the API,
      `http://localhost:8000/on/api/auth/google/callback`, and returns to the web app now,
      `<FRONTEND_URL>/api/auth/google/callback`. Register the new address at Google, or write
-     the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`.
+     the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`. If
+     `API_URL` sends the browser to another host than `FRONTEND_URL`, only the second way works:
+     `<API_URL>/api/auth/google/callback`.
    - New values in `.env.example` do not reach an existing `.env`. Worth copying:
      `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
 3. `docker compose --profile app up -d --build`, or `make docker-deploy` for the published images.
    The web app needs its new image as much as the API. The API container brings the database up
    to date before it starts. If it stops instead, `docker compose logs api` says why: a database
    that the API once created by itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`,
-   section 3.
+   section 3. Afterwards run the command once more: worker and web app were not started.
    - Without Docker: `make migrate`, `npm install` in `frontend/`, then restart API, worker and
      web app. If models were picked in the old settings page, the API stops and prints them. Copy
      them to `.env` and delete `data/model_overrides.json`.

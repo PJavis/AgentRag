@@ -6,7 +6,7 @@ import asyncio
 import re
 from types import SimpleNamespace
 
-from elasticsearch import ApiError, BadRequestError
+from elasticsearch import ApiError, BadRequestError, NotFoundError
 
 
 def _matches(row: dict, query: dict | list, as_text: bool = False) -> bool:
@@ -44,13 +44,17 @@ class SearchIndex:
         #: Indexes whose ids are text with a keyword field below, as `_reindex` makes them.
         self.as_text: set[str] = set()
         self.indices = SimpleNamespace(exists=self._exists, get_field_mapping=self._get_field_mapping,
-                                       put_mapping=self._nothing, refresh=self._nothing)
+                                       put_mapping=self._put_mapping, refresh=self._nothing)
 
     async def _exists(self, *, index) -> bool:
         return index in self.rows
 
     async def _nothing(self, **_kw) -> None:
         pass
+
+    async def _put_mapping(self, *, index, **_kw) -> None:
+        if index not in self.rows:  # `ignore_unavailable` does not help
+            raise NotFoundError(f"no such index [{index}]", SimpleNamespace(status=404), {})
 
     async def _get_field_mapping(self, *, index, fields, **_kw):
         there = index in self.as_text or fields == "document_title.keyword"

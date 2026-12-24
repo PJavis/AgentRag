@@ -116,7 +116,37 @@ async def test_a_new_name_reaches_them_and_not_those_of_a_namesake(db, document,
         await s.delete(await s.get(Document, newer))
         await s.commit()
     await rename(renamed, "Suy tim")
-    assert index.rows["seg"] == [{"document_title": "Suy tim"}]
+    assert index.rows["seg"] == [{"document_title": "Suy tim", "document_id": str(renamed)}]
+
+
+async def test_a_renamed_document_keeps_them_when_its_last_name_is_given_away(db, document, index, names):
+    """The rename changed their title, a new document got the same one, and then nothing told
+    the passages of the two apart: the new one took them along when it was deleted."""
+    first, present = names
+    old = await document(first)
+    index.rows["seg"], index.rows["mem"] = [{"document_title": first}], [{"document_title": first, "group_id": "g"}]
+
+    async def rename(title):
+        async with db() as s:
+            await document_service.rename_document(s, await s.get(Document, old), title)
+            await s.commit()
+
+    await rename(present)
+    newer = await document(present)
+    await rename(f"{present} 2026")
+    await document_service.delete_document(newer)
+    kept = {"document_title": f"{present} 2026", "document_id": str(old)}
+    assert index.rows["seg"] == [kept] and index.rows["mem"] == [{**kept, "group_id": "g"}]
+
+
+async def test_a_rename_needs_no_index_of_facts(db, document, index, names):
+    """There is none while facts are not extracted."""
+    first, present = names
+    doc = await document(first)
+    index.rows = {"seg": [{"document_title": first}]}
+    async with db() as s:
+        await document_service.rename_document(s, await s.get(Document, doc), present)
+    assert [row["document_title"] for row in index.rows["seg"]] == [present]
 
 
 async def test_a_new_version_replaces_them(db, ingest, index, monkeypatch, names):  # noqa: F811

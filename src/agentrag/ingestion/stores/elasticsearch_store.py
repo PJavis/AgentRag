@@ -7,7 +7,7 @@ from collections.abc import Collection
 from hashlib import sha256
 from typing import Any
 
-from elasticsearch import AsyncElasticsearch, NotFoundError as ESNotFoundError
+from elasticsearch import AsyncElasticsearch, BadRequestError, NotFoundError as ESNotFoundError
 
 from src.agentrag.config import settings
 
@@ -228,23 +228,37 @@ class ElasticsearchStore:
         """Give everything indexed for a document its new title.
 
         `old_titles` find segments and memory without a document id. Leave out a
-        title that another document is known by: they may be its."""
+        title that another document is known by: they may be its. What is found
+        gets the id, because another document can have the new title one day."""
         from src.agentrag.config import settings as _settings
 
-        should: list[dict[str, Any]] = [{"term": {"document_id": document_id}}]
+        should = [with_id("document_id", [document_id])]
         if old_titles:
             should.append({"bool": {
-                "filter": [{"terms": {"document_title.keyword": sorted(old_titles)}}],
-                "must_not": [{"exists": {"field": "document_id"}}],
-            }})
+                "filter": [{"terms": {"document_title.keyword": sorted(old_titles)}}], **NO_DOCUMENT_ID["bool"]}})
+        for index in (self.index_name, _settings.STRUCTMEM_INDEX):
+            await self._map_document_id(index)
         await self.client.update_by_query(
             index=f"{self.index_name},{_settings.STRUCTMEM_INDEX}",
             body={
-                "query": {"bool": {"should": should, "minimum_should_match": 1}},
-                "script": {"source": "ctx._source.document_title = params.title", "params": {"title": title}},
+                "query": {"bool": {"should": should}},
+                "script": {
+                    "source": "ctx._source.document_title = params.title; ctx._source.document_id = params.id",
+                    "params": {"title": title, "id": document_id},
+                },
             },
             refresh=True, ignore_unavailable=True,
         )
+
+    async def _map_document_id(self, index: str) -> None:
+        """Before an id is written where there was none: Elasticsearch would guess that it is
+        a text, and cut it into words."""
+        try:
+            await self.client.indices.put_mapping(index=index, properties={"document_id": {"type": "keyword"}})
+        except ESNotFoundError:
+            pass  # there is no such index yet
+        except BadRequestError:
+            logger.warning("document_id is a text in %s", index)  # `with_id` finds it all the same
 
     async def ensure_index(self, embedding_dims: int) -> None:
         await self._recreate_index_if_dims_changed(self.index_name, embedding_dims)
@@ -809,11 +823,7 @@ class ElasticsearchStore:
         await self._recreate_index_if_dims_changed(self.memory_doc_index, embedding_dims)
         exists = await self.client.indices.exists(index=self.memory_doc_index)
         if exists:
-            try:
-                await self.client.indices.put_mapping(
-                    index=self.memory_doc_index, properties={"document_id": {"type": "keyword"}})
-            except Exception:
-                pass  # it is a text there, which `with_id` can search too, or the index is unavailable
+            await self._map_document_id(self.memory_doc_index)
             return
         mapping = {
             "settings": {"analysis": {"analyzer": {"default": {"type": "standard"}}}},

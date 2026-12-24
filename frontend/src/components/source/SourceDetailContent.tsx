@@ -63,6 +63,7 @@ import {
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { getDateLocale } from '@/lib/utils/date-locale'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
@@ -177,7 +178,7 @@ export function SourceDetailContent({
       queryClient.invalidateQueries({ queryKey: ['sources'] })
     } catch (err) {
       console.error('Failed to create insight:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
     } finally {
       setCreatingInsight(false)
     }
@@ -195,7 +196,7 @@ export function SourceDetailContent({
       await fetchInsights()
     } catch (err) {
       console.error('Failed to delete insight:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
     } finally {
       setDeletingInsight(false)
     }
@@ -206,11 +207,12 @@ export function SourceDetailContent({
 
     try {
       await sourcesApi.update(sourceId, { title })
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
       toast.success(t('common.success'))
       setSource({ ...source, title })
     } catch (err) {
       console.error('Failed to update source title:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
       await fetchSource()
     }
   }
@@ -353,11 +355,12 @@ export function SourceDetailContent({
     if (confirm(t('sources.deleteSourceConfirm') || t('common.confirm'))) {
       try {
         await sourcesApi.delete(source.id)
+        queryClient.invalidateQueries({ queryKey: ['sources'] })
         toast.success(t('common.success'))
         onClose?.()
       } catch (error) {
         console.error('Failed to delete source:', error)
-        toast.error(t('common.error'))
+        toast.error(getApiErrorMessage(error, t, 'sources.failedToDeleteSource'))
       }
     }
   }
@@ -886,7 +889,7 @@ export function SourceDetailContent({
             await fetchInsights()
           } catch (err) {
             console.error('Failed to delete insight:', err)
-            toast.error(t('common.error'))
+            toast.error(getApiErrorMessage(err, t))
           }
         }}
       />

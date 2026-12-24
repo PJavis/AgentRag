@@ -222,7 +222,7 @@ services:
       - ./data/originals:/app/data/originals
       - structmem_cache:/app/.cache
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8000/health 2>/dev/null || curl -f http://localhost:8000/on/health || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/on/health"]
       interval: 10s
       timeout: 5s
       retries: 5

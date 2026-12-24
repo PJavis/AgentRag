@@ -22,7 +22,8 @@ COPY . .
 RUN uv sync --frozen || uv sync
 
 FROM python:3.11-slim AS runtime
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+# PYTHONPATH: `python scripts/…` finds `src`, as it does through the Makefile.
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app \
     PATH="/app/.venv/bin:$PATH"
 
 # Runtime libs only: curl for compose healthchecks, libpq5 for psycopg,

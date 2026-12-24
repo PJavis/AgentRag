@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from dotenv import dotenv_values
 
 from src.agentrag.config import Settings
@@ -109,3 +110,17 @@ def test_nginx_leaves_the_pages_to_the_web_app():
              for pattern in ("page.tsx", "route.ts") for f in app.rglob(pattern)]
     assert "/search" in pages and "/config" in pages
     assert [p for p in pages if any(rule.search(p) for rule in to_api)] == []
+
+
+async def test_the_health_check_asks_an_address_that_exists():
+    """It tried /health first, which there is not. While the workers start, that request
+    outlives the check, and gunicorn logs its exit as `Worker exited with code 22`."""
+    import httpx
+
+    import main
+
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    addresses = re.findall(r"http://localhost:8000(/\S*)", " ".join(compose["services"]["api"]["healthcheck"]["test"]))
+    assert addresses
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t") as probe:
+        assert [(a, (await probe.get(a)).status_code) for a in addresses] == [(a, 200) for a in addresses]

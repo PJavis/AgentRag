@@ -93,12 +93,21 @@ async def purge(apply: bool, force: bool = False) -> dict:
     return report
 
 
+async def _run(apply: bool, force: bool) -> dict:
+    from src.agentrag.ingestion.stores.elasticsearch_store import close_shared_es_client
+
+    try:
+        return await purge(apply, force)
+    finally:
+        await close_shared_es_client()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="delete them (default: list only)")
     ap.add_argument("--force", action="store_true", help="delete even when most documents look orphaned")
     args = ap.parse_args()
-    report = asyncio.run(purge(args.apply, args.force))
+    report = asyncio.run(_run(args.apply, args.force))
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 1 if report.get("error") else 0
 

@@ -40,6 +40,15 @@ make health                               # pg/es/valkey/ollama + providers reac
 ```
 
 With prebuilt images: `make docker-deploy` instead of the last `docker compose` line.
+
+Without `uv` on the server, leave out `make migrate` and `make seed-ontology`. The `api` container
+brings the database up to date itself; the medical terms, once it runs:
+
+```bash
+docker compose exec api python scripts/seed_ontology.py --yaml data/ontology/custom_terms.yaml
+docker compose exec api python scripts/backfill_tags.py    # only for documents that are there already
+```
+
 If the embedding server is TEI on this machine, set
 `EMBEDDING_BASE_URL_DOCKER=http://host.docker.internal:8080/v1/` in `.env`: inside a container
 `127.0.0.1` is the container itself.
@@ -61,8 +70,11 @@ uv run alembic stamp 2026062501    # if it printed nothing
 make migrate
 ```
 
+Without `uv`: `docker compose --profile app run --rm api alembic stamp …` with the same number, and
+instead of `make migrate` start the containers again.
+
 Not `stamp head`: the migration after these two adds what the API never created (the table of the
-medical terms, the `pg_trgm` extension, some indexes). Then run `make seed-ontology`.
+medical terms, the `pg_trgm` extension, some indexes). Then seed the terms, as for a first deploy.
 
 ## 4. Security — verified config
 

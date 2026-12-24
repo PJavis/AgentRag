@@ -17,11 +17,13 @@ the call that creates the shared client.
 **Fix (2026-12-23):** `common/langfuse_client.py` creates that client itself, with a
 mask, before anything is traced: at API startup and in `make_async_openai()`, which also
 covers the worker. When it cannot, LLM calls are not traced. Phoenix follows the same
-switch. `tests/observability/test_trace_privacy.py` checks the bytes sent to a local
+switch, also for the text and the vectors of embeddings, which Langfuse never gets.
+`tests/observability/test_trace_privacy.py` checks the bytes sent to a local
 stand-in for both servers (langfuse 2.60.10); no real Langfuse server has been checked yet.
 
-**Not redacted:** error messages (`status_message`). A provider that quotes the prompt in
-its error text would put that quote in the trace.
+**Not redacted:** error messages (`status_message` in Langfuse, the exception and the status
+of the span in Phoenix). A provider that quotes the prompt in its error text would put that
+quote in the trace.
 
 ## What IS verified working (2026-07-18)
 - Tracing: a chat turn produces a Langfuse trace (metadata: latency, tokens, tool

@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -31,6 +32,8 @@ CASES = {
     "streamed turns": ("streamed turns", False),
 }
 TEXTS = ("QUESTION_TEXT", "PASSAGE_TEXT", "ANSWER_TEXT")
+# What an embedding call carries: the text, and a number whose eight bytes can be read.
+EMBEDDED = ("EMBEDDED_TEXT", "A_VECTOR")
 
 _APP = """
 import asyncio, sys
@@ -45,9 +48,12 @@ async def ask(question):
     return reply.choices[0].message.content
 
 if process == "api":
+    from src.agentrag.config import settings
+    from src.agentrag.ingestion.embedders.factory import build_embedding_provider
     L.init_langfuse()
     init_phoenix()
     ask = L.observe_chat_turn(ask)
+    asyncio.run(build_embedding_provider(settings).embed(["EMBEDDED_TEXT"]))
 elif process == "unmasked client exists":
     from langfuse.utils.langfuse_singleton import LangfuseSingleton
     LangfuseSingleton().get(public_key="pk-lf-test", secret_key="sk-lf-test", host=base)
@@ -103,6 +109,11 @@ def _run(case: str) -> dict[str, str]:
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.headers.get("Content-Encoding") == "gzip":
                 body = gzip.decompress(body)
+            if self.path.endswith("/embeddings"):
+                return self._reply({
+                    "object": "list", "model": "m", "usage": {"prompt_tokens": 5, "total_tokens": 5},
+                    "data": [{"object": "embedding", "index": 0,
+                              "embedding": list(struct.unpack("<d", b"A_VECTOR"))}]})
             if self.path.endswith("/chat/completions"):
                 return self._reply({
                     "id": "c", "object": "chat.completion", "created": 1, "model": "m",
@@ -130,6 +141,7 @@ def _run(case: str) -> dict[str, str]:
         "LANGFUSE_ENABLED": "true", "LANGFUSE_HOST": base,
         "LANGFUSE_PUBLIC_KEY": "pk-lf-test", "LANGFUSE_SECRET_KEY": "sk-lf-test",
         "PHOENIX_ENABLED": "true", "PHOENIX_COLLECTOR_ENDPOINT": f"{base}/v1/traces",
+        "EMBEDDING_PROVIDER": "openai", "EMBEDDING_BASE_URL": f"{base}/v1", "OPENAI_API_KEY": "k",
     }
     try:
         done = subprocess.run([sys.executable, "-c", _APP, base, process], cwd=ROOT, env=env,
@@ -162,6 +174,15 @@ def test_phoenix_gets_the_trace_without_the_text(sent):
     assert "ChatCompletion" in sent["api"]["phoenix"]
     assert _leaked(sent["api"]["phoenix"]) == []
     assert _leaked(sent["api, capture on"]["phoenix"]) == list(TEXTS)
+
+
+def test_phoenix_gets_neither_the_embedded_text_nor_its_vector(sent):
+    """The question, and every passage that is indexed in the API process."""
+    pytest.importorskip("phoenix")
+    hidden, shown = sent["api"]["phoenix"], sent["api, capture on"]["phoenix"]
+    assert "CreateEmbeddings" in hidden
+    assert [part for part in EMBEDDED if part in hidden] == []
+    assert [part for part in EMBEDDED if part in shown] == list(EMBEDDED)
 
 
 def test_capture_on_sends_the_text(sent):

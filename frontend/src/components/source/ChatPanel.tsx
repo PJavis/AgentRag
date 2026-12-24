@@ -218,9 +218,9 @@ export function ChatPanel({
   return (
     <>
     <div className="relative flex flex-col h-full flex-1 overflow-hidden bg-background">
-      {/* Sessions: floating top-right */}
+      {/* Sessions: a row of their own, or the button would lie on the messages */}
       {onSelectSession && onCreateSession && onDeleteSession && (
-        <div className="absolute top-3 right-3 z-10">
+        <div className="flex-shrink-0 flex justify-end pb-1">
           <Dialog open={sessionManagerOpen} onOpenChange={setSessionManagerOpen}>
             <Button
               variant="ghost"
@@ -231,7 +231,7 @@ export function ChatPanel({
               title={t('chat.sessions')}
             >
               <Clock className="h-4 w-4" />
-              <span className="text-xs hidden sm:inline">{t('chat.sessions')}</span>
+              <span className="text-xs">{t('chat.sessions')}</span>
             </Button>
             <DialogContent className="sm:max-w-[420px] p-0 overflow-hidden">
               <DialogTitle className="sr-only">{t('chat.sessionsTitle')}</DialogTitle>
@@ -492,14 +492,14 @@ export function ChatPanel({
       </ScrollArea>
 
       {searchScope && (
-        <div className="max-w-3xl mx-auto w-full px-4 sm:px-6">
+        <div className="max-w-3xl mx-auto w-full px-1 sm:px-6">
           <ContextIndicator {...searchScope} />
         </div>
       )}
 
       {/* Input Area: floating pill, centered */}
-      <div className="flex-shrink-0 px-4 sm:px-6 pb-4 pt-2">
-        <div className="max-w-3xl mx-auto w-full space-y-3">
+      <div className="flex-shrink-0 px-1 sm:px-6 pb-4 pt-2">
+        <div className="@container max-w-3xl mx-auto w-full space-y-3">
           {/* Always-on intent buttons — quick ways to ask, shown once a chat is
               underway (the empty state already shows the bigger starter cards). */}
           {messages.length > 0 && !attachedImage && (
@@ -567,8 +567,8 @@ export function ChatPanel({
             </div>
           )}
 
-          {/* Pill input row */}
-          <div className="flex gap-2 items-end min-w-0 rounded-2xl border bg-background shadow-sm px-2 py-1.5 focus-within:ring-1 focus-within:ring-ring transition-shadow">
+          {/* Pill input row. In a narrow panel the text has the first line to itself. */}
+          <div className="flex flex-wrap @md:flex-nowrap gap-x-2 items-end min-w-0 rounded-2xl border bg-background shadow-sm px-2 py-1.5 focus-within:ring-1 focus-within:ring-ring transition-shadow">
             {onSendImageMessage && (
               <>
                 <input
@@ -609,7 +609,7 @@ export function ChatPanel({
                 return `${main} (${hint})`
               })()}
               disabled={isStreaming}
-              className="flex-1 min-h-[40px] max-h-[160px] resize-none py-2 px-2 min-w-0 border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 bg-transparent"
+              className="order-first flex-1 basis-full @md:order-none @md:basis-0 min-h-[40px] max-h-[160px] resize-none py-2 px-2 min-w-0 border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 bg-transparent"
               rows={1}
             />
             {isStreaming && onCancelStreaming ? (
@@ -617,7 +617,7 @@ export function ChatPanel({
                 onClick={onCancelStreaming}
                 size="icon"
                 variant="destructive"
-                className="h-9 w-9 flex-shrink-0 rounded-full"
+                className="h-9 w-9 flex-shrink-0 rounded-full ml-auto"
                 title={t('chat.stop')}
                 aria-label={t('chat.stop')}
               >
@@ -628,7 +628,7 @@ export function ChatPanel({
                 onClick={handleSend}
                 disabled={(!input.trim() && !attachedImage) || isStreaming}
                 size="icon"
-                className="h-9 w-9 flex-shrink-0 rounded-full"
+                className="h-9 w-9 flex-shrink-0 rounded-full ml-auto"
               >
                 {isStreaming ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

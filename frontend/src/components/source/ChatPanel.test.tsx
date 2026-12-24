@@ -43,6 +43,16 @@ describe('an answer that was stopped or broke off', () => {
   })
 })
 
+it('has the button for the conversations above the messages, not on them', () => {
+  const { container } = show({
+    messages: turn({}), onSelectSession: vi.fn(), onCreateSession: vi.fn(), onDeleteSession: vi.fn(),
+  })
+  const button = screen.getByRole('button', { name: 'chat.sessions' })
+  const messages = container.querySelector('[data-slot="scroll-area"]')!
+  expect(button.closest('.absolute')).toBeNull()
+  expect(button.compareDocumentPosition(messages) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
 it('asks again what the failed answer was about', () => {
   const ask = vi.fn()
   show({

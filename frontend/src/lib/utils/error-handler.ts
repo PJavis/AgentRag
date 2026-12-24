@@ -25,13 +25,20 @@ const ERROR_MAP: Record<string, string> = {
   "The search index does not answer, so nothing was deleted": "apiErrors.searchIndexDown",
 };
 
-/** What the server gave as the reason. A list of refused fields, or "Request
- * failed with status code 500", is nothing to show to a reader. */
+/** What the server gave as the reason. A list of refused fields, "Request failed
+ * with status code 500", or the "Failed to fetch" of a lost connection, which is
+ * a TypeError, is nothing to show to a reader. */
 function reasonOf(error: unknown): string | undefined {
-  if (typeof error === 'string') return error
+  if (error instanceof TypeError) return undefined
   const from = (isAxiosError(error) ? error.response?.data : error) as { detail?: unknown, message?: unknown } | undefined
   const reason = from?.detail ?? from?.message
   return typeof reason === 'string' ? reason : undefined
+}
+
+/** What to throw when `fetch` was answered with an error status. */
+export async function refusal(response: Response): Promise<Error> {
+  const answer = await response.json().catch(() => null)
+  return new Error(typeof answer?.detail === 'string' ? answer.detail : undefined)
 }
 
 /**

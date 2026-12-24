@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { refusal } from '@/lib/utils/error-handler'
 import { SearchRequest, SearchResponse, AskRequest } from '@/lib/types/search'
 
 export const searchApi = {
@@ -41,18 +42,7 @@ export const searchApi = {
       signal
     })
 
-    if (!response.ok) {
-      // Try to extract error message from response
-      let errorMessage = `HTTP error! status: ${response.status}`
-      try {
-        const errorData = await response.json()
-        errorMessage = errorData.detail || errorData.message || errorMessage
-      } catch {
-        // If response isn't JSON, use status text
-        errorMessage = response.statusText || errorMessage
-      }
-      throw new Error(errorMessage)
-    }
+    if (!response.ok) throw await refusal(response)
 
     if (!response.body) {
       throw new Error('No response body received')

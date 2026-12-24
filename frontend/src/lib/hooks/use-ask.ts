@@ -50,7 +50,7 @@ export function useAsk() {
           } else if (event.type === 'final_answer') {
             setState((prev) => ({ ...prev, answer: event.content || prev.answer, citations: event.citations ?? [] }))
           } else if (event.type === 'error') {
-            throw new Error(event.message || 'Stream error occurred')
+            throw new Error(event.message)
           }
         }
       }
@@ -58,7 +58,7 @@ export function useAsk() {
       if (signal.aborted) return
       console.error('Ask error:', error)
       toast.error(t('apiErrors.askFailed'), {
-        description: getApiErrorMessage((error as Error).message, (key) => t(key)),
+        description: getApiErrorMessage(error, (key) => t(key)),
       })
     }
     setState((prev) => ({ ...prev, isStreaming: false }))

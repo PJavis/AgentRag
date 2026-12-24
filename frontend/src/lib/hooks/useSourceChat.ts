@@ -63,9 +63,8 @@ export function useSourceChat(sourceId: string) {
       setCurrentSessionId(newSession.id)
       toast.success(t('chat.sessionCreated'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToCreateSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToCreateSession'))
     }
   })
 
@@ -78,9 +77,8 @@ export function useSourceChat(sourceId: string) {
       queryClient.invalidateQueries({ queryKey: ['sourceChatSession', sourceId, currentSessionId] })
       toast.success(t('chat.sessionUpdated'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToUpdateSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToUpdateSession'))
     }
   })
 
@@ -101,9 +99,8 @@ export function useSourceChat(sourceId: string) {
       }
       toast.success(t('chat.sessionDeleted'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToDeleteSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToDeleteSession'))
     }
   })
 
@@ -123,10 +120,9 @@ export function useSourceChat(sourceId: string) {
         sessionId = newSession.id
         setCurrentSessionId(sessionId)
         queryClient.invalidateQueries({ queryKey: ['sourceChatSessions', sourceId] })
-      } catch (err: unknown) {
-        const error = err as { response?: { data?: { detail?: string } }, message?: string };
+      } catch (error: unknown) {
         console.error('Failed to create chat session:', error)
-        toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToCreateSession'))
+        toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToCreateSession'))
         return
       }
     }
@@ -215,7 +211,7 @@ export function useSourceChat(sourceId: string) {
                   )
                 }
               } else if (data.type === 'error') {
-                throw new Error(data.message || 'Stream error')
+                throw new Error(data.message)
               }
             } catch (e) {
               if (e instanceof SyntaxError) {
@@ -228,15 +224,14 @@ export function useSourceChat(sourceId: string) {
         }
         if (done) break
       }
-    } catch (err: unknown) {
+    } catch (error: unknown) {
       if (abortController.signal.aborted) {
         // User pressed Stop: keep what already streamed, drop nothing.
         toast.info(t('chat.generationStopped'))
         return
       }
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
       console.error('Error sending message:', error)
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToSendMessage'))
+      toast.error(getApiErrorMessage(error, (key) => t(key), receivedFrame ? 'apiErrors.genericError' : 'apiErrors.failedToSendMessage'))
       if (!receivedFrame) {
         // Never reached the backend's stream: nothing was persisted, drop the
         // optimistic question.
@@ -245,7 +240,7 @@ export function useSourceChat(sourceId: string) {
         // The backend stored the question and failed answering: show the
         // failure (with any partial text) so ChatPanel offers Retry, instead of
         // leaving a half answer that looks normal.
-        const detail = error.message || 'stream error'
+        const detail = (error as Error).message || 'stream error'
         const failedId = aiMessage?.id ?? `failed-${Date.now()}`
         setMessages(prev => {
           const exists = prev.some(m => m.id === failedId)

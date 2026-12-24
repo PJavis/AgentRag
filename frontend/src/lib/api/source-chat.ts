@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { refusal } from '@/lib/utils/error-handler'
 import {
   SourceChatSession,
   SourceChatSessionWithMessages,
@@ -84,10 +85,8 @@ export const sourceChatApi = {
       },
       body: JSON.stringify(data),
       signal,
-    }).then(response => {
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
-      }
+    }).then(async response => {
+      if (!response.ok) throw await refusal(response)
       return response.body
     })
   }

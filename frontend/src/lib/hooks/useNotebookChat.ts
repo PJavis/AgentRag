@@ -120,9 +120,8 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       setCurrentSessionId(newSession.id)
       toast.success(t('chat.sessionCreated'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToCreateSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToCreateSession'))
     }
   })
 
@@ -141,9 +140,8 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       })
       toast.success(t('chat.sessionUpdated'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToUpdateSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToUpdateSession'))
     }
   })
 
@@ -163,9 +161,8 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       if (currentSessionId === deletedId) setCurrentSessionId(null)
       toast.success(t('chat.sessionDeleted'))
     },
-    onError: (err: unknown) => {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToDeleteSession'))
+    onError: (error: unknown) => {
+      toast.error(getApiErrorMessage(error, (key) => t(key), 'apiErrors.failedToDeleteSession'))
     }
   })
 
@@ -404,7 +401,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       // wait and could persist the turn twice — show the failure, keep the
       // partial answer, and let the user Retry.
       console.warn('no complete answer:', err)
-      const error = getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage')
+      const error = getApiErrorMessage(err, (key) => t(key), started ? 'apiErrors.genericError' : 'apiErrors.failedToSendMessage')
       update({ answer: { ...answer, content: accumulated, error, question: message, source_ids: sourceIds }, ended: true })
       toast.error(started ? t('chat.answerFailed') : error)
       if (sessionId) await reloadSession(sessionId)

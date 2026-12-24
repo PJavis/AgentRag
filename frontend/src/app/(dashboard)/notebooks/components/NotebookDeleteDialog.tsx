@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { useNotebookDeletePreview, useDeleteNotebook } from '@/lib/hooks/use-notebooks'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useRouter } from 'next/navigation'
 
 interface NotebookDeleteDialogProps {
@@ -83,7 +84,7 @@ export function NotebookDeleteDialog({
             </div>
           ) : previewError ? (
             <div className="text-sm text-destructive">
-              {t('common.error')}: {previewError.message || 'Failed to load preview'}
+              {t('common.error')}: {getApiErrorMessage(previewError, (key) => t(key))}
             </div>
           ) : preview ? (
             <>

@@ -48,6 +48,7 @@ interface Stream {
   asked: Record<string, unknown>
   send: (event: string, data: object) => Promise<void>
   end: () => Promise<void>
+  lose: () => Promise<void>
   finish: () => Promise<void>
 }
 const streams: Stream[] = []
@@ -60,11 +61,12 @@ const openStream = vi.fn(async (_url: string, init: RequestInit) => {
   const send = (event: string, data: object) =>
     act(async () => out.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)))
   const end = () => act(async () => out.close())
+  const lose = () => act(async () => out.error(new TypeError('network error')))
   const finish = async () => {
     await send('done', { reasoning_path: 'semantic' })
     await end()
   }
-  streams.push({ asked, send, end, finish })
+  streams.push({ asked, send, end, lose, finish })
   return new Response(body)
 })
 
@@ -230,6 +232,15 @@ describe('an answer that breaks off', () => {
     await stream.end()
     await waitFor(() => expect(chat.current.isSending).toBe(false))
     expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !stream error'])
+  })
+
+  it('is recognized when the connection is lost', async () => {
+    const chat = await open()
+    const stream = await ask(chat, 'new question')
+    await stream.send('token', { text: 'part' })
+    await stream.lose()
+    await waitFor(() => expect(chat.current.isSending).toBe(false))
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !apiErrors.genericError'])
   })
 
   it('is not asked for again without a word when the stream ends at once', async () => {

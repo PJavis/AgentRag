@@ -26,6 +26,7 @@ from typing import Any
 
 from redis.exceptions import RedisError
 
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ def _sync_client():
     if _SYNC_CLIENT is None and settings.REDIS_URL:
         from redis import Redis  # sync client
 
-        _SYNC_CLIENT = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        _SYNC_CLIENT = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     return _SYNC_CLIENT
 
 
@@ -114,7 +115,7 @@ def _async_client():
     if _ASYNC_CLIENT is None and settings.REDIS_URL:
         from redis.asyncio import Redis as AsyncRedis
 
-        _ASYNC_CLIENT = AsyncRedis.from_url(settings.REDIS_URL, decode_responses=True)
+        _ASYNC_CLIENT = AsyncRedis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     return _ASYNC_CLIENT
 
 

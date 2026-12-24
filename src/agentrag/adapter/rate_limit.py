@@ -19,6 +19,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 LOGIN_ATTEMPTS_PER_MIN = 10
@@ -66,7 +67,7 @@ def _client():
     if _redis is None and settings.REDIS_URL:
         import redis.asyncio as aioredis
 
-        _redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        _redis = aioredis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     return _redis
 
 

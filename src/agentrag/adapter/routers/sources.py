@@ -637,8 +637,9 @@ async def progress_stream(request: Request):
     from redis.exceptions import RedisError
 
     from src.agentrag.common.progress import channel_for
+    from src.agentrag.common.redis_options import REDIS_OPTIONS
 
-    client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    client = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     ps = client.pubsub()
     try:
         await ps.subscribe(channel_for(user_id))

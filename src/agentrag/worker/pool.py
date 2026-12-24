@@ -6,13 +6,20 @@ from typing import Any
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
 from arq.constants import default_queue_name, result_key_prefix
+from redis.asyncio import ConnectionPool
+
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 
 _pool: ArqRedis | None = None
 
 
 async def init_pool(redis_url: str) -> ArqRedis:
     global _pool
-    _pool = await create_pool(RedisSettings.from_dsn(redis_url))
+    # ARQ waits some seconds for a Redis that is just starting, but has no setting for
+    # a time limit on the answers.
+    await (await create_pool(RedisSettings.from_dsn(redis_url))).aclose()
+    limits = {name: value for name, value in REDIS_OPTIONS.items() if name != "decode_responses"}
+    _pool = ArqRedis.from_pool(ConnectionPool.from_url(redis_url, **limits))
     return _pool
 
 

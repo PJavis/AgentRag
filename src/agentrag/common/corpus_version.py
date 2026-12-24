@@ -11,6 +11,7 @@ import logging
 import time
 import uuid
 
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def _client():
         try:
             from redis import Redis
 
-            _CLIENT = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+            _CLIENT = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
         except Exception as exc:  # noqa: BLE001 — valkey optional
             logger.debug("corpus_version: redis init failed (%s)", exc)
             return None

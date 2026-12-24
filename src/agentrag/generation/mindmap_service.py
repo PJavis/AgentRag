@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from src.agentrag.common.corpus_version import get_corpus_version
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.services.llm_gateway import LLMGateway
@@ -55,7 +56,7 @@ class MindmapService:
     @classmethod
     def _client(cls) -> Redis | None:
         if cls._valkey is None and settings.REDIS_URL:
-            cls._valkey = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+            cls._valkey = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
         return cls._valkey
 
     @staticmethod

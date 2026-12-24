@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from src.agentrag.common.corpus_version import get_corpus_version
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ class AnswerCache:
             try:
                 from redis import Redis
 
-                _CLIENT = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+                _CLIENT = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
             except Exception as exc:  # noqa: BLE001 — valkey optional
                 logger.debug("answer_cache: redis init failed (%s)", exc)
                 return None

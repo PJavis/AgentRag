@@ -20,6 +20,9 @@ export function useNote(id?: string, options?: { enabled?: boolean }) {
     queryKey: QUERY_KEYS.note(noteId),
     queryFn: () => notesApi.get(noteId),
     enabled: !!noteId && (options?.enabled ?? true),
+    // For the editor: asked for at every opening, and not again while somebody writes in it.
+    gcTime: 0,
+    staleTime: Infinity,
   })
 }
 

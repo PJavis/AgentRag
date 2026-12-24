@@ -6,6 +6,6 @@ export function useInsight(id: string, options?: { enabled?: boolean }) {
     queryKey: ['insights', id],
     queryFn: () => insightsApi.get(id),
     enabled: options?.enabled !== false && !!id,
-    staleTime: 30 * 1000, // 30 seconds
+    gcTime: 0, // Asked for at every opening: an insight that is made again keeps its id
   })
 }

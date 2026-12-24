@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AxiosError } from 'axios'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { apiClient } from '@/lib/api/client'
@@ -34,15 +34,23 @@ beforeEach(() => {
 })
 
 function show(modal: string) {
-  address.params = new URLSearchParams({ modal, id })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={queryClient}><ModalProvider /></QueryClientProvider>)
-  return queryClient
+  const page = () => <QueryClientProvider client={queryClient}><ModalProvider /></QueryClientProvider>
+  address.params = new URLSearchParams({ modal, id })
+  const { rerender } = render(page())
+  return {
+    queryClient,
+    drawAgain: () => rerender(page()),
+    goTo: (params: Record<string, string>) => {
+      address.params = new URLSearchParams(params)
+      rerender(page())
+    },
+  }
 }
 
 // Its editor was empty, and saving a note failed everywhere.
 it('opens a note from the search page and saves it', async () => {
-  const queryClient = show('note')
+  const { queryClient } = show('note')
   queryClient.setQueryData(['notes', 'its-notebook'], [])
   await waitFor(() => expect(screen.getByLabelText('content')).toHaveValue('Khởi đầu 500 mg'))
 
@@ -60,4 +68,39 @@ it('opens a note from the search page and saves it', async () => {
 it('opens an insight', async () => {
   show('insight')
   expect(await screen.findByText('Chống chỉ định khi eGFR dưới 30')).toBeTruthy()
+})
+
+// The editor opened the text of five minutes ago, and saving it removed what somebody
+// else had written since. An insight that was made again was shown as it had been.
+it.each([
+  { modal: 'note', path: `/notes/${id}`, shown: () => screen.queryByLabelText<HTMLTextAreaElement>('content')?.value },
+  { modal: 'insight', path: `/insights/${id}`, shown: () => screen.queryByRole('dialog')?.querySelector('p')?.textContent },
+])('opens the $modal as it is now', async ({ modal, path, shown }) => {
+  const { goTo } = show(modal)
+  await waitFor(() => expect(shown()).toBe(stored[path].content))
+  goTo({})
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  stored[path].content = 'Bản mới của đồng nghiệp'
+  goTo({ modal, id })
+  const seen = [shown()]
+  await waitFor(() => expect(seen.push(shown()) && shown()).toBe('Bản mới của đồng nghiệp'))
+  expect(seen).not.toContain('Khởi đầu 500 mg')
+})
+
+it('leaves alone what is being written', async () => {
+  const { drawAgain } = show('note')
+  await waitFor(() => expect(screen.getByLabelText('content')).toHaveValue('Khởi đầu 500 mg'))
+  fireEvent.change(screen.getByLabelText('content'), { target: { value: 'Khởi đầu 500 mg, tăng dần' } })
+
+  drawAgain()
+  expect(screen.getByLabelText('content')).toHaveValue('Khởi đầu 500 mg, tăng dần')
+
+  stored[`/notes/${id}`].content = 'Bản mới của đồng nghiệp'
+  await act(async () => {
+    onlineManager.setOnline(false)
+    onlineManager.setOnline(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(screen.getByLabelText('content')).toHaveValue('Khởi đầu 500 mg, tăng dần')
 })

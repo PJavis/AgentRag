@@ -69,6 +69,16 @@ it('shows all documents when there is room for them, and each one once', async (
   await waitFor(() => expect(titles()).toEqual(stored.map((s) => s.title)))
 })
 
+it('says which documents failed, and why, instead of whether they were indexed', async () => {
+  Object.assign(stored[0], { embedded: true })
+  Object.assign(stored[1], { embedded: true, status: 'failed', message: 'Not completely deleted' })
+  await show()
+  const [, indexed, failed] = screen.getAllByRole('row')
+  expect(within(indexed).getByText('sources.yes')).toBeInTheDocument()
+  expect(within(failed).queryByText('sources.yes')).toBeNull()
+  expect(within(failed).getByText('sources.statusFailed')).toHaveAttribute('title', 'Not completely deleted')
+})
+
 it('shows a document that was just uploaded', async () => {
   await show()
   create.mockImplementation(async () => { stored.unshift({ id: 'new', title: 'Tài liệu 999', created: '2026-01-02' }) })

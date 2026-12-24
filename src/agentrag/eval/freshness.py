@@ -36,9 +36,15 @@ def _rank_of(hits: list[dict[str, Any]], needle: str) -> int | None:
 async def ingest_all(folder: str) -> None:
     """For an evaluation: the ingest reports a file that failed and goes on, but on a
     corpus that lacks documents the scores measure the gap."""
+    from src.agentrag.config import settings
     from src.agentrag.ingestion.pipeline import ingest_folder
 
-    report = await ingest_folder(folder)
+    # Without facts: the worker of the app would extract them, into the index of the app.
+    facts, settings.STRUCTMEM_ENABLED = settings.STRUCTMEM_ENABLED, False
+    try:
+        report = await ingest_folder(folder)
+    finally:
+        settings.STRUCTMEM_ENABLED = facts
     if report["failed"]:
         raise RuntimeError(f"{report['failed']} of {report['total']} documents could not be ingested; see the log")
 

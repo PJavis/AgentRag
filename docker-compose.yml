@@ -241,6 +241,9 @@ services:
     container_name: agentrag-worker
     profiles: ["app"]
     restart: unless-stopped
+    # It cannot answer the stop signal while it reads a long file. Killed after the usual ten
+    # seconds, the queue would wait for an hour before it reads that file again.
+    stop_grace_period: 2m
     env_file: .env
     environment:
       POSTGRES_HOST: postgres

@@ -89,6 +89,11 @@ export function useSourceChat(sourceId: string) {
     mutationFn: (sessionId: string) => 
       sourceChatApi.deleteSession(sourceId, sessionId),
     onSuccess: (_, deletedId) => {
+      // Out of the list at once: the latest one of it is opened next.
+      queryClient.setQueryData<SourceChatSession[]>(
+        ['sourceChatSessions', sourceId],
+        list => list?.filter(s => s.id !== deletedId)
+      )
       queryClient.invalidateQueries({ queryKey: ['sourceChatSessions', sourceId] })
       if (currentSessionId === deletedId) {
         setCurrentSessionId(null)

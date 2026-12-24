@@ -81,8 +81,8 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
         id: transformation.id,
         data: {
           name: data.name,
-          title: data.title || undefined,
-          description: data.description || undefined,
+          title: data.title || data.name,
+          description: data.description || '',
           prompt: data.prompt,
         },
       })

@@ -28,6 +28,9 @@ export function useTransformation(id?: string, options?: { enabled?: boolean }) 
     queryKey: TRANSFORMATION_QUERY_KEYS.transformation(transformationId),
     queryFn: () => transformationsApi.get(transformationId),
     enabled: !!transformationId && (options?.enabled ?? true),
+    // As for a note: asked for at every opening, and not again while somebody writes.
+    gcTime: 0,
+    staleTime: Infinity,
   })
 }
 

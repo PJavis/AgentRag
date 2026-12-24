@@ -356,6 +356,7 @@ export const bnIN = {
     readingTime: "{min} মিনিট পড়া",
     readingTimeTitle: "আনুমানিক পড়ার সময়",
     answerFailed: "উত্তর তৈরি করা যায়নি",
+    answerIncomplete: "এই উত্তরটি অসম্পূর্ণ",
     generationStopped: "জেনারেশন থামানো হয়েছে",
     sessions: "সেশনগুলি",
     sessionTitlePlaceholder: "এখানে একটি শিরোনাম লিখুন...",

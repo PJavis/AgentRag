@@ -356,6 +356,7 @@ export const itIT = {
     readingTime: "{min} min di lettura",
     readingTimeTitle: "Tempo di lettura stimato",
     answerFailed: "Impossibile generare una risposta",
+    answerIncomplete: "Questa risposta è incompleta",
     generationStopped: "Generazione interrotta",
     sessions: "Sessioni",
     sessionTitlePlaceholder: "Digita un titolo qui...",

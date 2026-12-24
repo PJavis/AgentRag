@@ -356,6 +356,7 @@ export const ruRU = {
     readingTime: "{min} мин чтения",
     readingTimeTitle: "Примерное время чтения",
     answerFailed: "Не удалось сгенерировать ответ",
+    answerIncomplete: "Этот ответ не завершён",
     generationStopped: "Генерация остановлена",
     sessions: "Сессии",
     sessionTitlePlaceholder: "Введите название...",

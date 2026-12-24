@@ -367,6 +367,9 @@ export function ChatPanel({
                           onCitationClick={handleCitationClick}
                         />
                       )}
+                      {failure.incomplete && (
+                        <p role="note" className="mt-2 text-xs text-muted-foreground">{t('chat.answerIncomplete')}</p>
+                      )}
                       {/* Action row + follow-ups: hidden on the actively-streaming
                           bubble (no premature save/regenerate/feedback) and on any
                           empty bubble (so a content-less placeholder shows nothing). */}
@@ -383,7 +386,7 @@ export function ChatPanel({
                               {t('chat.readingTime').replace('{min}', String(readingMinutes(message.content)))}
                             </Badge>
                           )}
-                          <MessageSignals message={message} />
+                          {!failure.incomplete && <MessageSignals message={message} />}
                           {(message.tool_trace?.length || message.timings_ms) && (
                             <Button
                               variant="ghost"
@@ -416,11 +419,13 @@ export function ChatPanel({
                             </Button>
                           )}
                         </div>
-                        <FeedbackButtons
-                          turnId={message.id}
-                          sessionId={currentSessionId ?? undefined}
-                          answer={message.content}
-                        />
+                        {!failure.incomplete && (
+                          <FeedbackButtons
+                            turnId={message.id}
+                            sessionId={currentSessionId ?? undefined}
+                            answer={message.content}
+                          />
+                        )}
                       </div>
                       )}
                       {showAnswerActions && (

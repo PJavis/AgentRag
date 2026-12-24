@@ -20,6 +20,8 @@ interface ChatLikeMessage {
 
 export interface ChatFailure {
   failed: boolean
+  /** Stopped or broken off, and saved as far as it got: an answer, but not all of it. */
+  incomplete: boolean
   /** Technical detail for the collapsed line under the friendly message. */
   detail: string
   /** Answer text produced before the failure (shown above the error). */
@@ -27,18 +29,18 @@ export interface ChatFailure {
 }
 
 export function chatFailure(message: ChatLikeMessage): ChatFailure {
-  if (message.type !== 'ai') return { failed: false, detail: '', partial: '' }
+  if (message.type !== 'ai') return { failed: false, incomplete: false, detail: '', partial: '' }
   if (message.error) {
-    return { failed: true, detail: message.error, partial: message.content }
+    return { failed: true, incomplete: false, detail: message.error, partial: message.content }
   }
   if (message.reasoning_path === 'error') {
     const content = message.content.trim()
     const detail = content.startsWith(AGENT_FAILED_PREFIX)
       ? content.slice(AGENT_FAILED_PREFIX.length).trim()
       : content
-    return { failed: true, detail, partial: '' }
+    return { failed: true, incomplete: false, detail, partial: '' }
   }
-  return { failed: false, detail: '', partial: '' }
+  return { failed: false, incomplete: message.reasoning_path === 'interrupted', detail: '', partial: '' }
 }
 
 /** The user question that produced the AI message at `index`, for Retry. */

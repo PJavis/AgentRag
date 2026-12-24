@@ -15,11 +15,17 @@ describe('chatFailure', () => {
 
   it('flags a stream that broke mid-answer and keeps the partial text', () => {
     const f = chatFailure({ type: 'ai', content: 'Nguyên nhân gồm', error: 'HTTP 502' })
-    expect(f).toEqual({ failed: true, detail: 'HTTP 502', partial: 'Nguyên nhân gồm' })
+    expect(f).toEqual({ failed: true, incomplete: false, detail: 'HTTP 502', partial: 'Nguyên nhân gồm' })
+  })
+
+  it('tells an answer that was stopped or broke off from one that failed', () => {
+    const f = chatFailure({ type: 'ai', content: 'Nguyên nhân gồm', reasoning_path: 'interrupted' })
+    expect(f).toEqual({ failed: false, incomplete: true, detail: '', partial: '' })
   })
 
   it('does not flag a normal answer', () => {
-    expect(chatFailure({ type: 'ai', content: 'Câu trả lời', reasoning_path: 'rag' }).failed).toBe(false)
+    expect(chatFailure({ type: 'ai', content: 'Câu trả lời', reasoning_path: 'rag' }))
+      .toEqual({ failed: false, incomplete: false, detail: '', partial: '' })
   })
 
   it('never flags a human message', () => {

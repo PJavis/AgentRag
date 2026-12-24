@@ -356,6 +356,7 @@ export const ptBR = {
     readingTime: "{min} min de leitura",
     readingTimeTitle: "Tempo estimado de leitura",
     answerFailed: "Não foi possível gerar uma resposta",
+    answerIncomplete: "Esta resposta está incompleta",
     generationStopped: "Geração interrompida",
     sessions: "Sessões",
     sessionTitlePlaceholder: "Digite um título aqui...",

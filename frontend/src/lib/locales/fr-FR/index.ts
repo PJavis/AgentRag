@@ -356,6 +356,7 @@ export const frFR = {
     readingTime: "{min} min de lecture",
     readingTimeTitle: "Temps de lecture estimé",
     answerFailed: "Impossible de générer une réponse",
+    answerIncomplete: "Cette réponse est incomplète",
     generationStopped: "Génération arrêtée",
     sessions: "Sessions",
     sessionTitlePlaceholder: "Saisissez un titre ici...",

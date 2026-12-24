@@ -356,6 +356,7 @@ export const zhTW = {
     readingTime: "閱讀約 {min} 分鐘",
     readingTimeTitle: "預計閱讀時間",
     answerFailed: "無法產生回答",
+    answerIncomplete: "此回答不完整",
     generationStopped: "已停止產生",
     sessions: "對話",
     sessionTitlePlaceholder: "在此輸入標題...",

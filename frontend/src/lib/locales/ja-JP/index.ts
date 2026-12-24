@@ -356,6 +356,7 @@ export const jaJP = {
     readingTime: "約{min}分で読了",
     readingTimeTitle: "推定読了時間",
     answerFailed: "回答を生成できませんでした",
+    answerIncomplete: "この回答は途中で終わっています",
     generationStopped: "生成を停止しました",
     sessions: "セッション",
     sessionTitlePlaceholder: "タイトルを入力...",

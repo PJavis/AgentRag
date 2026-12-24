@@ -160,3 +160,17 @@ as a `user_feedback` score on the turn's trace. See `docs/ops/langfuse-observabi
   Back up `postgres_data`. Elasticsearch is a rebuildable projection of PG.
 - Volumes: `postgres_data`, `es_data`, `valkey_data`, `ollama_data`, `images_data`,
   `langfuse_db_data`. Snapshot `postgres_data` + `images_data` at minimum.
+
+## 9. When something goes wrong
+
+`docker compose logs api` and `docker compose logs worker` write one line for each message, so
+`grep` finds the id of a document in them.
+
+| What you see | What to do |
+|---|---|
+| "The search index does not answer" when deleting or uploading | Look at `docker compose ps elasticsearch` and at the free disk space. On a disk that is 95% full, Elasticsearch refuses every change and says so only in its log; it allows them again by itself when there is space. Then delete, or press Retry, once more. Nothing was deleted, and an old version of a file can still be found |
+| In the log: "is deleted but still searchable" or "What was remembered of the deleted chats" | When Elasticsearch works again: `docker compose exec api python scripts/ops/purge_orphan_segments.py`, then the same with `--apply` |
+| An older backup of Postgres was restored | The same script: the index can hold documents that this backup does not know |
+| `AUTH_ENABLED` was changed | Everybody loads the page again. An open tab keeps the setting it started with |
+| The app was updated | The same: an open tab runs the old web app until it is loaded again |
+| "Too many requests" when somebody deletes many documents | 120 changes a minute for each user, `RATE_LIMIT_PER_MIN_DEFAULT`. What was not deleted stays ticked |

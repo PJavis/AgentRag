@@ -112,12 +112,16 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - An answer goes on being written while you look at another conversation or page, and is there, with
   Stop, when you come back. One that was stopped or broke off is kept and marked as incomplete.
 - The web app also works without internet when the server is on the same computer or in the building.
+- One line in the log for each message. The worker now writes which build it runs, too.
+- `docs/DEPLOY-RUNBOOK.md`, section 9: messages and what to do about them.
 
 **What answers got wrong before**
 - In a notebook with more than 30 sources, chat searched only those the page had loaded.
 - A passage that only shared words with the question could push out the best one, and
   questions that the documents do not cover were not recognised.
 - After a changed file was ingested again, the old version was still found and cited.
+- Where `scripts/migrate_structmem_indices.py` was run (since May 2026), chat found no facts of its
+  documents and remembered nothing of the conversation. Nothing to do: both are found now.
 - A passage that ran over a page break was cited at its second page.
 - "Theo bài này ..." and "bài 1" narrowed the search to any document with "bài" or "Bài 12" in its name.
 - An answer lost all its sources when it said that one detail is not mentioned in them.

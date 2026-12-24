@@ -12,6 +12,7 @@ import pytest
 from src.agentrag.adapter.account_deletion import delete_user_data
 from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
 from src.agentrag.adapter.routers.notebooks import delete_notebook
+from src.agentrag.chat.history import chat_upload_dir
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment, User
@@ -146,6 +147,17 @@ async def test_a_folder_that_another_document_shows_is_kept(old_documents, pictu
     assert (pictures / f"BN_Lan_{tag}" / "p1_0.jpg").exists()
     await document_service.delete_document(lan.document)
     assert not (pictures / f"BN_Lan_{tag}").exists()
+
+
+@pytest.mark.needs_postgres
+async def test_a_document_called_like_the_folder_of_the_chats_leaves_it_alone(old_documents):
+    """Its delete removed the pictures that people had attached to their chats, all of them."""
+    attached = chat_upload_dir(str(uuid.uuid4())) / "xray.jpg"
+    attached.parent.mkdir(parents=True)
+    attached.write_bytes(b"x")
+    doc = await old_documents("chat-uploads", f"xquang_{uuid.uuid4().hex}")
+    await document_service.delete_document(doc.document)
+    assert attached.exists()
 
 
 async def test_a_picture_nobody_could_describe_is_an_error(tmp_path):

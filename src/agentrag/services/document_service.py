@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 from sqlalchemy import delete, func, select
 
+from src.agentrag.chat.history import CHAT_UPLOADS
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -210,6 +211,7 @@ async def _clean_up(session: Any, refs: list[PurgeRef], others: _Others) -> None
         if ref.source_id and ref.source_id not in others.source_ids:
             folders.add(picture_folder(ref.source_id))
         folders.update(legacy_picture_folder(title) for title in ref.titles - others.titles)
+    folders.discard(CHAT_UPLOADS)  # a document can be called that, but these are the pictures of the chats
     for folder in folders - await _picture_folders_still_used(session, folders):
         if folder.strip("."):  # "" and ".." would take everything with them
             shutil.rmtree(Path(settings.IMAGE_STORAGE_DIR) / folder, ignore_errors=True)

@@ -33,7 +33,7 @@ from src.agentrag.adapter.models import (
     UpdateSessionRequest,
 )
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.chat.history import ConversationStore, chat_upload_dir
+from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import (
     attach_follow_ups,
     load_history,
@@ -1293,7 +1293,7 @@ async def chat_with_image(
     upload_dir.mkdir(parents=True, exist_ok=True)
     save_path = upload_dir / fname
     save_path.write_bytes(raw)
-    rel_url = f"/images/chat-uploads/{session_id}/{fname}"
+    rel_url = f"/images/{CHAT_UPLOADS}/{session_id}/{fname}"
 
     # Persist user turn with image marker so UI can render thumbnail.
     user_content = message.strip() or "[Hỏi về hình đã đính kèm]"

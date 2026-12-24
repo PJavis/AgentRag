@@ -18,9 +18,13 @@ from src.agentrag.database.models import ChatMessage, Conversation, EventLog
 logger = logging.getLogger(__name__)
 
 
+#: Below IMAGE_STORAGE_DIR, next to the picture folders of the documents.
+CHAT_UPLOADS = "chat-uploads"
+
+
 def chat_upload_dir(conversation_id: str) -> Path:
     """Where the images attached to one chat are kept."""
-    return Path(settings.IMAGE_STORAGE_DIR) / "chat-uploads" / conversation_id
+    return Path(settings.IMAGE_STORAGE_DIR) / CHAT_UPLOADS / conversation_id
 
 
 class ConversationStore:

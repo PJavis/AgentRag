@@ -47,7 +47,7 @@ class FakeSession:
     def emptied(self) -> list[str]:
         return [stmt.table.name for stmt in self.executed if stmt.is_delete]
 
-    async def scalars(self, _stmt):  # the folders of its pictures: none
+    async def scalars(self, _stmt):  # its older names, and who else has one of them: none
         return []
 
     async def delete(self, obj):
@@ -84,22 +84,16 @@ def bumps(monkeypatch):
     return seen
 
 
-async def _free(_session, _values):
-    return set()
-
-
 @pytest.fixture(autouse=True)
-def no_picture_shown_elsewhere(monkeypatch):
-    monkeypatch.setattr(document_service, "_picture_folders_still_used", _free)
+def no_other_documents(monkeypatch):
+    monkeypatch.setattr(document_service, "AsyncSessionLocal", lambda: FakeSession({}))
 
 
-@pytest.fixture
-def title_free(monkeypatch):
-    monkeypatch.setattr(document_service, "titles_of_others", _free)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
+async def _all(_session, names):
+    return set(names)
 
 
-async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es_calls, bumps, title_free):
+async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es_calls, bumps):
     doc_id = uuid.uuid4()
     doc = SimpleNamespace(id=doc_id, title="Lec 10", source_id=f"{doc_id}/Lec 10.pdf")
     session = FakeSession({doc_id: doc})
@@ -121,8 +115,7 @@ async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es
     assert bumps == [1]  # cached answers citing the doc are re-keyed
 
 
-async def test_delete_missing_returns_none_and_touches_nothing(monkeypatch, es_calls, bumps, title_free):
-    monkeypatch.setattr(document_service, "AsyncSessionLocal", lambda: FakeSession({}))
+async def test_delete_missing_returns_none_and_touches_nothing(es_calls, bumps):
     assert await document_service.delete_document(uuid.uuid4()) is None
     assert es_calls == [] and bumps == []
 
@@ -131,11 +124,7 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     # Another document carries the same title: its segments must survive. The
     # deleted one's segments go by document_id; title-keyed data (legacy
     # segments, entities, images) is kept.
-    async def _used(_session, titles):
-        return set(titles)
-
-    monkeypatch.setattr(document_service, "titles_of_others", _used)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
+    monkeypatch.setattr(document_service, "titles_of_others", _all)
     monkeypatch.setattr(document_service.settings, "IMAGE_STORAGE_DIR", str(tmp_path))
     (tmp_path / "Shared").mkdir()
     ref = document_service.PurgeRef("d1", "Shared", "d1/Shared.pdf")
@@ -146,7 +135,7 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     assert bumps == [1]
 
 
-async def test_es_failure_is_reported_not_raised(monkeypatch, bumps, title_free):
+async def test_es_failure_is_reported_not_raised(monkeypatch, bumps):
     class BrokenES:
         async def delete_document(self, title, document_id=None, **kw):
             raise ConnectionError("es down")
@@ -198,11 +187,7 @@ def test_every_delete_route_uses_the_service(module, func, expected):
 async def test_shared_structmem_group_is_not_purged(monkeypatch, es_calls, bumps):
     # Legacy uploads used the bare filename as source_id: two users' "report.pdf"
     # share one StructMem group. Deleting one must not wipe the other's memory.
-    async def _shared(_session, ids):
-        return set(ids)
-
-    monkeypatch.setattr(document_service, "titles_of_others", _free)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _shared)
+    monkeypatch.setattr(document_service, "groups_of_others", _all)
     await document_service.purge_document_artifacts(
         [document_service.PurgeRef("d1", "report", "report.pdf")]
     )

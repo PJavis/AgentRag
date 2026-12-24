@@ -22,7 +22,7 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import delete, func, select
 
@@ -68,6 +68,13 @@ class PurgeRef:
     @property
     def titles(self) -> set[str]:
         return {t for t in (self.title, *self.first_titles) if t}
+
+    @property
+    def group_id(self) -> str | None:
+        """Where its StructMem memory is."""
+        from src.agentrag.graph.structmem_service import StructMemService
+
+        return StructMemService.normalize_group_id(self.source_id) if self.source_id else None
 
 
 SEARCH_INDEX_DOWN = "The search index does not answer, so nothing was deleted. Try again in a moment."
@@ -134,43 +141,49 @@ async def owners_of_titles(session: Any) -> dict[str, list[str]]:
     return owners
 
 
-async def _source_ids_still_used(session: Any, source_ids: list[str]) -> set[str]:
-    """source_ids another document still carries. StructMem memory is grouped
-    by source_id, and legacy uploads used the bare filename, so two users'
-    "report.pdf" share one group: purging it would delete the other's memory."""
-    if not source_ids:
-        return set()
-    return set(await session.scalars(
-        select(Document.source_id).where(Document.source_id.in_(source_ids)).distinct()
-    ))
+async def groups_of_others(session: Any, groups: Any, document_id: Any = None) -> set[str]:
+    """Those of the StructMem `groups` that hold memory of a document other than
+    `document_id` too. A group is named after the source_id. Legacy uploads used the bare
+    filename, so two users' "report.pdf" share one, and so do "Bỏng.pdf" and "Băng.pdf":
+    what is no ASCII letter or digit becomes "_"."""
+    from src.agentrag.graph.structmem_service import StructMemService
+
+    source_ids = await session.scalars(select(Document.source_id).where(
+        Document.source_id.is_not(None), Document.id.is_distinct_from(document_id)))
+    return set(groups) & {StructMemService.normalize_group_id(s) for s in source_ids}
 
 
-async def _names_of_others(session: Any, refs: list[PurgeRef]) -> tuple[set[str], set[str]]:
-    """The titles and the source_ids of deleted documents that others still have."""
-    return (await titles_of_others(session, {t for r in refs for t in r.titles}),
-            await _source_ids_still_used(session, [r.source_id for r in refs if r.source_id]))
+class _Others(NamedTuple):
+    """Names of deleted documents that documents which stay have too."""
+
+    titles: set[str]
+    groups: set[str]
+    source_ids: set[str]
 
 
-async def _clear_search_index(
-    refs: list[PurgeRef], names_of_others: tuple[set[str], set[str]], *, must: bool,
-) -> dict[str, Any]:
+async def _names_of_others(session: Any, refs: list[PurgeRef]) -> _Others:
+    source_ids = {r.source_id for r in refs if r.source_id}
+    return _Others(
+        titles=await titles_of_others(session, {t for r in refs for t in r.titles}),
+        groups=await groups_of_others(session, {r.group_id for r in refs}),
+        source_ids=set(await session.scalars(
+            select(Document.source_id).where(Document.source_id.in_(source_ids)).distinct())),
+    )
+
+
+async def _clear_search_index(refs: list[PurgeRef], others: _Others, *, must: bool) -> dict[str, Any]:
     """Take documents out of the search index. Returns per-document results keyed by
     document id. One that stays searchable raises SearchIndexDown with `must`, and is
     only logged without."""
-    from src.agentrag.graph.structmem_service import StructMemService
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 
-    titles_used, groups_used = names_of_others
     purged: dict[str, Any] = {}
     for ref in refs:
         try:
             purged[ref.document_id] = await ElasticsearchStore().delete_document(
-                ref.titles - titles_used,
+                ref.titles - others.titles,
                 document_id=ref.document_id,
-                group_id=(
-                    StructMemService.normalize_group_id(ref.source_id)
-                    if ref.source_id and ref.source_id not in groups_used else None
-                ),
+                group_id=None if ref.group_id in others.groups else ref.group_id,
                 stop_at_error=must,
             )
         except Exception as exc:
@@ -184,20 +197,19 @@ async def _clear_search_index(
     return purged
 
 
-async def _clean_up(session: Any, refs: list[PurgeRef], names_of_others: tuple[set[str], set[str]]) -> None:
+async def _clean_up(session: Any, refs: list[PurgeRef], others: _Others) -> None:
     """What else is left of documents whose rows are gone: their pictures, and cached answers
     that quote them. A new corpus version makes the cache forget those."""
     import asyncio
 
     if not refs:
         return
-    titles_used, sources_used = names_of_others
     folders: set[str] = set()
     for ref in refs:
         folders.update(ref.picture_folders)
-        if ref.source_id and ref.source_id not in sources_used:
+        if ref.source_id and ref.source_id not in others.source_ids:
             folders.add(picture_folder(ref.source_id))
-        folders.update(legacy_picture_folder(title) for title in ref.titles - titles_used)
+        folders.update(legacy_picture_folder(title) for title in ref.titles - others.titles)
     for folder in folders - await _picture_folders_still_used(session, folders):
         if folder.strip("."):  # "" and ".." would take everything with them
             shutil.rmtree(Path(settings.IMAGE_STORAGE_DIR) / folder, ignore_errors=True)
@@ -215,24 +227,25 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
     their Postgres rows are gone already. Bumps the corpus version once. Returns
     per-document results keyed by document id."""
     async with AsyncSessionLocal() as session:
-        names = await _names_of_others(session, refs)
-        purged = await _clear_search_index(refs, names, must=False)
-        await _clean_up(session, refs, names)
+        others = await _names_of_others(session, refs)
+        purged = await _clear_search_index(refs, others, must=False)
+        await _clean_up(session, refs, others)
     return purged
 
 
 async def commit_delete(session: Any, refs: list[PurgeRef]) -> dict[str, Any]:
     """Commit a transaction that has deleted the rows of documents, once the search index
     has let go of them. Raises SearchIndexDown, with nothing committed, when it does not."""
-    names = await _names_of_others(session, refs)
-    purged = await _clear_search_index(refs, names, must=True)
+    others = await _names_of_others(session, refs)
+    purged = await _clear_search_index(refs, others, must=True)
     await session.commit()
-    # Another document of such a name may have been deleted at the same moment, and have left
-    # what goes by the name to this one. Only now can one of the two see that the other is gone.
-    before, names = names, await _names_of_others(session, refs)
-    if names != before:
-        await _clear_search_index(refs, names, must=False)
-    await _clean_up(session, refs, names)
+    if any(others):
+        # That other document may have been deleted at the same moment, and have left what goes
+        # by the name to this one. Only now can one of the two see that the other is gone.
+        before, others = others, await _names_of_others(session, refs)
+        if others != before:
+            await _clear_search_index(refs, others, must=False)
+    await _clean_up(session, refs, others)
     return purged
 
 

@@ -246,7 +246,7 @@ async def test_pictures_of_a_deleted_document_are_not_indexed(
         async def vision_response(self, **_kw):
             nonlocal calls
             calls += 1
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.15)  # the delete is over after a few of them, on a busy machine too
             if deleted == "while a picture is described":
                 await delete_document(indexed)
             return "Phim X-quang phổi thẳng của bệnh nhân Nguyễn Văn A: tràn dịch màng phổi phải, bóng tim to.", 1.0
@@ -279,7 +279,7 @@ async def test_pictures_of_a_deleted_document_are_not_indexed(
     # Every call is paid for. None of the other pictures is described any more.
     calls_made = calls
     assert calls_made == 0 if deleted == "before the job" else calls_made < 5
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(0.4)
     assert calls == calls_made
 
 

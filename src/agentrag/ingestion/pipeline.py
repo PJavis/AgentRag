@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.services.document_service import (
     current_title,
+    groups_of_others,
     known_titles,
     purge_if_deleted,
     titles_of_others,
@@ -89,17 +90,6 @@ async def _build_and_index_raptor(
     title = await current_title(document_id, document_title)
     await es_store.index_segments(summary_nodes, title, document_id=document_id)
     return len(summary_nodes)
-
-
-async def _source_id_shared(session: Any, source_id: str, document_id: Any) -> bool:
-    """Another document with this source_id shares its StructMem group (legacy
-    uploads used the bare filename): its memory must survive this re-ingest."""
-    row = await session.execute(
-        select(Document.id)
-        .where(Document.source_id == source_id, Document.id != document_id)
-        .limit(1)
-    )
-    return row.first() is not None
 
 
 def _passages(chunks: list[dict[str, Any]], source_type: str) -> list[dict[str, Any]]:
@@ -567,15 +557,12 @@ async def ingest_folder(
                 # the document's ES docs first so a re-ingest replaces rather
                 # than accumulates.
                 titles.add(doc["title"])
+                group_id = StructMemService.normalize_group_id(doc["source_id"])
                 try:
                     await es_store.delete_document(
                         titles - await titles_of_others(session, titles, doc_id),
                         document_id=str(doc_id),
-                        group_id=(
-                            None
-                            if await _source_id_shared(session, doc["source_id"], doc_id)
-                            else StructMemService.normalize_group_id(doc["source_id"])
-                        ),
+                        group_id=None if await groups_of_others(session, {group_id}, doc_id) else group_id,
                     )
                     for merged_id in merged_ids:
                         await es_store.delete_document((), document_id=merged_id)

@@ -1,9 +1,13 @@
-"""Passages indexed before 2026-11-09 have no document id, only the title of that time.
+"""What the search index holds without a document id is found by a name.
 
-Until 2026-12-23 a new name was written to Postgres only. A delete then looked for the
-new name: the passages of "scan_0412" stayed and were quoted for ever. A new document
-that got the old name took them along instead when it was deleted. The passages in
-Postgres still say what a document was first called."""
+Passages indexed before 2026-11-09 have the title of that time. Until 2026-12-23 a new
+name was written to Postgres only. A delete then looked for the new name: the passages of
+"scan_0412" stayed and were quoted for ever. A new document that got the old name took them
+along instead when it was deleted. The passages in Postgres still say what a document was
+first called.
+
+Facts are kept per file name, and two names can come to the same there: deleting "Bỏng.pdf"
+took the facts of "Băng.pdf" along."""
 from __future__ import annotations
 
 import uuid
@@ -14,6 +18,7 @@ from sqlalchemy import update
 from scripts.ops import backfill_document_ids
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment
+from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import pipeline
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
@@ -22,6 +27,14 @@ from tests.search_index import SearchIndex
 from tests.services.test_reingest_in_place import ingest  # noqa: F401
 
 pytestmark = pytest.mark.needs_postgres
+
+
+class _Store(ElasticsearchStore):
+    """The real one, but for the bulk request of an ingest."""
+
+    async def index_segments(self, chunks, title, document_id=None):
+        self.client.rows["seg"] += [{"document_title": title, "document_id": document_id, "content": c["content"]}
+                                    for c in chunks]
 
 
 @pytest.fixture
@@ -36,13 +49,14 @@ def index(monkeypatch, tmp_path) -> SearchIndex:
 
 @pytest.fixture
 def document(db):
-    async def _make(title: str, first: str | None = None) -> uuid.UUID:
+    async def _make(title: str, first: str | None = None, source_id: str | None = None) -> uuid.UUID:
         """`first` is what it was called when it was ingested."""
         async with db() as s:
             project = Project(name="p")
             s.add(project)
             await s.flush()
-            doc = Document(project_id=project.id, title=title, source_type="pdf", source_id=f"{uuid.uuid4()}/x.pdf")
+            doc = Document(project_id=project.id, title=title, source_type="pdf",
+                           source_id=source_id or f"{uuid.uuid4()}/x.pdf")
             s.add(doc)
             await s.flush()
             s.add(Segment(document_id=doc.id, content="Liều", extra_metadata={"document_title": first or title}))
@@ -102,11 +116,6 @@ async def test_a_new_name_reaches_them_and_not_those_of_a_namesake(db, document,
 
 async def test_a_new_version_replaces_them(db, ingest, index, monkeypatch, names):  # noqa: F811
     """The save replaces the passages in Postgres, and with them what the document was first called."""
-    class _Store(ElasticsearchStore):
-        async def index_segments(self, chunks, title, document_id=None):
-            index.rows["seg"] += [{"document_title": title, "document_id": document_id, "content": c["content"]}
-                                  for c in chunks]
-
     monkeypatch.setattr(pipeline, "ElasticsearchStore", _Store)
     first, present = names
     doc_id = uuid.UUID((await ingest(ingest.old))["document_id"])
@@ -145,3 +154,37 @@ async def test_the_script_that_adds_the_ids_knows_the_first_name(document, index
     (ambiguous, found), = report["ambiguous_titles"].items()
     assert (ambiguous, set(found["document_ids"]), found["segments"]) == (taken, {str(i) for i in two}, 1)
     assert [row.get("document_id") for row in index.rows["seg"]] == ([str(doc)] * 2 if apply else [None] * 2) + [None]
+
+
+# ── facts, which are kept per file name ──────────────────────────────────────
+
+
+@pytest.fixture
+def facts(index):
+    """Facts of two files of a folder. Their group is made from the file name, and every
+    letter with a mark becomes "_" in it: these two have the same one."""
+    tag = uuid.uuid4().hex
+    burns, bandage = f"Bỏng {tag}.pdf", f"Băng {tag}.pdf"
+    group = StructMemService.normalize_group_id(burns)
+    assert group == StructMemService.normalize_group_id(bandage)
+    index.rows["mem"] = [{"group_id": group, "document_title": name.removesuffix(".pdf")} for name in (burns, bandage)]
+    return burns, bandage
+
+
+async def test_facts_stay_with_a_file_whose_name_differs_in_a_mark_only(document, index, facts):
+    burns, bandage = [await document(name.removesuffix(".pdf"), source_id=name) for name in facts]
+    await document_service.delete_document(burns)
+    assert [f["document_title"] for f in index.rows["mem"]] == [facts[1].removesuffix(".pdf")]
+    await document_service.delete_document(bandage)
+    assert index.rows["mem"] == []
+
+
+async def test_a_new_version_of_the_other_file_leaves_them_too(document, ingest, index, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Store)
+    name = ingest.source_id.removesuffix(".md")
+    await ingest(ingest.old)
+    await document("Bản khác", source_id=f"{name} md")
+    group = StructMemService.normalize_group_id(ingest.source_id)
+    index.rows["mem"] = [{"group_id": group, "document_title": title} for title in (name, "Bản khác")]
+    await ingest(ingest.new)
+    assert [f["document_title"] for f in index.rows["mem"]] == ["Bản khác"]

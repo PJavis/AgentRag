@@ -31,16 +31,22 @@ def index(request, monkeypatch) -> SearchIndex:
 
 
 async def test_the_facts_of_a_document(index):
-    index.rows["mem"] = [{"kind": kind, "group_id": group, "chunk_position": 0, "consolidated": False, "content": group}
-                         for group in (GROUP, "other_pdf") for kind in ("entry", "synthesis")]
+    """Two files can share a group. Then a fact is of the document that it names, and one
+    from before 2026-12-24 may be of either."""
+    mine, namesake = str(uuid.uuid4()), str(uuid.uuid4())
+    index.rows["mem"] = [
+        {"kind": kind, "group_id": group, "chunk_position": 0, "consolidated": False, "content": what, **of}
+        for group, what, of in ((GROUP, "older", {}), (GROUP, "mine", {"document_id": mine}),
+                                (GROUP, "namesake", {"document_id": namesake}), ("other_pdf", "other", {}))
+        for kind in ("entry", "synthesis")]
     store = ElasticsearchStore()
     found = [
-        await store.search_entries([0.1], "liều", [GROUP], 5),
-        await store.search_synthesis([0.1], "liều", [GROUP], 5),
-        await store.get_unconsolidated_entries(GROUP),
-        await store.get_entries_by_chunk_position(GROUP, [0]),
+        await store.search_entries([0.1], "liều", [GROUP], 5, [mine]),
+        await store.search_synthesis([0.1], "liều", [GROUP], 5, [mine]),
+        await store.get_unconsolidated_entries(GROUP, mine),
+        await store.get_entries_by_chunk_position(GROUP, mine, [0]),
     ]
-    assert [[hit["content"] for hit in hits] for hits in found] == [[GROUP]] * 4
+    assert [[hit["content"] for hit in hits] for hits in found] == [["older", "mine"]] * 4
 
 
 async def test_the_memory_of_a_chat(index):

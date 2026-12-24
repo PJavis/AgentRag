@@ -50,6 +50,20 @@ def with_id(field: str, ids: list[str]) -> dict[str, Any]:
     ]}}
 
 
+#: What does not say whose it is: passages from before 2026-11-09, facts from before 2026-12-24.
+NO_DOCUMENT_ID: dict[str, Any] = {"bool": {"must_not": [{"exists": {"field": "document_id"}}]}}
+
+
+def facts_of(group_ids: list[str], document_ids: list[str]) -> dict[str, Any]:
+    """Query for the facts of these documents. A group is made from a file name, and files
+    whose names come to the same share one, so a fact also names its document."""
+    return {"bool": {
+        "filter": [with_id("group_id", group_ids)],
+        "should": [with_id("document_id", document_ids), NO_DOCUMENT_ID],
+        "minimum_should_match": 1,
+    }}
+
+
 def _tag_filter_clauses(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Build ES `terms` filter clauses for S5 domain tags + document scope.
 
@@ -153,7 +167,7 @@ class ElasticsearchStore:
     async def delete_document(
         self,
         titles: Collection[str],
-        document_id: str | None = None,
+        document_id: str,
         *,
         group_id: str | None = None,
         stop_at_error: bool = False,
@@ -163,29 +177,22 @@ class ElasticsearchStore:
         ignored. Returns per-index deleted counts, or "error:<type>" for an index
         that still holds the document.
 
-        With `document_id`, segments are matched by id, plus legacy segments
-        (indexed before the id field existed) that carry one of `titles` and no id.
-        Memory is matched by StructMem `group_id` when given. `titles` are those
-        that no other document is known by. Without one, whatever is keyed only
-        by title (legacy segments, memory without a group, entities,
-        relationships) is skipped: those hits may be the other document's.
+        Segments and facts are matched by `document_id`. Those without an id are
+        matched by `titles`, the ones that no other document is known by, and
+        facts by the StructMem `group_id`, given when no other document has the
+        same one. What may be another document's is left.
 
         `stop_at_error` is for a caller that gives up then: an index that does
         not answer takes 10 s to say so, each of them."""
         from src.agentrag.config import settings as _settings
 
+        by_id = with_id("document_id", [str(document_id)])
         by_title = {"terms": {"document_title.keyword": sorted(titles)}} if titles else None
-        seg_q = by_title
-        if document_id:
-            should: list[dict[str, Any]] = [{"term": {"document_id": str(document_id)}}]
-            if by_title:
-                should.append({"bool": {"filter": [by_title], "must_not": [{"exists": {"field": "document_id"}}]}})
-            seg_q = {"bool": {"should": should, "minimum_should_match": 1}}
+        older = [{"bool": {"filter": [by_title], **NO_DOCUMENT_ID["bool"]}}] if by_title else []
         plan = [
-            (self.index_name, seg_q),
-            # Callers pass no group_id when another document has the same one:
-            # then the title has to do.
-            (_settings.STRUCTMEM_INDEX, with_id("group_id", [group_id]) if group_id else by_title),
+            (self.index_name, {"bool": {"should": [by_id, *older]}}),
+            (_settings.STRUCTMEM_INDEX,
+             {"bool": {"should": [by_id, *([with_id("group_id", [group_id])] if group_id else older)]}}),
             # Left by the retired Graphiti version. Nothing fills them any more,
             # but an old deployment may still hold document text in them.
             (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, by_title),
@@ -211,7 +218,7 @@ class ElasticsearchStore:
                     raise RuntimeError("some entries could not be deleted")
                 result[idx] = deleted
             except Exception as exc:
-                logger.error("%s still holds document %s: %s", idx, document_id or sorted(titles), exc)
+                logger.error("%s still holds document %s: %s", idx, document_id, exc)
                 result[idx] = f"error:{type(exc).__name__}"
                 if stop_at_error:
                     break
@@ -802,6 +809,11 @@ class ElasticsearchStore:
         await self._recreate_index_if_dims_changed(self.memory_doc_index, embedding_dims)
         exists = await self.client.indices.exists(index=self.memory_doc_index)
         if exists:
+            try:
+                await self.client.indices.put_mapping(
+                    index=self.memory_doc_index, properties={"document_id": {"type": "keyword"}})
+            except Exception:
+                pass  # it is a text there, which `with_id` can search too, or the index is unavailable
             return
         mapping = {
             "settings": {"analysis": {"analyzer": {"default": {"type": "standard"}}}},
@@ -817,6 +829,7 @@ class ElasticsearchStore:
                         "fields": {"keyword": {"type": "keyword"}},
                     },
                     "group_id": {"type": "keyword"},
+                    "document_id": {"type": "keyword"},
                     "embedding": {
                         "type": "dense_vector",
                         "dims": embedding_dims,
@@ -885,12 +898,14 @@ class ElasticsearchStore:
         query_text: str,
         group_ids: list[str] | None = None,
         top_k: int | None = None,
+        document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid kNN + BM25 search restricted to kind=entry."""
+        """Hybrid kNN + BM25 search restricted to kind=entry, and to the documents
+        with `document_ids` and `group_ids` when they are given."""
         size = top_k or settings.RETRIEVAL_TOP_K
         filters: list[dict[str, Any]] = [{"term": {"kind": "entry"}}]
         if group_ids:
-            filters.append(with_id("group_id", group_ids))
+            filters.append(facts_of(group_ids, document_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {
@@ -934,6 +949,7 @@ class ElasticsearchStore:
     async def get_entries_by_chunk_position(
         self,
         group_id: str,
+        document_id: str,
         chunk_positions: list[int],
     ) -> list[dict[str, Any]]:
         """Lấy tất cả entries tại các chunk positions cho trước (dùng trong consolidation)."""
@@ -947,7 +963,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            with_id("group_id", [group_id]),
+                            facts_of([group_id], [document_id]),
                             {"terms": {"chunk_position": chunk_positions}},
                         ]
                     }
@@ -961,9 +977,10 @@ class ElasticsearchStore:
     async def get_unconsolidated_entries(
         self,
         group_id: str,
+        document_id: str,
         max_size: int = 500,
     ) -> list[dict[str, Any]]:
-        """Trả về entries chưa consolidate của một group."""
+        """Trả về entries chưa consolidate của một document."""
         try:
             response = await self.client.search(
                 index=self.memory_doc_index,
@@ -973,7 +990,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            with_id("group_id", [group_id]),
+                            facts_of([group_id], [document_id]),
                             {"term": {"consolidated": False}},
                         ]
                     }
@@ -1075,12 +1092,13 @@ class ElasticsearchStore:
         query_text: str,
         group_ids: list[str] | None = None,
         top_k: int | None = None,
+        document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid search restricted to kind=synthesis."""
+        """The same restricted to kind=synthesis."""
         size = top_k or max(settings.RETRIEVAL_TOP_K // 2, 3)
         filters: list[dict[str, Any]] = [{"term": {"kind": "synthesis"}}]
         if group_ids:
-            filters.append(with_id("group_id", group_ids))
+            filters.append(facts_of(group_ids, document_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {

@@ -10,7 +10,9 @@ Facts are kept per file name, and two names can come to the same there: deleting
 took the facts of "Băng.pdf" along."""
 from __future__ import annotations
 
+import json
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import update
@@ -19,13 +21,15 @@ from scripts.ops import backfill_document_ids
 from src.agentrag.chat.history import ConversationStore
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment
+from src.agentrag.graph import consolidation_jobs, structmem_service
 from src.agentrag.graph.structmem_service import StructMemService
+from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.ingestion import pipeline
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.services import document_service
 from tests.search_index import SearchIndex
-from tests.services.test_reingest_in_place import ingest  # noqa: F401
+from tests.services.test_reingest_in_place import _Embedder, ingest  # noqa: F401
 
 pytestmark = pytest.mark.needs_postgres
 
@@ -178,6 +182,82 @@ async def test_facts_stay_with_a_file_whose_name_differs_in_a_mark_only(document
     assert [f["document_title"] for f in index.rows["mem"]] == [facts[1].removesuffix(".pdf")]
     await document_service.delete_document(bandage)
     assert index.rows["mem"] == []
+
+
+@pytest.fixture
+def extracted(index):
+    """Writes facts of a document the way the job for them does."""
+    async def _extracted(document_id: uuid.UUID, source_id: str, title: str, *facts: str) -> None:
+        await index_structmem_views(
+            es_store=ElasticsearchStore(), embedder=_Embedder(), document_id=document_id, document_title=title,
+            group_id=StructMemService.normalize_group_id(source_id),
+            structmem_results=[{"chunk_position": 0, "factual_entries": [{"content": f} for f in facts]}])
+
+    return _extracted
+
+
+def _facts(index: SearchIndex) -> list[str]:
+    return sorted(row["content"] for row in index.rows["mem"])
+
+
+async def test_facts_of_two_files_of_one_name_go_with_their_own(document, index, extracted):
+    """In folders whose names differ in a mark only: one group and one title. While the other
+    file was there the facts of a deleted one stayed, and were still found."""
+    title = f"Đại cương {uuid.uuid4().hex}"
+    eye, honey = f"Mắt/{title}.md", f"Mật/{title}.md"
+    first, second = await document(title, source_id=eye), await document(title, source_id=honey)
+    await extracted(first, eye, title, "Liều 5 mg", "Uống sau ăn")
+    await extracted(second, honey, title, "Liều 7 mg", "Uống sau ăn")
+
+    await document_service.delete_document(first)
+    assert _facts(index) == ["Liều 7 mg", "Uống sau ăn"]
+    await document_service.delete_document(second)
+    assert _facts(index) == []
+
+
+async def test_a_new_version_replaces_the_facts_of_its_own_file_only(  # noqa: F811
+    document, ingest, index, extracted, monkeypatch,  # noqa: F811
+):
+    """The old dose stayed next to the new one."""
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Store)
+    title = ingest.source_id.removesuffix(".md")
+    first = uuid.UUID((await ingest(ingest.old))["document_id"])
+    second = await document(title, source_id=f"{title} md")  # the same group too
+    await extracted(first, ingest.source_id, title, "Liều 5 mg")
+    await extracted(second, f"{title} md", title, "Liều 7 mg")
+    await ingest(ingest.new)
+    assert _facts(index) == ["Liều 7 mg"]
+
+
+async def test_facts_are_summed_up_for_their_own_document(document, index, extracted, monkeypatch):
+    """The summary of one file would quote the other one, and stay when that is deleted."""
+    title = f"Đại cương {uuid.uuid4().hex}"
+    eye, honey = f"Mắt/{title}.md", f"Mật/{title}.md"
+    first, second = await document(title, source_id=eye), await document(title, source_id=honey)
+    await extracted(first, eye, title, "Liều 5 mg", "Uống sau ăn")
+    await extracted(second, honey, title, "Liều 7 mg")
+    asked = []
+
+    async def create(**kw):
+        asked.append(kw["messages"][1]["content"])
+        answer = json.dumps({"synthesis_entries": [{"content": "Liều 5 mg, uống sau ăn"}]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    class _Model:
+        _client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        _model = "m"
+        normalize_group_id = staticmethod(StructMemService.normalize_group_id)
+
+    monkeypatch.setattr(structmem_service, "StructMemService", _Model)
+    monkeypatch.setattr(consolidation_jobs, "build_embedding_provider", lambda _s: _Embedder())
+    await consolidation_jobs.process_consolidation_job(consolidation_jobs.ConsolidationJob(
+        group_id=StructMemService.normalize_group_id(eye), document_id=first, trigger_chunk_count=1))
+
+    assert len(asked) == 1 and "5 mg" in asked[0] and "7 mg" not in asked[0]
+    assert _facts(index) == ["Liều 5 mg", "Liều 5 mg, uống sau ăn", "Liều 7 mg", "Uống sau ăn"]
+    assert {row["content"] for row in index.rows["mem"] if row.get("consolidated")} == {"Liều 5 mg", "Uống sau ăn"}
+    await document_service.delete_document(first)
+    assert _facts(index) == ["Liều 7 mg"]
 
 
 async def test_a_new_version_of_the_other_file_leaves_them_too(document, ingest, index, monkeypatch):  # noqa: F811

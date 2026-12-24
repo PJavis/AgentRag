@@ -269,6 +269,16 @@ async def left_over(db, ids, index, monkeypatch):
     return index
 
 
+async def test_facts_of_a_deleted_document_are_found_in_the_group_of_another(left_over):
+    """Two files whose names differ in a mark only have one group."""
+    group = left_over.rows["mem"][0]["group_id"]
+    left_over.rows["mem"] = [{"group_id": group, "document_id": left_over.rows["seg"][0]["document_id"]},
+                             {"group_id": group, "document_id": "gone"}, {"group_id": group}]
+    report = await purge_orphan_segments.purge(apply=True)
+    assert list(report["mem"]["orphans"]) == ["gone"] and "error" not in report
+    assert [row.get("document_id") for row in left_over.rows["mem"]] == [left_over.rows["seg"][0]["document_id"], None]
+
+
 async def test_the_script_only_lists_what_belongs_to_nobody(left_over):
     before = copy.deepcopy(left_over.rows)
     report = await purge_orphan_segments.purge(apply=False)

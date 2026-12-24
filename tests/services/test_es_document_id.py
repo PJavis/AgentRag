@@ -41,30 +41,21 @@ def store():
 async def test_delete_by_id_also_takes_this_titles_legacy_segments(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
     await store.delete_document({"report", "scan_0412"}, document_id="D1", group_id="G1")
-    seg = store.client.deletes["seg"]["bool"]
-    assert seg["minimum_should_match"] == 1
-    assert {"term": {"document_id": "D1"}} in seg["should"]
-    legacy = [c for c in seg["should"] if "bool" in c][0]["bool"]
-    assert legacy == {"filter": [{"terms": {"document_title.keyword": ["report", "scan_0412"]}}],
-                      "must_not": [{"exists": {"field": "document_id"}}]}
-    assert store.client.deletes["mem"] == es_mod.with_id("group_id", ["G1"])
+    by_id = es_mod.with_id("document_id", ["D1"])
+    legacy = {"bool": {"filter": [{"terms": {"document_title.keyword": ["report", "scan_0412"]}}],
+                       "must_not": [{"exists": {"field": "document_id"}}]}}
+    assert store.client.deletes["seg"] == {"bool": {"should": [by_id, legacy]}}
+    # Of the facts all of its group: no other document has it.
+    assert store.client.deletes["mem"] == {"bool": {"should": [by_id, es_mod.with_id("group_id", ["G1"])]}}
 
 
 async def test_shared_title_deletes_only_by_id(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    await store.delete_document((), document_id="D1", group_id="G1")
-    assert store.client.deletes["seg"] == {
-        "bool": {"should": [{"term": {"document_id": "D1"}}], "minimum_should_match": 1}
-    }
-    assert store.client.deletes["mem"] == es_mod.with_id("group_id", ["G1"])
+    await store.delete_document((), document_id="D1")
+    by_id = {"bool": {"should": [es_mod.with_id("document_id", ["D1"])]}}
+    assert store.client.deletes["seg"] == store.client.deletes["mem"] == by_id
     # Entities / relationships are keyed by title only: the other document's.
     assert "ent" not in store.client.deletes and "rel" not in store.client.deletes
-
-
-async def test_shared_title_without_id_deletes_nothing(store, monkeypatch):
-    monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    await store.delete_document(())
-    assert store.client.deletes == {}
 
 
 async def test_index_segments_stamps_document_id(store):

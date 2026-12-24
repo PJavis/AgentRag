@@ -61,7 +61,7 @@ class SearchIndex:
         if aggs is None:
             knn = knn or (body or {}).get("knn")
             query = knn["filter"] if knn else query or body["query"]
-            return {"hits": {"hits": [{"_id": str(n), "_score": 1.0, "_source": row}
+            return {"hits": {"hits": [{"_id": row.get("_id", str(n)), "_score": 1.0, "_source": row}
                                       for n, row in enumerate(self.rows[index])
                                       if _matches(row, query, index in self.as_text)]}}
         field = aggs["docs"]["composite"]["sources"][0]["id"]["terms"]["field"]
@@ -79,17 +79,32 @@ class SearchIndex:
     async def close(self) -> None:
         pass
 
+    async def bulk(self, *, body, **_kw):
+        """Writes, and changes what `mark_entries_consolidated` marks."""
+        for action, what in zip(body[::2], body[1::2]):
+            (kind, where), = action.items()
+            rows = self.rows[where["_index"]]
+            there = next((row for row in rows if row.get("_id") == where["_id"]), None)
+            if kind == "update":
+                there.update(what["doc"])
+                continue
+            if there is not None:
+                rows.remove(there)
+            rows.append({**what, "_id": where["_id"]})
+        return {"errors": False}
+
     async def count(self, *, index, query=None, body=None):
         query = query or body["query"]
         return {"count": sum(_matches(row, query, index in self.as_text) for row in self.rows[index])}
 
     async def update_by_query(self, *, index, body=None, query=None, script=None, **_kw):
         script = script or body["script"]
-        field, param = re.fullmatch(r"ctx\._source\.(\w+) = params\.(\w+)", script["source"]).groups()
+        changes = [re.fullmatch(r"\s*ctx\._source\.(\w+) = params\.(\w+)", part).groups()
+                   for part in script["source"].split(";")]
         found = [row for name in index.split(",") for row in self.rows.get(name, [])
                  if _matches(row, query or body["query"])]
         for row in found:
-            row[field] = script["params"][param]
+            row.update({field: script["params"][param] for field, param in changes})
         return {"updated": len(found)}
 
     async def delete_by_query(self, *, index, body, **_kw):

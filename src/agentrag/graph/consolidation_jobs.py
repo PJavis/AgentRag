@@ -68,6 +68,7 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
     # 1. Lấy entries chưa consolidated
     buffer_entries = await es_store.get_unconsolidated_entries(
         group_id=job.group_id,
+        document_id=str(job.document_id),
         max_size=settings.STRUCTMEM_CONSOLIDATION_HISTORY_TOP_K * 5,
     )
     if not buffer_entries:
@@ -100,6 +101,7 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
         query_embedding=agg_embedding,
         query_text=" ".join(buffer_texts[:5]),  # top-5 texts để BM25
         group_ids=[job.group_id],
+        document_ids=[str(job.document_id)],
         top_k=top_k,
     )
 
@@ -113,6 +115,7 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
     )
     historical_entries = await es_store.get_entries_by_chunk_position(
         group_id=job.group_id,
+        document_id=str(job.document_id),
         chunk_positions=seed_positions,
     )
 
@@ -229,6 +232,7 @@ async def _run_synthesis(
                     "",
                 ),
                 "group_id": group_id,
+                "document_id": document_id,
                 "consolidation_run_id": run_id,
                 "source_entry_count": len(all_buffer) + len(historical_entries),
                 "created_at": now,

@@ -14,7 +14,8 @@ It stays searchable, and no delete can reach it any more. It comes from
 
 Segments from before 2026-11-09 have no `document_id`. backfill_document_ids.py gives
 them one, so run it first. Those that still have none are removed here if no document
-has or had their title; the others are not touched.
+has or had their title; the others are not touched. Facts have one since 2026-12-24;
+older ones are removed when no document has their file name.
 
 An index is refused when more than half of what it holds looks orphaned, because that
 is what a wrong POSTGRES_* looks like (--force overrides). The others are cleaned all
@@ -75,12 +76,12 @@ async def purge(apply: bool, force: bool = False) -> dict:
     client = store.client
     # Index first: a document's row is committed before its segments, so one
     # ingested between the two reads cannot look orphaned.
-    indexed = {}
+    indexed: dict[str, list[tuple[str, str, dict]]] = {}
     for index, field in ((store.index_name, "document_id"), (settings.STRUCTMEM_INDEX, "group_id"),
-                         (settings.CHAT_MEMORY_INDEX, "conversation_id")):
+                         (settings.STRUCTMEM_INDEX, "document_id"), (settings.CHAT_MEMORY_INDEX, "conversation_id")):
         if await client.indices.exists(index=index):
             key = await _whole(client, index, field)
-            indexed[index] = (field, key, await _indexed(client, index, key))
+            indexed.setdefault(index, []).append((field, key, await _indexed(client, index, key)))
     if store.index_name not in indexed:
         return {"error": f"index {store.index_name} does not exist"}
     without_id = await _indexed(client, store.index_name, "document_title.keyword", WITHOUT_ID)
@@ -94,10 +95,14 @@ async def purge(apply: bool, force: bool = False) -> dict:
 
     report: dict = {"applied": apply}
     refused = []
-    for index, (field, key, found) in indexed.items():
-        orphans = {i: d for i, d in found.items() if i not in known[field]}
-        report[index] = part = {"found": len(found), "orphans": orphans, "deleted": 0}
-        queries = [{"term": {key: orphan}} for orphan in orphans]
+    for index, fields in indexed.items():
+        report[index] = part = {"found": 0, "orphans": {}, "deleted": 0}
+        queries = []
+        for field, key, found in fields:
+            orphans = {i: d for i, d in found.items() if i not in known[field]}
+            part["found"] += len(found)
+            part["orphans"] |= orphans
+            queries += [{"term": {key: orphan}} for orphan in orphans]
         if index == store.index_name:
             part["found"] += len(without_id)
             part["orphans_without_id"] = {t: d["entries"] for t, d in without_id.items() if t not in titles}

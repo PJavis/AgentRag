@@ -333,8 +333,9 @@ class _Memory(FakeES):
 
     index_synthesis = index_entries
 
-    async def get_unconsolidated_entries(self, group_id, max_size):
-        return [f for f in _Memory.facts if f["group_id"] == group_id]
+    async def get_unconsolidated_entries(self, group_id, document_id, max_size):
+        return [f for f in _Memory.facts
+                if f["group_id"] == group_id and f.get("document_id") in (None, document_id)]
 
     async def search_entries(self, **_kw):
         return []

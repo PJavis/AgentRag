@@ -301,11 +301,12 @@ class ElasticsearchRetriever:
         receive only `document_title`, so a notebook-scoped turn fused in
         memory entries from EVERY document: a 1-document notebook came back
         with citations from 14. Memory is grouped by the document's source_id,
-        so the scope is resolved to source_ids through Postgres."""
+        so the scope is resolved to source_ids and ids through Postgres."""
         import asyncio
 
         scoped = scope_ids is not None or scope_titles is not None or bool(document_title)
         group_ids: list[str] | None = None
+        document_ids: list[str] | None = None
         if scoped:
             if scope_ids is not None and not [i for i in scope_ids if i]:
                 return [], "scope_empty"
@@ -332,15 +333,16 @@ class ElasticsearchRetriever:
                 conds.append(Document.title == document_title)
             try:
                 async with AsyncSessionLocal() as session:
-                    result = await session.execute(select(Document.source_id).where(*conds))
-                    source_ids = [row[0] for row in result.all() if row[0]]
+                    result = await session.execute(select(Document.source_id, Document.id).where(*conds))
+                    found = [(source_id, str(i)) for source_id, i in result.all() if source_id]
             except Exception as exc:
                 # StructMem is an add-on to the chunk search: fail soft.
                 return [], f"entries_scope_lookup_exception:{type(exc).__name__}"
-            if not source_ids:
+            if not found:
                 # A scope that resolves to nothing must not widen to all memory.
                 return [], "scope_empty"
-            group_ids = [StructMemService.normalize_group_id(sid) for sid in source_ids]
+            group_ids = [StructMemService.normalize_group_id(sid) for sid, _ in found]
+            document_ids = [i for _, i in found]
 
         try:
             entry_hits, synth_hits = await asyncio.gather(
@@ -348,12 +350,14 @@ class ElasticsearchRetriever:
                     query_embedding=query_embedding,
                     query_text=query,
                     group_ids=group_ids,
+                    document_ids=document_ids,
                     top_k=top_k,
                 ),
                 self.store.search_synthesis(
                     query_embedding=query_embedding,
                     query_text=query,
                     group_ids=group_ids,
+                    document_ids=document_ids,
                     top_k=max(1, top_k // 2),
                 ),
             )

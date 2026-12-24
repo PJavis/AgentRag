@@ -55,12 +55,15 @@ def _remove_parsed_copy(path: Path | None) -> None:
             pass
 
 
-async def _file_changed(job: GraphIngestJob) -> bool:
-    """A newer version of the file was ingested. It has a job of its own, which would
-    leave the facts of this one where they are: the old dose next to the new one."""
+async def _outdated(job: GraphIngestJob) -> bool:
+    """The document was deleted, or a newer version of the file was ingested. That has a job of
+    its own, which would leave the facts of this one where they are: the old dose next to the
+    new one."""
     async with AsyncSessionLocal() as session:
-        current = await session.scalar(select(Document.content_hash).where(Document.id == job.document_id))
-    return job.content_hash not in (None, current)
+        current = (await session.execute(
+            select(Document.content_hash).where(Document.id == job.document_id)
+        )).first()
+    return current is None or job.content_hash not in (None, current.content_hash)
 
 
 async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
@@ -84,7 +87,7 @@ async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
 async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = None) -> None:
     # Set by pipeline.py: the whole text of the document.
     cache_path = Path(job.parsed_cache_path) if job.parsed_cache_path else None
-    if await purge_if_deleted(job.document_id, job.title, job.source_id) or await _file_changed(job):
+    if await _outdated(job):
         _remove_parsed_copy(cache_path)
         return
 
@@ -158,7 +161,7 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             document_ref=str(job.document_id),
             progress_callback=on_progress,
         )
-        if await _file_changed(job):
+        if await _outdated(job):
             _remove_parsed_copy(cache_path)
             return
         group_id = StructMemService.normalize_group_id(job.source_id)

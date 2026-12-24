@@ -493,6 +493,64 @@ async def test_conclusions_from_the_facts_of_a_deleted_document_are_not_kept(db,
 
 async def test_facts_can_be_deleted_right_after_they_were_marked(monkeypatch):
     """Elasticsearch deletes no entry that has changed since the last refresh of its index."""
+@pytest.mark.parametrize("deleted", ["before the job", "during the extraction"])
+async def test_the_fact_job_leaves_the_pictures_of_a_new_ingest_alone(db, indexed, memory, monkeypatch, tmp_path, deleted):
+    """The document was deleted, and its file ingested again. That saves its row last: the job
+    found no document to which the pictures belong, and the new one was "done" without them."""
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_DIR", str(tmp_path / "images"))
+    async with db() as s:
+        source_id = await s.scalar(select(Document.source_id).where(Document.id == indexed))
+    pictures = tmp_path / "images" / picture_folder(source_id)
+    parsed = tmp_path / "parsed.txt"
+    parsed.write_text(RECORD, encoding="utf-8")
+
+    async def _again():
+        await delete_document(indexed)
+        pictures.mkdir(parents=True)  # taken out of the file by the new ingest
+
+    if deleted == "before the job":
+        await _again()
+    else:
+        _Extractor.meanwhile = _again
+    await graph_jobs.process_graph_job(graph_jobs.GraphIngestJob(
+        document_id=indexed, folder_path=str(tmp_path), source_id=source_id, title="benh-an",
+        parsed_cache_path=str(parsed), content_hash="v1"))
+
+    assert pictures.exists()
+    assert (memory.facts, parsed.exists()) == ([], False)
+
+
+async def test_a_delete_waits_for_pictures_that_are_being_stored(db, indexed, monkeypatch, tmp_path):
+    """It met passages that were not there when it began: a bare 500, and the source stayed."""
+    deletes = []
+
+    class _Vision:
+        async def vision_response(self, **_kw):
+            return "Phim X-quang phổi thẳng: tràn dịch màng phổi phải.", 1.0
+
+    class _Slow(FakeES):
+        async def index_segments(self, chunks, title, document_id=None):
+            deletes.append(asyncio.create_task(delete_document(indexed)))
+            await asyncio.sleep(0.3)
+            await super().index_segments(chunks, title, document_id)
+
+    monkeypatch.setattr(vision_jobs, "ElasticsearchStore", _Slow)
+    monkeypatch.setattr(vision_jobs, "LLMGateway", _Vision)
+    monkeypatch.setattr(vision_jobs, "build_embedding_provider", lambda _s: _Embedder())
+    for name, value in {"VISION_PROVIDER": "ollama", "VISUAL_EMBEDDING_ENABLED": False, "VISION_DESCRIBE_BATCH": 1}.items():
+        monkeypatch.setattr(settings, name, value)
+    (tmp_path / "p1_0.jpg").write_bytes(b"x")
+
+    await vision_jobs.process_vision_job(vision_jobs.VisionExtractJob(
+        document_id=indexed, title="benh-an",
+        image_records=[{"path": str(tmp_path / "p1_0.jpg"), "page": 1, "mime": "image/jpeg"}]))
+
+    assert (await deletes[0])["document_id"] == str(indexed)
+    async with db() as s:
+        assert await s.get(Document, indexed) is None
+    assert FakeES.rows == []
+
+
     refreshed = []
 
     async def _bulk(**kw):

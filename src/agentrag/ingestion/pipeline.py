@@ -233,7 +233,7 @@ async def _report_failure(report: dict[str, Any], reason: str) -> None:
     report["status"], report["skip_reason"] = "failed", reason
     if "document_id" not in report:
         return
-    if await purge_if_deleted(report["document_id"], report["title"], report["source_id"]):
+    if await purge_if_deleted(report["document_id"], report["title"], report["source_id"], pictures=True):
         report["status"] = "deleted"
         return
     async with AsyncSessionLocal() as session:
@@ -593,7 +593,7 @@ async def ingest_folder(
                 timings["elasticsearch_ms"] = 0.0
 
             # Deleted while it was read or indexed. The reading also left pictures.
-            if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+            if await purge_if_deleted(doc_id, doc["title"], doc["source_id"], pictures=True):
                 report["status"] = "deleted"
                 return
 
@@ -643,7 +643,7 @@ async def ingest_folder(
                         group_id=group_id,
                         document_id=doc_id,
                     )
-                    if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+                    if await purge_if_deleted(doc_id, doc["title"], doc["source_id"], pictures=True):
                         report["status"] = "deleted"
                         return
                     timings["structmem_ms"] = (time.perf_counter() - t0) * 1000

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
-from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse, SourceUpdate
+from src.agentrag.adapter.models import Limit, Offset, SourceResponse, SourceStatusResponse, SourceUpdate
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
 from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
@@ -198,8 +198,8 @@ async def _doc_to_source(
 @router.get("")
 async def list_sources(
     notebook_id: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: Limit = 50,
+    offset: Offset = 0,
     sort_by: str = "created",
     sort_order: str = "desc",
 ):

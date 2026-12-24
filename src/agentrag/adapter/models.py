@@ -4,11 +4,17 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal
 
+from fastapi import Query
 from pydantic import AliasChoices, BaseModel, BeforeValidator, Field
 
 # An optional id in a request body. A malformed one is refused with the name of
 # the field; "" means none, as an empty form field sends it.
 OptionalId = Annotated[uuid.UUID | None, BeforeValidator(lambda value: value or None)]
+
+# How many rows of a list, and from which one on. Postgres fails on a negative
+# or a huge number.
+Limit = Annotated[int, Query(ge=1, le=500)]
+Offset = Annotated[int, Query(ge=0, le=2**31 - 1)]
 
 
 # ── Notebooks ─────────────────────────────────────────────────────────────────

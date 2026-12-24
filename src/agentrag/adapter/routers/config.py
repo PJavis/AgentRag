@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from src.agentrag.adapter.auth import is_admin
+from src.agentrag.adapter.models import Limit
 from src.agentrag.config import settings
 
 router = APIRouter()
@@ -29,7 +30,7 @@ async def metrics_cost():
 
 
 @router.get("/metrics/cost/recent")
-async def metrics_cost_recent(limit: int = 50, since: float | None = None):
+async def metrics_cost_recent(limit: Limit = 50, since: float | None = None):
     """Newest-first list of recent LLM calls for the dashboard feed."""
     from src.agentrag.observability.cost import recent_calls
     return {"entries": recent_calls(limit=limit, since=since)}

@@ -35,7 +35,7 @@ from src.agentrag.adapter.app import adapter
 from src.agentrag.adapter import admin as adapter_admin
 from src.agentrag.adapter.auth import RootAuthMiddleware
 from src.agentrag.adapter.auth_service import jwt_secret
-from src.agentrag.adapter.models import OptionalId
+from src.agentrag.adapter.models import Limit, OptionalId
 from src.agentrag.common.build_info import log_build_banner
 
 
@@ -176,7 +176,7 @@ _STATUS_ORDER = {"processing": 0, "queued": 1, "pending": 2, "failed": 3, "done"
 
 
 @app.get("/documents")
-async def list_documents(limit: int = 50):
+async def list_documents(limit: Limit = 50):
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Document).limit(limit)
@@ -361,13 +361,13 @@ async def create_conversation(body: NewConversation = NewConversation()):
 
 
 @app.get("/conversations")
-async def list_conversations(limit: int = 20):
+async def list_conversations(limit: Limit = 20):
     store = ConversationStore()
     return {"conversations": await store.list_conversations(limit=limit)}
 
 
 @app.get("/conversations/{conversation_id}/messages")
-async def list_conversation_messages(conversation_id: str, limit: int = 20):
+async def list_conversation_messages(conversation_id: str, limit: Limit = 20):
     _require_uuid(conversation_id, "conversation")
     store = ConversationStore()
     conversation = await store.get_conversation(conversation_id)

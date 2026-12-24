@@ -22,6 +22,7 @@ from src.agentrag.adapter.models import (
     ActivityHeatmapCell,
     ActivitySummary,
     AdminUserEntry,
+    Limit,
 )
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, EventLog, User
@@ -109,7 +110,6 @@ async def _events_for(
     limit: int,
     before_id: str | None,
 ) -> dict:
-    limit = max(1, min(limit, 200))
     async with AsyncSessionLocal() as session:
         q = select(EventLog)
         if user_filter is not None:
@@ -137,7 +137,7 @@ async def summary(request: Request):
 async def events(
     request: Request,
     type: str | None = None,
-    limit: int = 50,
+    limit: Limit = 50,
     before_id: str | None = None,
 ):
     uid = _require_user(request)
@@ -166,7 +166,7 @@ async def admin_events(
     request: Request,
     user_id: str | None = None,
     type: str | None = None,
-    limit: int = 50,
+    limit: Limit = 50,
     before_id: str | None = None,
 ):
     _require_admin(request)
@@ -281,7 +281,7 @@ async def _ingest_progress_for(user_filter: uuid.UUID | None, include_done: bool
 async def ingest_progress(
     request: Request,
     include_done: bool = False,
-    limit: int = 30,
+    limit: Limit = 30,
 ):
     """Per-user list of documents currently being ingested + recent done/failed."""
     user_id = _require_user(request)
@@ -293,7 +293,7 @@ async def admin_ingest_progress(
     request: Request,
     user_id: str | None = None,
     include_done: bool = False,
-    limit: int = 50,
+    limit: Limit = 50,
 ):
     """Global ingest progress feed (admin only). Optional user_id filter."""
     _require_admin(request)

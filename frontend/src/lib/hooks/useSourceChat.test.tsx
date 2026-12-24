@@ -39,3 +39,20 @@ it('opens the next conversation when the open one is deleted', async () => {
   await act(() => chat.current.sendMessage('q'))
   expect(api.sendMessage.mock.calls.map(([, session]) => session)).toEqual(['s'])
 })
+
+// The server saves the answer before it sends it, and then thinks of follow-up
+// questions for some seconds.
+it.each([
+  ['the answer once when the server had saved it', [{ id: 'q1', type: 'human', content: 'q' }, { id: 'a1', type: 'ai', content: 'the answer' }],
+    ['q', 'the answer']],
+  ['what arrived when the server has no answer', [{ id: 'q1', type: 'human', content: 'q' }], ['q', 'the !network error']],
+])('shows %s and the connection is lost', async (_, saved, shown) => {
+  const chat = await open('s')
+  api.getSession.mockResolvedValue({ id: 's', messages: saved })
+  const frames = ['{"type": "user", "content": "q"}\n', '{"type": "ai", "content": "the "}\n']
+  api.sendMessage.mockResolvedValue(new ReadableStream({
+    pull: (out) => frames.length ? out.enqueue(new TextEncoder().encode(frames.shift())) : out.error(new TypeError('network error')),
+  }))
+  await act(() => chat.current.sendMessage('q'))
+  await waitFor(() => expect(chat.current.messages.map(m => m.content + (m.error ? `!${m.error}` : ''))).toEqual(shown))
+})

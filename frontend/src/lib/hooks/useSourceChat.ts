@@ -233,13 +233,13 @@ export function useSourceChat(sourceId: string) {
       console.error('Error sending message:', error)
       toast.error(getApiErrorMessage(error, (key) => t(key), receivedFrame ? 'apiErrors.genericError' : 'apiErrors.failedToSendMessage'))
       if (!receivedFrame) {
-        // Never reached the backend's stream: nothing was persisted, drop the
-        // optimistic question.
+        // Refused, or lost on the way: drop the optimistic question. If the
+        // backend has it after all, the refetch below shows it.
         setMessages(prev => prev.filter(msg => !msg.id.startsWith('temp-')))
       } else {
-        // The backend stored the question and failed answering: show the
-        // failure (with any partial text) so ChatPanel offers Retry, instead of
-        // leaving a half answer that looks normal.
+        // The answer failed, or its connection was lost: show the failure (with
+        // any partial text) so ChatPanel offers Retry, instead of leaving a half
+        // answer that looks normal.
         const detail = (error as Error).message || 'stream error'
         const failedId = aiMessage?.id ?? `failed-${Date.now()}`
         setMessages(prev => {
@@ -254,8 +254,8 @@ export function useSourceChat(sourceId: string) {
     } finally {
       setIsStreaming(false)
       if (abortControllerRef.current === abortController) abortControllerRef.current = null
-      // Refetch session to get persisted messages — but not after Stop, where
-      // the server copy may not have the partial answer the user is reading.
+      // Refetch session to get persisted messages — but not after Stop: the
+      // server has the whole answer or none, not the part the user is reading.
       if (!abortController.signal.aborted) refetchCurrentSession()
     }
   }, [sourceId, currentSessionId, refetchCurrentSession, queryClient, t])

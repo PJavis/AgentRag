@@ -3,12 +3,13 @@ the list stayed empty: two leftover routes in sources.py answered first."""
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 import pytest
 
 import main
-from src.agentrag.adapter.db import AdapterTransformation
+from src.agentrag.adapter.db import AdapterSourceInsight, AdapterTransformation
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment
 from src.agentrag.services import llm_gateway
@@ -35,7 +36,15 @@ def prompts(monkeypatch):
     return sent
 
 
-async def test_the_picked_transformation_runs_and_its_result_is_listed(db, prompts):
+@pytest.fixture
+async def ui():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as client:
+        yield client
+
+
+@pytest.fixture
+async def picked(db) -> tuple[str, AdapterTransformation]:
+    """A source with a text, and the transformation to run on it."""
     async with db() as s:
         project = Project(name="p")
         s.add(project)
@@ -46,15 +55,32 @@ async def test_the_picked_transformation_runs_and_its_result_is_listed(db, promp
         await s.flush()
         s.add(Segment(document_id=doc.id, content="Metformin 500 mg.", position=0, segment_type="text"))
         await s.commit()
-        source, transformation = str(doc.id), str(picked.id)
+        return str(doc.id), picked
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as ui:
-        created = await ui.post(f"/sources/{source}/insights", json={"transformation_id": transformation})
-        listed = (await ui.get(f"/sources/{source}/insights")).json()
-        shown = next(s for s in (await ui.get("/sources", params={"limit": 200})).json() if s["id"] == source)
-        unknown = await ui.post(f"/sources/{source}/insights", json={"transformation_id": str(uuid.uuid4())})
+
+async def test_the_picked_transformation_runs_and_its_result_is_listed(ui, prompts, picked):
+    source, transformation = picked
+    created = await ui.post(f"/sources/{source}/insights", json={"transformation_id": str(transformation.id)})
+    listed = (await ui.get(f"/sources/{source}/insights")).json()
+    shown = next(s for s in (await ui.get("/sources", params={"limit": 200})).json() if s["id"] == source)
+    unknown = await ui.post(f"/sources/{source}/insights", json={"transformation_id": str(uuid.uuid4())})
 
     assert prompts == ["Nêu các ý chính."]
     assert [(i["id"], i["content"]) for i in listed] == [(created.json()["id"], "Kết quả của: Nêu các ý chính.")]
     assert shown["insights_count"] == 1
     assert unknown.status_code == 404
+
+
+async def test_the_newest_of_two_insights_of_one_type_is_renewed(db, ui, prompts, picked):
+    """Two copies of a document that are merged both bring theirs. From then on the
+    insight could not be made again: a 500, after the model had been paid."""
+    source, transformation = picked
+    async with db() as s:
+        s.add_all(AdapterSourceInsight(source_id=uuid.UUID(source), insight_type=transformation.name, content=text,
+                                       created_at=datetime(2026, 1, day, tzinfo=timezone.utc))
+                  for day, text in ((2, "bản mới"), (1, "bản cũ")))
+        await s.commit()
+    renewed = await ui.post(f"/sources/{source}/insights", json={"transformation_id": str(transformation.id)})
+    listed = (await ui.get(f"/sources/{source}/insights")).json()
+    assert [i["content"] for i in listed] == ["Kết quả của: Nêu các ý chính.", "bản cũ"]
+    assert renewed.json()["id"] == listed[0]["id"]

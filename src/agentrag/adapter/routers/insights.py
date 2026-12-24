@@ -80,14 +80,14 @@ async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dic
     )
 
     async with AsyncSessionLocal() as session:
-        # Upsert by (source_id, insight_type)
+        # Upsert by (source_id, insight_type). Merged copies of a source can have left two.
         existing = await session.execute(
             select(AdapterSourceInsight).where(
                 AdapterSourceInsight.source_id == sid,
                 AdapterSourceInsight.insight_type == transformation.name,
-            )
+            ).order_by(AdapterSourceInsight.created_at.desc())
         )
-        insight = existing.scalar_one_or_none()
+        insight = existing.scalars().first()
         if insight is None:
             insight = AdapterSourceInsight(
                 source_id=sid,

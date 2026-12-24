@@ -1,5 +1,6 @@
 """Deleting a notebook must not take documents that other notebooks still use."""
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -20,6 +21,7 @@ async def two_notebooks(db, monkeypatch):
     async def _purge(refs):
         purged.extend(r.title for r in refs)
 
+    monkeypatch.setattr(document_service, "search_index_answers", AsyncMock(return_value=True))
     monkeypatch.setattr(document_service, "purge_document_artifacts", _purge)
     ids = {k: uuid.uuid4() for k in ("a", "b", "shared", "only_a")}
     async with db() as s:

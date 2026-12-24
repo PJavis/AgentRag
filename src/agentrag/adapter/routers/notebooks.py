@@ -139,6 +139,8 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
             # Shared documents are only unlinked (the link rows cascade).
             doc_ids, _shared = await _linked_documents(session, nb_uuid)
             docs = [d for d in [await session.get(Document, i) for i in doc_ids] if d]
+            if docs and not await document_service.search_index_answers():
+                raise HTTPException(503, document_service.SEARCH_INDEX_DOWN)
             purge_refs = await document_service.delete_documents_in_session(session, docs)
         await session.execute(
             delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)

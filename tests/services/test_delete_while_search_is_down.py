@@ -1,0 +1,161 @@
+"""A document that is gone from the list must be gone from the answers too.
+
+While Elasticsearch was down, a delete removed the row and answered "deleted".
+The passages stayed in the index, were quoted again once it was back, and no
+second delete could reach them: the document no longer existed."""
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from elasticsearch import AsyncElasticsearch
+
+import main
+from scripts.ops import purge_orphan_segments
+from src.agentrag.adapter.account_deletion import delete_user_data
+from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.config import settings
+from src.agentrag.database.models import Document, Project, User
+from src.agentrag.graph.structmem_service import StructMemService
+from src.agentrag.ingestion import dedupe_corpus
+from src.agentrag.ingestion.stores import elasticsearch_store
+from src.agentrag.services import document_service
+
+pytestmark = pytest.mark.needs_postgres
+
+
+@pytest.fixture
+async def ui(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "IMAGE_STORAGE_DIR", str(tmp_path / "images"))
+    monkeypatch.setattr(settings, "ORIGINALS_DIR", str(tmp_path / "originals"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t") as client:
+        yield client
+
+
+@pytest.fixture
+async def search_is_down(monkeypatch):
+    client = AsyncElasticsearch(["http://127.0.0.1:9"])  # nothing listens there
+    monkeypatch.setattr(elasticsearch_store, "_SHARED_ES_CLIENT", client)
+    yield
+    await client.close()
+
+
+@pytest.fixture
+async def ids(db):
+    """A user with one document, which is in one notebook."""
+    new = {name: uuid.uuid4() for name in ("user", "document", "notebook")}
+    async with db() as s:
+        project = Project(name="p")
+        s.add_all([project, User(id=new["user"], email=f"{new['user']}@t.test"),
+                   AdapterNotebook(id=new["notebook"], name="Nội tiết")])
+        await s.flush()
+        s.add(Document(id=new["document"], project_id=project.id, user_id=new["user"], source_type="pdf",
+                       source_id=f"{new['document']}/x.pdf", title="x", graph_status="done"))
+        await s.flush()
+        await s.execute(adapter_notebook_sources.insert().values(
+            notebook_id=new["notebook"], document_id=new["document"]))
+        await s.commit()
+    return new
+
+
+async def _left(db, ids) -> set[str]:
+    async with db() as s:
+        rows = {"user": User, "document": Document, "notebook": AdapterNotebook}
+        return {name for name, model in rows.items() if await s.get(model, ids[name])}
+
+
+@pytest.mark.parametrize("path", [
+    "/on/api/sources/{document}",
+    "/documents/{document}",
+    "/on/api/notebooks/{notebook}?delete_exclusive_sources=true",
+])
+async def test_nothing_is_deleted_while_search_is_down(ui, db, ids, search_is_down, path):
+    answer = await ui.delete(path.format(**ids))
+    assert answer.status_code == 503
+    assert "nothing was deleted" in answer.json()["detail"]
+    assert await _left(db, ids) == {"user", "document", "notebook"}
+
+
+async def test_a_notebook_whose_documents_stay_needs_no_search(ui, db, ids, search_is_down):
+    assert (await ui.delete(f"/on/api/notebooks/{ids['notebook']}")).status_code == 200
+    assert await _left(db, ids) == {"user", "document"}
+
+
+async def test_the_store_says_what_it_could_not_remove(search_is_down):
+    """It said "skip", the word for an index that does not exist."""
+    removed = await elasticsearch_store.ElasticsearchStore().delete_document("x", document_id="d", group_id="g")
+    assert set(removed.values()) == {"error:ConnectionError"}
+    assert document_service.purge_failed(removed)
+
+
+async def test_an_account_is_deleted_all_the_same_and_the_log_says_what_is_left(ui, db, ids, search_is_down, caplog):
+    await delete_user_data(str(ids["user"]))
+    assert await _left(db, ids) == {"notebook"}
+    assert str(ids["document"]) in caplog.text and "purge_orphan_segments.py" in caplog.text
+
+
+async def test_removing_duplicates_stops_when_a_copy_stays_searchable(db, ids, search_is_down, monkeypatch, tmp_path):
+    async def _no_backup(*_a):
+        return 0
+
+    monkeypatch.setattr(dedupe_corpus, "_backup", _no_backup)
+    copies = []
+    async with db() as s:
+        original = await s.get(Document, ids["document"])
+        for _ in range(2):
+            copies.append(uuid.uuid4())
+            s.add(Document(id=copies[-1], project_id=original.project_id, source_type="pdf", title="x"))
+        await s.commit()
+    group = dedupe_corpus.Group("sha", None, {"id": str(ids["document"])}, [{"id": str(i)} for i in copies])
+
+    stats = await dedupe_corpus.apply([group], tmp_path)
+
+    assert stats["deleted"] == 1 and len(stats["errors"]) == 1
+
+
+# ── what an operator runs afterwards ─────────────────────────────────────────
+
+
+class _Index:
+    """As much of Elasticsearch as the script uses."""
+
+    def __init__(self, **rows: list[dict]):
+        self.rows = rows
+        self.indices = SimpleNamespace(exists=self._exists)
+
+    async def _exists(self, *, index):
+        return index in self.rows
+
+    async def search(self, *, index, aggs, **_kw):
+        by = aggs["docs"]["composite"]["sources"][0]["id"]["terms"]["field"]
+        keys = sorted({row[by] for row in self.rows[index]})
+        return {"aggregations": {"docs": {"buckets": [
+            {"key": {"id": key}, "doc_count": sum(row[by] == key for row in self.rows[index]),
+             "title": {"hits": {"hits": [{"_source": {"document_title": "x"}}]}}} for key in keys]}}}
+
+    async def delete_by_query(self, *, index, body, **_kw):
+        (by, key), = body["query"]["term"].items()
+        kept = [row for row in self.rows[index] if row[by] != key]
+        deleted, self.rows[index] = len(self.rows[index]) - len(kept), kept
+        return {"deleted": deleted}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_the_script_finds_passages_and_facts_without_a_document(db, ids, monkeypatch, apply):
+    mine, gone = str(ids["document"]), str(uuid.uuid4())
+    group, lost = StructMemService.normalize_group_id(f"{mine}/x.pdf"), "a_deleted_document_x_pdf"
+    index = _Index(seg=[{"document_id": mine}, {"document_id": gone}],
+                   mem=[{"group_id": group}, {"group_id": lost}, {"group_id": lost}])
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore",
+                        lambda: SimpleNamespace(client=index, index_name="seg"))
+    monkeypatch.setattr(settings, "STRUCTMEM_INDEX", "mem")
+
+    report = await purge_orphan_segments.purge(apply)
+
+    assert [list(report[name]["orphans"]) for name in ("seg", "mem")] == [[gone], [lost]]
+    left = {name: [next(iter(row.values())) for row in rows] for name, rows in index.rows.items()}
+    assert left == ({"seg": [mine], "mem": [group]} if apply else
+                    {"seg": [mine, gone], "mem": [group, lost, lost]})

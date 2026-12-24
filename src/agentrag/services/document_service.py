@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
@@ -55,10 +55,45 @@ class PurgeRef:
     document_id: str
     title: str | None
     source_id: str | None = None
+    #: Where its passages say its pictures are. Before 2026-12-23 the folder was
+    #: the title at that time, which a rename does not change.
+    picture_folders: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, doc: Any) -> "PurgeRef":
-        return cls(str(doc.id), doc.title, getattr(doc, "source_id", None))
+    def of(cls, doc: Any, picture_folders: Any = ()) -> "PurgeRef":
+        return cls(str(doc.id), doc.title, getattr(doc, "source_id", None), tuple(picture_folders))
+
+
+async def search_index_answers() -> bool:
+    """Ask before a delete. Without its row nothing can purge the passages of a
+    document any more, and they are quoted again when Elasticsearch is back."""
+    from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+
+    return await ElasticsearchStore().client.ping()
+
+
+SEARCH_INDEX_DOWN = "The search index does not answer, so nothing was deleted. Try again in a moment."
+
+
+def purge_failed(purged: Any) -> bool:
+    """Whether something of a document is still searchable: its entry in the
+    result of `purge_document_artifacts`."""
+    parts = purged.values() if isinstance(purged, dict) else [purged]
+    return any(str(part).startswith("error") for part in parts)
+
+
+#: "/images/<folder>/<file>" of a passage that describes a picture.
+_picture_folder_of_segment = func.split_part(Segment.extra_metadata["image_url"].as_string(), "/", 3)
+
+
+async def _picture_folders_still_used(folders: set[str]) -> set[str]:
+    if not folders:
+        return set()
+    async with AsyncSessionLocal() as session:
+        rows = await session.scalars(
+            select(_picture_folder_of_segment).where(_picture_folder_of_segment.in_(folders)).distinct()
+        )
+        return set(rows)
 
 
 async def _titles_still_used(titles: list[str]) -> set[str]:
@@ -100,6 +135,7 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
     still_used = await _titles_still_used([r.title for r in unique if r.title])
     groups_used = await _source_ids_still_used([r.source_id for r in unique if r.source_id])
     purged: dict[str, Any] = {}
+    folders: set[str] = set()
     removed_any = False
     for ref in unique:
         shared = ref.title in still_used
@@ -121,11 +157,17 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("ES purge failed for %s (%r): %s", ref.document_id, ref.title, exc)
             purged[ref.document_id] = f"error: {type(exc).__name__}"
-        pictures = Path(settings.IMAGE_STORAGE_DIR)
+        if purge_failed(purged[ref.document_id]):
+            logger.error("Document %s is deleted but still searchable. When Elasticsearch works again, run "
+                         "scripts/ops/purge_orphan_segments.py --apply", ref.document_id)
+        folders.update(ref.picture_folders)
         if ref.source_id and ref.source_id not in groups_used:
-            shutil.rmtree(pictures / picture_folder(ref.source_id), ignore_errors=True)
+            folders.add(picture_folder(ref.source_id))
         if ref.title and not shared:
-            shutil.rmtree(pictures / legacy_picture_folder(ref.title), ignore_errors=True)
+            folders.add(legacy_picture_folder(ref.title))
+    for folder in folders - await _picture_folders_still_used(folders):
+        if folder.strip("."):  # "" and ".." would take everything with them
+            shutil.rmtree(Path(settings.IMAGE_STORAGE_DIR) / folder, ignore_errors=True)
     if removed_any:
         try:
             from src.agentrag.common.corpus_version import bump_corpus_version
@@ -166,9 +208,7 @@ async def delete_document(document_id: uuid.UUID) -> dict[str, Any] | None:
         doc = await session.get(Document, document_id)
         if doc is None:
             return None
-        ref = PurgeRef.of(doc)
-        await session.execute(delete(Segment).where(Segment.document_id == doc.id))
-        await session.delete(doc)
+        ref, = await delete_documents_in_session(session, [doc])
         await session.commit()
     purged = await purge_document_artifacts([ref])
     return {"document_id": str(document_id), "title": ref.title, "purged": purged.get(ref.document_id, {})}
@@ -183,7 +223,10 @@ async def delete_documents_in_session(session, docs: list[Document]) -> list[Pur
     """
     refs: list[PurgeRef] = []
     for doc in docs:
+        folders = await session.scalars(
+            select(_picture_folder_of_segment).where(Segment.document_id == doc.id).distinct()
+        )
+        refs.append(PurgeRef.of(doc, (f for f in folders if f)))
         await session.execute(delete(Segment).where(Segment.document_id == doc.id))
-        refs.append(PurgeRef.of(doc))
         await session.delete(doc)
     return refs

@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import fitz
 import pytest
 
+from src.agentrag.adapter.account_deletion import delete_user_data
+from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.adapter.routers.notebooks import delete_notebook
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
-from src.agentrag.database.models import Document, Project
+from src.agentrag.database.models import Document, Project, Segment, User
 from src.agentrag.graph import vision_jobs
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.parsers.pdf_parser import PDFParser
@@ -85,6 +90,65 @@ async def test_deleting_a_document_removes_its_pictures_only(pictures, monkeypat
     await document_service.purge_document_artifacts([mine])
 
     assert [p.name for p in pictures.iterdir()] == [picture_folder(other.source_id)]
+
+
+@pytest.fixture
+def old_documents(db, monkeypatch):
+    """Documents from the time when the folder was the title; their passages say where a picture is."""
+
+    class _Store:
+        client = SimpleNamespace(ping=AsyncMock(return_value=True))
+
+        async def delete_document(self, *_a, **_kw):
+            return {}
+
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Store)
+
+    async def make(title: str, folder: str) -> SimpleNamespace:
+        ids = SimpleNamespace(document=uuid.uuid4(), user=uuid.uuid4(), notebook=uuid.uuid4())
+        async with db() as s:
+            project = Project(name="p")
+            s.add_all([project, User(id=ids.user, email=f"{ids.user}@t.test"), AdapterNotebook(id=ids.notebook, name="n")])
+            await s.flush()
+            s.add(Document(id=ids.document, project_id=project.id, user_id=ids.user, title=title, source_type="pdf",
+                           source_id=f"{ids.document}/x.pdf"))
+            await s.flush()
+            s.add_all([Segment(document_id=ids.document, content="hình", segment_type="image",
+                               extra_metadata={"image_url": f"/images/{folder}/p1_0.jpg"}),
+                       Segment(document_id=ids.document, content="chữ", extra_metadata={})])
+            await s.execute(adapter_notebook_sources.insert().values(notebook_id=ids.notebook, document_id=ids.document))
+            await s.commit()
+        file = Path(settings.IMAGE_STORAGE_DIR) / folder / "p1_0.jpg"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+        return ids
+
+    return make
+
+
+@pytest.mark.needs_postgres
+@pytest.mark.parametrize("delete", [
+    lambda ids: document_service.delete_document(ids.document),
+    lambda ids: delete_notebook(str(ids.notebook), delete_exclusive_sources=True),
+    lambda ids: delete_user_data(str(ids.user)),
+], ids=["source", "notebook", "account"])
+async def test_the_pictures_of_a_renamed_document_go_with_it(old_documents, pictures, delete):
+    """They stayed on the disk, and anyone with the link could open them."""
+    folder = f"xquang_{uuid.uuid4().hex}"
+    await delete(await old_documents("BN Lan", folder))
+    assert not (pictures / folder).exists()
+
+
+@pytest.mark.needs_postgres
+async def test_a_folder_that_another_document_shows_is_kept(old_documents, pictures):
+    """Two titles could give one folder: "BN Lan" and "BN_Lan"."""
+    tag = uuid.uuid4().hex
+    lan = await old_documents(f"BN Lan {tag}", f"BN_Lan_{tag}")
+    other = await old_documents(f"BN_Lan_{tag}", f"BN_Lan_{tag}")
+    await document_service.delete_document(other.document)
+    assert (pictures / f"BN_Lan_{tag}" / "p1_0.jpg").exists()
+    await document_service.delete_document(lan.document)
+    assert not (pictures / f"BN_Lan_{tag}").exists()
 
 
 async def test_a_picture_nobody_could_describe_is_an_error(tmp_path):

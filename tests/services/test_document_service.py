@@ -43,6 +43,9 @@ class FakeSession:
     async def execute(self, stmt):
         self.executed.append(stmt)
 
+    async def scalars(self, _stmt):  # the folders of its pictures: none
+        return []
+
     async def delete(self, obj):
         self.deleted.append(obj)
 
@@ -75,11 +78,17 @@ def bumps(monkeypatch):
     return seen
 
 
+async def _free(_values):
+    return set()
+
+
+@pytest.fixture(autouse=True)
+def no_picture_shown_elsewhere(monkeypatch):
+    monkeypatch.setattr(document_service, "_picture_folders_still_used", _free)
+
+
 @pytest.fixture
 def title_free(monkeypatch):
-    async def _free(_titles):
-        return set()
-
     monkeypatch.setattr(document_service, "_titles_still_used", _free)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
 
@@ -118,9 +127,6 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     # segments, entities, images) is kept.
     async def _used(titles):
         return set(titles)
-
-    async def _free(_ids):
-        return set()
 
     monkeypatch.setattr(document_service, "_titles_still_used", _used)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _free)

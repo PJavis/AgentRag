@@ -177,7 +177,7 @@ async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
     from src.agentrag.database.models import Document
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
     from src.agentrag.ingestion.upload_jobs import move_document_links
-    from src.agentrag.services.document_service import delete_document
+    from src.agentrag.services.document_service import delete_document, purge_failed
 
     backup_dir.mkdir(parents=True, exist_ok=True)
     es = ElasticsearchStore()
@@ -213,7 +213,7 @@ async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
                     stats["backed_up_es_docs"] += n
                     stats["relinked"] += len(moved["notebooks"])
                     stats["deleted"] += 1
-                    if isinstance(purge, str) and purge.startswith("error"):
+                    if purge_failed(purge):
                         stats["errors"].append((d["id"], f"ES purge: {purge}"))
                         return stats
                 except Exception as exc:  # keep going; report it

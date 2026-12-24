@@ -1,5 +1,6 @@
 """Full user-data wipe (P4 right-to-delete). Postgres is authoritative; the ES and
-file purges are best-effort so a search-layer hiccup can't half-delete PG.
+file purges are best-effort so a search-layer hiccup can't half-delete PG. What
+Elasticsearch still holds then is logged, with the script that removes it.
 
 Notebooks and notes have no owner column: they are shared between users and stay."""
 from __future__ import annotations
@@ -7,7 +8,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from src.agentrag.adapter.auth_service import ACCOUNT_DELETED
 from src.agentrag.adapter.db import AdapterChatFeedback
@@ -32,21 +33,17 @@ async def delete_user_data(user_id: str) -> dict[str, int]:
     counts = {"documents": 0, "segments": 0, "conversations": 0,
               "messages": 0, "feedback": 0, "events": 0}
     from src.agentrag.services.document_service import (
-        PurgeRef,
+        delete_documents_in_session,
         delete_original,
         purge_document_artifacts,
     )
 
-    refs: list[PurgeRef] = []
-
     async with AsyncSessionLocal() as s:
         docs = (await s.execute(select(Document).where(Document.user_id == user_id))).scalars().all()
-        for doc in docs:
-            seg = await s.execute(delete(Segment).where(Segment.document_id == doc.id))
-            counts["segments"] += seg.rowcount or 0
-            refs.append(PurgeRef.of(doc))
-            await s.delete(doc)
-            counts["documents"] += 1
+        counts["documents"] = len(docs)
+        counts["segments"] = await s.scalar(
+            select(func.count()).select_from(Segment).where(Segment.document_id.in_([d.id for d in docs])))
+        refs = await delete_documents_in_session(s, docs)
 
         conv_ids = (
             await s.execute(select(Conversation.id).where(Conversation.user_id == user_id))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from hashlib import sha256
 from typing import Any
@@ -8,6 +9,8 @@ from typing import Any
 from elasticsearch import AsyncElasticsearch, NotFoundError as ESNotFoundError
 
 from src.agentrag.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 # Process-wide AsyncElasticsearch singleton. Each new ElasticsearchStore()
@@ -144,8 +147,9 @@ class ElasticsearchStore:
         title_shared: bool = False,
     ) -> dict[str, Any]:
         """Purge every ES doc belonging to one document across the segment,
-        StructMem-memory, entity and relationship indices. Best-effort: missing
-        indices / fields are ignored. Returns per-index deleted counts.
+        StructMem-memory, entity and relationship indices. Missing indices are
+        ignored. Returns per-index deleted counts, or "error:<type>" for an index
+        that still holds the document.
 
         With `document_id`, segments are matched by id, plus legacy segments
         (indexed before the id field existed) that carry the title and no id.
@@ -188,8 +192,9 @@ class ElasticsearchStore:
                     refresh=True, ignore_unavailable=True,
                 )
                 result[idx] = resp.get("deleted", 0)
-            except Exception as exc:  # missing field/index → skip
-                result[idx] = f"skip:{type(exc).__name__}"
+            except Exception as exc:
+                logger.error("%s still holds document %s: %s", idx, document_id or document_title, exc)
+                result[idx] = f"error:{type(exc).__name__}"
         return result
 
     async def rename_document(self, document_id: str, old_title: str | None, title: str) -> None:
@@ -579,8 +584,7 @@ class ElasticsearchStore:
             ve = VisualEmbedder.get()
             qv = ve.embed_text(query_text)
         except Exception as exc:
-            import logging as _logging
-            _logging.getLogger(__name__).warning("visual_search: embed failed: %s", exc)
+            logger.warning("visual_search: embed failed: %s", exc)
             return []
         size = top_k or settings.RETRIEVAL_TOP_K
         search_body: dict[str, Any] = {

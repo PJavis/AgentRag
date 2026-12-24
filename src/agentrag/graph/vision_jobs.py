@@ -20,11 +20,11 @@ from sqlalchemy import select
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Segment
+from src.agentrag.database.models import Document, Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import current_title
+from src.agentrag.services.document_service import current_title, purge_if_deleted
 from src.agentrag.services.llm_gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
@@ -134,7 +134,20 @@ async def _describe_one(
     }
 
 
+class _DocumentDeleted(Exception):
+    """Somebody deleted the document. The descriptions still to come would be paid for nothing."""
+
+
 async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
+    """Job body: describes and indexes the pictures, unless the document is gone."""
+    try:
+        return await _describe_and_index(job)
+    except _DocumentDeleted:
+        logger.info("vision_extract: document %s was deleted; stopped", job.document_id)
+        return {"described": 0, "indexed": 0, "reason": "deleted"}
+
+
+async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
     """Describe each image concurrently, embed, then upsert segments to PG + ES."""
     if not job.image_records:
         return {"described": 0, "indexed": 0}
@@ -142,6 +155,9 @@ async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
     if not settings.VISION_PROVIDER:
         logger.warning("vision_extract: VISION_PROVIDER not set; skipping doc %s", job.document_id)
         return {"described": 0, "indexed": 0, "reason": "vision_disabled"}
+
+    if await purge_if_deleted(job.document_id, job.title):
+        raise _DocumentDeleted
 
     image_parser = ImageParser(LLMGateway())
     es_store = ElasticsearchStore()
@@ -200,6 +216,9 @@ async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
                 logger.exception("vision_extract: visual embedding failed (skipping)")
 
         async with AsyncSessionLocal() as session:
+            # The lock keeps a delete out until the commit.
+            if not await session.get(Document, job.document_id, with_for_update={"read": True, "key_share": True}):
+                raise _DocumentDeleted
             for c in pending:
                 session.add(Segment(
                     document_id=job.document_id,
@@ -216,6 +235,8 @@ async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
         await es_store.index_segments(
             pending, await current_title(job.document_id, job.title), document_id=str(job.document_id)
         )
+        if await purge_if_deleted(job.document_id, job.title):
+            raise _DocumentDeleted
         total_indexed += len(pending)
         logger.info(
             "vision_extract: flushed batch (cumulative indexed=%d) doc=%s",
@@ -234,13 +255,17 @@ async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
             )
             for img in job.image_records
         ]
-        for coro in asyncio.as_completed(tasks):
-            result = await coro
-            described += 1
-            if result is not None:
-                pending.append(result)
-            if len(pending) >= batch_size:
-                await _flush()
+        try:
+            for coro in asyncio.as_completed(tasks):
+                result = await coro
+                described += 1
+                if result is not None:
+                    pending.append(result)
+                if len(pending) >= batch_size:
+                    await _flush()
+        finally:
+            for task in tasks:
+                task.cancel()
     else:
         records = job.image_records
         for start in range(0, len(records), describe_batch):

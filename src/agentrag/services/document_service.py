@@ -186,6 +186,18 @@ async def current_title(document_id: Any, otherwise: str) -> str:
     return title or otherwise
 
 
+async def purge_if_deleted(document_id: Any, title: str, source_id: str | None = None) -> bool:
+    """For the same kind of work, after it wrote to the search index: what is written
+    after somebody deleted the document would stay there, and no delete could reach it.
+    Returns whether the document is gone."""
+    async with AsyncSessionLocal() as session:
+        if await session.scalar(select(Document.id).where(Document.id == document_id)):
+            return False
+    logger.info("document %s was deleted while it was being worked on; purged", document_id)
+    await purge_document_artifacts([PurgeRef(str(document_id), title, source_id)])
+    return True
+
+
 async def rename_document(session: Any, doc: Document, title: str) -> None:
     """Rename in the search index and on the row; the caller commits.
 

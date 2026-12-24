@@ -109,7 +109,8 @@ async def run_upload_ingest(
     """Ingest one staged upload. Returns the document id, or None on failure.
 
     Never raises: the caller is a background task or a worker job, and a
-    failure is recorded on the document and in the activity log instead.
+    failure is recorded on the document and in the activity log instead. A source
+    that is deleted in the meantime is no failure: nothing is recorded for it.
     """
     from src.agentrag.ingestion.pipeline import ingest_folder
     from src.agentrag.observability.activity import record_event
@@ -126,11 +127,12 @@ async def run_upload_ingest(
     segment_count: int | None = None
     error_msg: str | None = None
     cancelled = False
+    deleted = False
     try:
         if skeleton_id and not await _skeleton_exists(skeleton_id):
-            # Deleted while the job sat in the queue. Ingesting now would find
-            # no skeleton, create a fresh Document and bring the source back.
+            # Deleted while the job sat in the queue: reading it is wasted work.
             logger.info("upload ingest: skeleton %s deleted before ingest; dropping", skeleton_id)
+            deleted = True
             return None
         if not os.path.exists(file_path):
             error_msg = f"staged upload missing: {file_path}"
@@ -144,11 +146,15 @@ async def run_upload_ingest(
                 # The skeleton already holds this content; the upload's own
                 # dedupe (UPLOAD_DEDUPE_BY_HASH) decided to ingest it anyway.
                 skip_content_duplicates=False,
+                document_id=skeleton_id,
             )
         docs = result.get("documents", [])
         if not docs:
             logger.error("upload ingest returned no documents for %s", file_path)
             error_msg = "no documents produced"
+            return None
+        if docs[0].get("status") == "deleted":
+            deleted = True
             return None
         doc_id = docs[0].get("document_id")
         segment_count = docs[0].get("segments_indexed") or docs[0].get("chunks")
@@ -158,6 +164,7 @@ async def run_upload_ingest(
         async with AsyncSessionLocal() as session:
             doc = await session.get(Document, uuid.UUID(doc_id))
             if doc is None:
+                deleted = True
                 return None
             if not doc.content_hash and content_hash:
                 doc.content_hash = content_hash
@@ -182,16 +189,17 @@ async def run_upload_ingest(
             await _mark_failed(doc_id or skeleton_id, error_msg)
         duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
         try:
-            await record_event(
-                user_id=user_id,
-                event_type="ingest_failed" if error_msg else "ingest_done",
-                target_kind="document",
-                target_id=doc_id or skeleton_id,
-                payload={
-                    "duration_ms": duration_ms,
-                    "segment_count": segment_count,
-                    "error": error_msg,
-                },
-            )
+            if not deleted:
+                await record_event(
+                    user_id=user_id,
+                    event_type="ingest_failed" if error_msg else "ingest_done",
+                    target_kind="document",
+                    target_id=doc_id or skeleton_id,
+                    payload={
+                        "duration_ms": duration_ms,
+                        "segment_count": segment_count,
+                        "error": error_msg,
+                    },
+                )
         except Exception:
             logger.debug("upload ingest: activity event failed", exc_info=True)

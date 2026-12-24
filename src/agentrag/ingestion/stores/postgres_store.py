@@ -59,11 +59,15 @@ class PostgresStore:
         chunks: List[Dict],
         project_id: uuid.UUID = None,
         merged_ids: List[str] | None = None,
+        document_id: uuid.UUID | None = None,
     ):
-        """Save one parsed file. Returns (document id, "ingested" | "skipped").
+        """Save one parsed file. Returns (document id, "ingested" | "skipped" | "deleted").
 
         `merged_ids`, when given, receives the ids of duplicate rows folded into
-        the returned document: the caller must purge their Elasticsearch docs."""
+        the returned document: the caller must purge their Elasticsearch docs.
+
+        `document_id` is the row that an upload created for this file. Only that row
+        is filled. "deleted": it is gone, and nothing was stored."""
         try:
             # Tìm hoặc tạo Project nếu cần (tạm dùng project mặc định hoặc tạo mới)
             if project_id is None:
@@ -79,8 +83,19 @@ class PostgresStore:
                 .where(Document.source_id == doc_data["source_id"])
                 .order_by(Document.created_at, Document.id)
             )
+            if document_id is not None:
+                # Locked: a delete comes before this save or after it, not in between.
+                stmt = (
+                    select(Document)
+                    .where(Document.id == document_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
             result = await session.execute(stmt)
             existing_docs = result.scalars().all()  # Dùng .all() thay vì .scalar_one_or_none()
+            if document_id is not None and not existing_docs:
+                await session.rollback()
+                return document_id, "deleted"
             # In-flight rows first: a matching "done" row must not short-circuit
             # to "skipped" while an upload skeleton under this source_id waits.
             existing_docs = sorted(

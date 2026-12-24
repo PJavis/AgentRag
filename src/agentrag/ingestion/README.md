@@ -43,9 +43,11 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
   summary). Readers: `retrieval/elasticsearch_retriever.py`,
   `generation/summary_service.py`, `generation/mindmap_service.py`. Có shared
   process-wide client; `close_shared_es_client()` được gọi từ FastAPI lifespan shutdown.
-- **`PostgresStore.save_document_and_segments(session, doc_data, chunks, project_id=None)`**
-  → `(doc_id, status)` với `status ∈ {ingested, skipped}` (và đường `retry`/`failed`
+- **`PostgresStore.save_document_and_segments(session, doc_data, chunks, project_id=None, document_id=None)`**
+  → `(doc_id, status)` với `status ∈ {ingested, skipped, deleted}` (và đường `retry`/`failed`
   do pipeline xử lý). PG là source of truth cho full-text reconstruction + tool API.
+  `document_id` = skeleton của upload: chỉ điền vào đúng dòng đó. Dòng không còn → `deleted`,
+  không lưu gì.
 - Parsers/chunkers/embedders được `pipeline.py` import & dựng trực tiếp (không qua
   Protocol). Embedders tuân `BaseEmbeddingProvider.embed(texts) -> list[list[float]]`.
 
@@ -175,6 +177,9 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   chưa có segment, tạo trước bởi `/sources` upload) hoặc doc `"failed"` → được
   populate/reset thay vì tạo mới. Hash khác → cập nhật
   document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment.
+- **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
+  document thì sau khi ghi phải gọi `document_service.purge_if_deleted`: text ghi sau lệnh
+  xoá sẽ nằm lại trong index mà không lệnh xoá nào tới được nữa.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`
   raise `EmbeddingDimMismatch` (trước đây DROP index → một embedder sai là mất cả corpus).
   Đổi model có chủ đích: set `ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE=true`, rồi re-ingest. CLIP `image_embedding` dims cố định

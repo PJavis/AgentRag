@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from src.agentrag.config import settings
+from src.agentrag.services.document_service import purge_if_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,9 @@ async def process_enrich_job(
                 # second one. An empty build keeps the old tree.
                 await es_store.delete_summary_nodes(job.document_id)
                 await es_store.index_segments(nodes, job.title, document_id=job.document_id)
+                if not await is_current(job):
+                    await purge_if_deleted(job.document_id, job.title)
+                    return _out("stale")
         return _out("done")
     except Exception as exc:
         # The plain segments are indexed and searchable; only the enrichment

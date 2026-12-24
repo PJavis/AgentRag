@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 import time
 from typing import Any, Literal
+import uuid
 
 from sqlalchemy import select, update
 
@@ -26,7 +27,7 @@ from src.agentrag.graph.structmem_service import StructMemService
 
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
-from src.agentrag.services.document_service import current_title
+from src.agentrag.services.document_service import current_title, purge_if_deleted
 from src.agentrag.worker.pool import get_pool
 
 # Định dạng parse qua PyMuPDF (page-aware, trả về page_data cho image extraction)
@@ -227,6 +228,7 @@ async def ingest_folder(
     only: set[str] | None = None,
     defer_enrichment: bool = False,
     skip_content_duplicates: bool = True,
+    document_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Ingest thư mục: hỗ trợ .md, .pdf, .docx, .xlsx, .xls, .csv
@@ -240,6 +242,9 @@ async def ingest_folder(
         stored as <uuid>.pdf, so re-ingesting data/originals turned 35 files
         into 122 documents (2026-09-07). Uploads pass False: their dedupe is
         UPLOAD_DEDUPE_BY_HASH (owner-scoped), before the skeleton.
+    document_id: the row that an upload created for its one file. That row is
+        filled, never a new one: if it is gone, somebody deleted the source, and
+        the report says "deleted".
     """
     mode = graph_ingest_mode or settings.STRUCTMEM_INGEST_MODE
     defer_mode = defer_enrichment and mode == "async"
@@ -512,7 +517,8 @@ async def ingest_folder(
 
             merged_ids: list[str] = []
             doc_id, status = await pg_store.save_document_and_segments(
-                session, doc, chunks_search, merged_ids=merged_ids
+                session, doc, chunks_search, merged_ids=merged_ids,
+                document_id=uuid.UUID(document_id) if document_id else None,
             )
             report["document_id"] = str(doc_id)
             report["status"] = status
@@ -524,7 +530,7 @@ async def ingest_folder(
                 doc_reports.append(report)
                 continue
 
-            if status != "retry":
+            if status not in ("retry", "deleted"):
                 t0 = time.perf_counter()
                 doc["title"] = await current_title(doc_id, doc["title"])
                 # index_segments assigns a fresh uuid4 _id per chunk, so it
@@ -571,6 +577,12 @@ async def ingest_folder(
             else:
                 timings["elasticsearch_ms"] = 0.0
 
+            # Deleted while it was read or indexed. The reading also left pictures.
+            if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+                report["status"] = "deleted"
+                doc_reports.append(report)
+                continue
+
             skip_graph = not settings.STRUCTMEM_ENABLED or (
                 settings.STRUCTMEM_SKIP_SPREADSHEETS and source_type in _EXCEL_SOURCE_TYPES
             )
@@ -616,6 +628,10 @@ async def ingest_folder(
                         document_title=doc["title"],
                         group_id=group_id,
                     )
+                    if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+                        report["status"] = "deleted"
+                        doc_reports.append(report)
+                        continue
                     timings["structmem_ms"] = (time.perf_counter() - t0) * 1000
                     await session.execute(
                         update(Document)

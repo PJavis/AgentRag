@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import { sourcesApi } from '@/lib/api/sources'
 import { SourceListResponse } from '@/lib/types/api'
@@ -14,21 +15,20 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useAllSources } from '@/lib/hooks/use-sources'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getDateLocale } from '@/lib/utils/date-locale'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
-import { getApiErrorKey } from '@/lib/utils/error-handler'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 
 export default function SourcesPage() {
   const { t, language } = useTranslation()
-  const [sources, setSources] = useState<SourceListResponse[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [sortBy, setSortBy] = useState<'created' | 'updated'>('updated')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  const { sources, isLoading, error, hasNextPage, isFetchingNextPage, fetchNextPage } = useAllSources(sortBy, sortOrder)
   const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; source: SourceListResponse | null }>({
     open: false,
     source: null
@@ -39,11 +39,8 @@ export default function SourcesPage() {
   const [bulkDeleting, setBulkDeleting] = useState(false)
   const router = useRouter()
   const tableRef = useRef<HTMLTableElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
-  const offsetRef = useRef(0)
-  const loadingMoreRef = useRef(false)
-  const hasMoreRef = useRef(true)
-  const PAGE_SIZE = 30
 
   // Client-side filter over loaded sources. Search filters by title + URL.
   const visible = useMemo(() => {
@@ -79,67 +76,30 @@ export default function SourcesPage() {
     })
   }, [])
 
-  const fetchSources = useCallback(async (reset = false) => {
-    try {
-      // Check flags before proceeding
-      if (!reset && (loadingMoreRef.current || !hasMoreRef.current)) {
-        return
-      }
-
-      if (reset) {
-        setLoading(true)
-        offsetRef.current = 0
-        setSources([])
-        hasMoreRef.current = true
-      } else {
-        loadingMoreRef.current = true
-        setLoadingMore(true)
-      }
-
-      const data = await sourcesApi.list({
-        limit: PAGE_SIZE,
-        offset: offsetRef.current,
-        sort_by: sortBy,
-        sort_order: sortOrder,
-      })
-
-      if (reset) {
-        setSources(data)
-      } else {
-        setSources(prev => [...prev, ...data])
-      }
-
-      // Check if we have more data
-      const hasMoreData = data.length === PAGE_SIZE
-      hasMoreRef.current = hasMoreData
-      offsetRef.current += data.length
-    } catch (err) {
-      console.error('Failed to fetch sources:', err)
-      setError(t('sources.failedToLoad'))
-      toast.error(t('sources.failedToLoad'))
-    } finally {
-      setLoading(false)
-      setLoadingMore(false)
-      loadingMoreRef.current = false
-    }
-  }, [sortBy, sortOrder, t('sources.failedToLoad')])
-
-  // Initial load and when sort changes
+  // The next page: near the end of the list, and while somebody searches,
+  // because the box searches the rows that are here.
+  const loadMore = () => {
+    const list = scrollContainerRef.current
+    const nearEnd = list && list.scrollHeight - list.scrollTop - list.clientHeight < 200
+    if ((nearEnd || search.trim()) && hasNextPage && !isFetchingNextPage) fetchNextPage()
+  }
   useEffect(() => {
-    fetchSources(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortBy, sortOrder])
+    if (!error) loadMore()
+  })
 
   useEffect(() => {
-    // Focus the table when component mounts or sources change
-    if (sources.length > 0 && tableRef.current) {
-      tableRef.current.focus()
+    // Not while somebody types: rows arrive then, too.
+    if (sources.length > 0 && document.activeElement === document.body) {
+      tableRef.current?.focus()
     }
   }, [sources])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (visible.length === 0) return
+      // Buttons, dialogs and the command palette have keys of their own.
+      const inSearch = e.target === searchRef.current
+      const onList = e.target === tableRef.current || e.target === document.body
+      if (visible.length === 0 || !(inSearch || onList)) return
 
       switch (e.key) {
         case 'ArrowDown':
@@ -167,11 +127,13 @@ export default function SourcesPage() {
           }
           break
         case 'Home':
+          if (inSearch) break
           e.preventDefault()
           setSelectedIndex(0)
           setTimeout(() => scrollToSelectedRow(0), 0)
           break
         case 'End':
+          if (inSearch) break
           e.preventDefault()
           const lastIndex = visible.length - 1
           setSelectedIndex(lastIndex)
@@ -206,42 +168,6 @@ export default function SourcesPage() {
     }
   }
 
-  // Set up scroll listener after sources are loaded
-  useEffect(() => {
-    const scrollContainer = scrollContainerRef.current
-    if (!scrollContainer) return
-
-    let scrollTimeout: NodeJS.Timeout | null = null
-
-    const handleScroll = () => {
-      if (scrollTimeout) {
-        clearTimeout(scrollTimeout)
-      }
-
-      scrollTimeout = setTimeout(() => {
-        if (!scrollContainerRef.current) return
-
-        const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current
-        const distanceFromBottom = scrollHeight - scrollTop - clientHeight
-
-        // Load more when within 200px of the bottom
-        if (distanceFromBottom < 200 && !loadingMoreRef.current && hasMoreRef.current) {
-          fetchSources(false)
-        }
-      }, 100)
-    }
-
-    scrollContainer.addEventListener('scroll', handleScroll)
-    handleScroll() // Check on mount
-
-    return () => {
-      scrollContainer.removeEventListener('scroll', handleScroll)
-      if (scrollTimeout) {
-        clearTimeout(scrollTimeout)
-      }
-    }
-  }, [fetchSources, sources.length])
-
   const toggleSort = (field: 'created' | 'updated') => {
     if (sortBy === field) {
       // Toggle order if clicking the same field
@@ -275,44 +201,37 @@ export default function SourcesPage() {
     setDeleteDialog({ open: true, source })
   }, [])
 
+  const deleteSources = async (ids: string[]) => {
+    const results = await Promise.allSettled(ids.map((id) => sourcesApi.delete(id)))
+    const gone = new Set(ids.filter((_, i) => results[i].status === 'fulfilled'))
+    await queryClient.invalidateQueries({ queryKey: ['sources'] })
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !gone.has(id))))
+
+    const refused = results.find((r) => r.status === 'rejected')
+    if (!refused) {
+      toast.success(t('sources.sourceDeletedSuccess'))
+      return
+    }
+    const howMany = ids.length > 1 ? ` (${ids.length - gone.size}/${ids.length})` : ''
+    toast.error(t('sources.failedToDeleteSource') + howMany, {
+      description: getApiErrorMessage(refused.reason, (key) => t(key)),
+    })
+  }
+
   const handleDeleteConfirm = async () => {
     if (!deleteDialog.source) return
-
-    try {
-      await sourcesApi.delete(deleteDialog.source.id)
-      toast.success(t('sources.sourceDeletedSuccess'))
-      // Remove the deleted source from the list
-      setSources(prev => prev.filter(s => s.id !== deleteDialog.source?.id))
-      setDeleteDialog({ open: false, source: null })
-    } catch (err: unknown) {
-      const error = err as { response?: { data?: { detail?: string } }, message?: string };
-      console.error('Failed to delete source:', error)
-      toast.error(t(getApiErrorKey(error.response?.data?.detail || error.message)))
-    }
+    await deleteSources([deleteDialog.source.id])
+    setDeleteDialog({ open: false, source: null })
   }
 
   const handleBulkDeleteConfirm = async () => {
-    const ids = Array.from(selectedIds)
-    if (ids.length === 0) return
     setBulkDeleting(true)
-    const results = await Promise.allSettled(ids.map(id => sourcesApi.delete(id)))
-    const okIds = ids.filter((_, i) => results[i].status === 'fulfilled')
-    const failed = ids.length - okIds.length
-    if (okIds.length > 0) {
-      const okSet = new Set(okIds)
-      setSources(prev => prev.filter(s => !okSet.has(s.id)))
-    }
-    setSelectedIds(new Set())
+    await deleteSources([...selectedIds])
     setBulkDeleting(false)
     setBulkDeleteOpen(false)
-    if (failed === 0) {
-      toast.success(t('sources.sourceDeletedSuccess'))
-    } else {
-      toast.error(`${failed}/${ids.length} ${t('sources.failedToLoad')}`)
-    }
   }
 
-  if (loading) {
+  if (isLoading) {
     return (
       <AppShell>
         <div className="flex h-full items-center justify-center">
@@ -322,11 +241,11 @@ export default function SourcesPage() {
     )
   }
 
-  if (error) {
+  if (error && sources.length === 0) {
     return (
       <AppShell>
         <div className="flex h-full items-center justify-center">
-          <p className="text-red-500">{error}</p>
+          <p className="text-red-500">{t('sources.failedToLoad')}</p>
         </div>
       </AppShell>
     )
@@ -358,6 +277,7 @@ export default function SourcesPage() {
           <div className="relative flex-1 min-w-[220px] max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
+              ref={searchRef}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('common.search')}
@@ -390,7 +310,7 @@ export default function SourcesPage() {
           )}
         </div>
 
-        <div ref={scrollContainerRef} className="flex-1 rounded-md border overflow-auto">
+        <div ref={scrollContainerRef} onScroll={loadMore} className="flex-1 rounded-md border overflow-auto">
           <table
             ref={tableRef}
             tabIndex={0}
@@ -516,7 +436,7 @@ export default function SourcesPage() {
                   </td>
                 </tr>
               ))}
-              {loadingMore && (
+              {isFetchingNextPage && (
                 <tr>
                   <td colSpan={7} className="h-16 text-center">
                     <div className="flex items-center justify-center">

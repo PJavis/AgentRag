@@ -1,5 +1,5 @@
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query'
-import { useCallback, useMemo } from 'react'
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery, type QueryKey } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { sourcesApi } from '@/lib/api/sources'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
@@ -7,7 +7,7 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { CreateSourceRequest, SourceResponse, SourceStatusResponse, SourceListResponse } from '@/lib/types/api'
 
-const NOTEBOOK_SOURCES_PAGE_SIZE = 30
+const PAGE_SIZE = 30
 
 export function useSources(notebookId?: string) {
   return useQuery({
@@ -19,31 +19,20 @@ export function useSources(notebookId?: string) {
   })
 }
 
-/**
- * Hook for fetching notebook sources with infinite scroll pagination.
- * Returns flattened sources array and pagination controls.
- */
-export function useNotebookSources(notebookId: string) {
-  const queryClient = useQueryClient()
-
+/** A list of sources that grows by a page with every `fetchNextPage`. */
+function useSourcePages(queryKey: QueryKey, which: Parameters<typeof sourcesApi.list>[0], enabled = true) {
   const query = useInfiniteQuery({
-    queryKey: QUERY_KEYS.sourcesInfinite(notebookId),
-    queryFn: async ({ pageParam = 0 }) => {
-      const data = await sourcesApi.list({
-        notebook_id: notebookId,
-        limit: NOTEBOOK_SOURCES_PAGE_SIZE,
-        offset: pageParam,
-        sort_by: 'updated',
-        sort_order: 'desc',
-      })
+    queryKey,
+    queryFn: async ({ pageParam }) => {
+      const data = await sourcesApi.list({ ...which, limit: PAGE_SIZE, offset: pageParam })
       return {
         sources: data,
-        nextOffset: data.length === NOTEBOOK_SOURCES_PAGE_SIZE ? pageParam + data.length : undefined,
+        nextOffset: data.length === PAGE_SIZE ? pageParam + data.length : undefined,
       }
     },
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.nextOffset,
-    enabled: !!notebookId,
+    enabled,
     staleTime: 5 * 1000,
     refetchOnWindowFocus: true,
   })
@@ -54,21 +43,25 @@ export function useNotebookSources(notebookId: string) {
     [query.data?.pages]
   )
 
-  // Refetch function that resets to first page
-  const refetch = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sourcesInfinite(notebookId) })
-  }, [queryClient, notebookId])
-
   return {
     sources,
     isLoading: query.isLoading,
     isFetchingNextPage: query.isFetchingNextPage,
     hasNextPage: query.hasNextPage,
     fetchNextPage: query.fetchNextPage,
-    refetch,
+    refetch: query.refetch,
     error: query.error,
   }
 }
+
+export const useNotebookSources = (notebookId: string) => useSourcePages(
+  QUERY_KEYS.sourcesInfinite(notebookId),
+  { notebook_id: notebookId, sort_by: 'updated', sort_order: 'desc' },
+  !!notebookId,
+)
+
+export const useAllSources = (sort_by: 'created' | 'updated', sort_order: 'asc' | 'desc') =>
+  useSourcePages(['sources', 'all', sort_by, sort_order], { sort_by, sort_order })
 
 export function useCreateSource() {
   const queryClient = useQueryClient()
@@ -77,35 +70,9 @@ export function useCreateSource() {
 
   return useMutation({
     mutationFn: (data: CreateSourceRequest) => sourcesApi.create(data),
-    onSuccess: (result: SourceResponse, variables) => {
-      // Invalidate queries for all relevant notebooks with immediate refetch
-      if (variables.notebooks) {
-        variables.notebooks.forEach(notebookId => {
-          queryClient.invalidateQueries({
-            queryKey: QUERY_KEYS.sources(notebookId),
-            refetchType: 'active'
-          })
-          queryClient.invalidateQueries({
-            queryKey: QUERY_KEYS.sourcesInfinite(notebookId),
-            refetchType: 'active'
-          })
-        })
-      } else if (variables.notebook_id) {
-        queryClient.invalidateQueries({
-          queryKey: QUERY_KEYS.sources(variables.notebook_id),
-          refetchType: 'active'
-        })
-        queryClient.invalidateQueries({
-          queryKey: QUERY_KEYS.sourcesInfinite(variables.notebook_id),
-          refetchType: 'active'
-        })
-      }
-
-      // Invalidate general sources query too with immediate refetch
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sources(),
-        refetchType: 'active'
-      })
+    onSuccess: (_: SourceResponse, variables) => {
+      // Every list of sources: those of its notebooks and the one with all of them.
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
 
       // Show different messages based on processing mode
       if (variables.async_processing) {
@@ -123,7 +90,7 @@ export function useCreateSource() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToAddSource')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToAddSource'),
         variant: 'destructive',
       })
     },
@@ -150,7 +117,7 @@ export function useDeleteSource() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToDeleteSource')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToDeleteSource'),
         variant: 'destructive',
       })
     },
@@ -208,7 +175,7 @@ export function useRetrySource() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToRetry')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToRetry'),
         variant: 'destructive',
       })
     },
@@ -270,7 +237,7 @@ export function useAddSourcesToNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToAddSourcesToNotebook')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToAddSourcesToNotebook'),
         variant: 'destructive',
       })
     },
@@ -304,7 +271,7 @@ export function useRemoveSourceFromNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToRemoveSourceFromNotebook')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToRemoveSourceFromNotebook'),
         variant: 'destructive',
       })
     },

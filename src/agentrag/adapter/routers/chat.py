@@ -558,7 +558,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         )
     except Exception:
         _log.exception("execute_chat: generate_followups failed")
-    await attach_follow_ups(store, body.session_id, appended, follow_ups)
+    await attach_follow_ups(body.session_id, appended, follow_ups)
 
     # S6 — record chat_turn event for the activity feed (best-effort)
     try:
@@ -745,7 +745,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
         )
     except Exception:
         _log.exception("regenerate: generate_followups failed")
-    await attach_follow_ups(store, body.session_id, appended, follow_ups)
+    await attach_follow_ups(body.session_id, appended, follow_ups)
 
     try:
         msgs = await store.list_messages(body.session_id, limit=1000)
@@ -1032,7 +1032,7 @@ async def send_message(
         except Exception:
             pass
         # Persist follow_ups on the assistant turn so they survive a reload.
-        await attach_follow_ups(store, session_id, appended, follow_ups)
+        await attach_follow_ups(session_id, appended, follow_ups)
         await record_turn_memory(session_id, body.message, answer)
 
         on_sources = [

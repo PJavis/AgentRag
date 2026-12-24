@@ -49,7 +49,7 @@ def turn(monkeypatch):
         log.append(("asked for suggestions", kw["answer"]))
         return ["Còn gì nữa?"]
 
-    async def attach(_store, _id, appended, follow_ups):
+    async def attach(_id, appended, follow_ups):
         log.append(("suggestions saved", appended["message_id"], follow_ups))
 
     async def remember(_id, question, answer):

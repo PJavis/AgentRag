@@ -50,7 +50,7 @@ PDF, mô tả ảnh, trích bộ nhớ) chạy trong ARQ worker.
 |---|---|
 | **PostgreSQL** | source of truth — documents, segments, conversations, notebooks/notes |
 | **Elasticsearch** | hybrid search `agentrag_segments` + StructMem `agentrag_memory_doc` / `_chat` |
-| **Valkey** (Redis-compat) | chat cache + ARQ queue + cost ledger stream |
+| **Valkey** (Redis-compat) | ARQ queue + request limits + cost ledger stream |
 | **Filesystem** | ảnh extract (`data/images/`, serve `/images/*`) |
 
 Sơ đồ luồng `POST /chat` / `/ingest` đầy đủ: [`docs/README-full.md` §1](./docs/README-full.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md).

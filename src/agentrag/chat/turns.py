@@ -179,7 +179,7 @@ async def save_streamed_turn(
         return
     if suggest:
         await attach_follow_ups(
-            store, conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
+            conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
         )
     if remember:
         await record_turn_memory(conversation_id, question, answer)
@@ -199,16 +199,12 @@ async def _suggest(question: str, answer: str, citations: list[dict[str, Any]]) 
 
 
 async def attach_follow_ups(
-    store: Any,
     conversation_id: str,
     appended: dict | None,
     follow_ups: list[str],
 ) -> bool:
     """Persist follow-up chips onto an already-appended assistant message.
-
-    Returns True when the row was updated. The message cache is dropped so the
-    next list_messages sees the new metadata instead of a stale copy.
-    """
+    True when the row was updated."""
     if not follow_ups or not isinstance(appended, dict):
         return False
     message_id = appended.get("message_id")
@@ -229,9 +225,5 @@ async def attach_follow_ups(
     except Exception:
         logger.exception("attach_follow_ups: persist failed for %s", conversation_id)
         return False
-    try:
-        await store._delete_messages_cache(conversation_id)
-    except Exception:
-        pass
     return True
 

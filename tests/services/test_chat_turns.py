@@ -88,8 +88,8 @@ async def test_load_history_uses_configured_window(monkeypatch):
 
 
 async def test_attach_follow_ups_skips_without_message():
-    assert await turns.attach_follow_ups(object(), "c", None, ["x"]) is False
-    assert await turns.attach_follow_ups(object(), "c", {"message_id": "m"}, []) is False
+    assert await turns.attach_follow_ups("c", None, ["x"]) is False
+    assert await turns.attach_follow_ups("c", {"message_id": "m"}, []) is False
 
 
 # ── wiring: each chat route goes through the shared helpers ────────────────────

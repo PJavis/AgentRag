@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import uuid
 from pathlib import Path
 from typing import Any
 
-from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select
 
 from src.agentrag.config import settings
@@ -28,53 +25,6 @@ def chat_upload_dir(conversation_id: str) -> Path:
 
 
 class ConversationStore:
-    def __init__(self):
-        self._redis: Redis | None = None
-        if settings.REDIS_URL:
-            self._redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-
-    @staticmethod
-    def _messages_cache_key(conversation_id: str) -> str:
-        return f"agentrag:conversation:{conversation_id}:messages:v1"
-
-    async def _read_messages_cache(self, conversation_id: str) -> list[dict[str, Any]] | None:
-        if self._redis is None:
-            return None
-        try:
-            raw = await self._redis.get(self._messages_cache_key(conversation_id))
-        except RedisError:
-            self._redis = None
-            return None
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-        except Exception:
-            return None
-        if not isinstance(payload, list):
-            return None
-        return payload
-
-    async def _write_messages_cache(self, conversation_id: str, messages: list[dict[str, Any]]) -> None:
-        if self._redis is None:
-            return
-        try:
-            await self._redis.set(
-                self._messages_cache_key(conversation_id),
-                json.dumps(messages, ensure_ascii=False),
-                ex=settings.CHAT_REDIS_TTL_SECONDS,
-            )
-        except RedisError:
-            self._redis = None
-
-    async def _delete_messages_cache(self, conversation_id: str) -> None:
-        if self._redis is None:
-            return
-        try:
-            await self._redis.delete(self._messages_cache_key(conversation_id))
-        except RedisError:
-            self._redis = None
-
     async def create_conversation(
         self,
         title: str | None = None,
@@ -183,7 +133,6 @@ class ConversationStore:
             await session.commit()
             await session.refresh(message)
 
-        await self._delete_messages_cache(conversation_id)
         return {
             "message_id": str(message.id),
             "conversation_id": conversation_id,
@@ -203,19 +152,16 @@ class ConversationStore:
         except ValueError:
             return []
 
-        cached = await self._read_messages_cache(conversation_id)
-        if cached is not None:
-            return cached[-limit:]
-
         async with AsyncSessionLocal() as session:
             result = await session.execute(
                 select(ChatMessage)
                 .where(ChatMessage.conversation_id == conversation_uuid)
-                .order_by(ChatMessage.created_at.asc())
+                .order_by(ChatMessage.created_at.desc())
+                .limit(limit)
             )
             messages = result.scalars().all()
 
-        payload = [
+        return [
             {
                 "message_id": str(item.id),
                 "conversation_id": conversation_id,
@@ -227,10 +173,8 @@ class ConversationStore:
                 "extra_metadata": item.extra_metadata or {},
                 "created_at": item.created_at.isoformat() if item.created_at else None,
             }
-            for item in messages
+            for item in reversed(messages)
         ]
-        await self._write_messages_cache(conversation_id, payload)
-        return payload[-limit:]
 
     async def delete_message(self, conversation_id: str, message_id: str) -> bool:
         """Delete a single chat message by id. Used by regenerate flow to
@@ -248,9 +192,7 @@ class ConversationStore:
                 )
             )
             await session.commit()
-            ok = (result.rowcount or 0) > 0
-        await self._delete_messages_cache(conversation_id)
-        return ok
+            return (result.rowcount or 0) > 0
 
     async def delete_conversation(self, conversation_id: str) -> bool:
         try:
@@ -282,13 +224,11 @@ class ConversationStore:
         return True
 
     async def purge_artifacts(self, conversation_ids: list[str]) -> None:
-        """Delete what chats leave outside Postgres: cached messages, the facts
-        extracted from them (Elasticsearch) and attached images. Best effort;
-        call it after the rows are gone."""
+        """Delete what chats leave outside Postgres: the facts extracted from them
+        (Elasticsearch) and attached images. Best effort; call it after the rows are gone."""
         if not conversation_ids:
             return
         for conversation_id in conversation_ids:
-            await self._delete_messages_cache(conversation_id)
             shutil.rmtree(chat_upload_dir(conversation_id), ignore_errors=True)
         try:
             from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore

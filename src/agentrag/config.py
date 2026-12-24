@@ -222,7 +222,6 @@ class Settings(BaseSettings):
     AGENT_TOOL_TOP_K: int = 30  # 2026-07-16: 5→30, deep gold needs a wide pool (rerank-before-trim keeps precision)
     AGENT_MAX_CONTEXT_CHUNKS: int = 8
     CHAT_HISTORY_WINDOW: int = 10
-    CHAT_REDIS_TTL_SECONDS: int = 300
 
     # Chat StructMem — áp dụng dual-perspective memory cho lịch sử hội thoại.
     # Single index, rows discriminated by `kind` ∈ {"entry","synthesis"}.

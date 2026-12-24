@@ -131,7 +131,7 @@ GET /admin
 |---|---|---|
 | **PostgreSQL** | Source of truth: documents, segments, conversations + adapter notebooks/notes | `documents`, `segments`, `conversations`, `chat_messages`, `adapter_notebooks`, `adapter_notes`, `adapter_notebook_sources` |
 | **Elasticsearch** | BM25 + kNN hybrid search + StructMem knowledge | `agentrag_segments` (có `page_start`, `page_end`, `segment_type`), `agentrag_memory_doc` (doc entries + synthesis, `kind` discriminator), `agentrag_memory_chat` (chat entries + synthesis, `kind` discriminator) |
-| **Valkey** | Chat history cache (TTL) + ARQ job queue + cost ledger stream + mindmap cache | key-value, sorted sets, streams (RESP — Redis client compatible) |
+| **Valkey** | ARQ job queue + request limits + cost ledger stream + mindmap cache | key-value, sorted sets, streams (RESP — Redis client compatible) |
 | **Filesystem** | Ảnh extract từ PDF + ảnh standalone | `IMAGE_STORAGE_DIR` (mặc định `data/images/`), serve qua `/images/*` static mount |
 
 **ES Indices:**
@@ -1619,7 +1619,7 @@ AgentRag/
     │   └── tools.py                     # Tool registry + executor
     │
     ├── chat/                            # Conversation + Chat StructMem
-    │   ├── history.py                   # ConversationStore (Valkey + PG)
+    │   ├── history.py                   # ConversationStore (PG)
     │   ├── structmem.py                 # ChatMemoryService (dual-perspective)
     │
     ├── cli/                             # CLI (Typer + Rich)

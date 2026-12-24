@@ -11,27 +11,46 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 ## 🧹 Audit and clean-up, and a second chat flow (2026-12-23)
 84 findings; what was fixed is in the commit messages of that day. About 15,000 lines fewer.
 
-**When you update a running installation**
-1. Rebuild both images; the web app needs its new image. The API container brings the
-   database up to date when it starts. A database that the API once created by itself needs
-   one `alembic stamp` first: `docs/DEPLOY-RUNBOOK.md`, section 3.
-2. If the API stops and names `data/model_overrides.json`: that file held models picked in the
-   old settings page. Copy the lines it prints to `.env`, then delete the file. Models and keys
-   are set in `.env` only; the settings page shows what runs.
-3. `uv run python scripts/ops/purge_orphan_segments.py`, then with `--apply`: removes the
-   passages of replaced document versions, which were still found and cited.
-4. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google
-   accounts only; for the others: `make admin EMAIL=...`.
-5. Google sign-in with an empty `GOOGLE_REDIRECT_URI`: Google returned to the API,
-   `http://localhost:8000/on/api/auth/google/callback`, and returns to the web app now,
-   `<FRONTEND_URL>/api/auth/google/callback`. Register the new address at Google, or write
-   the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`.
-6. Postgres, Elasticsearch and Valkey listen on this machine only.
-7. Rename a document once more if it was renamed before: search knew only its first name.
-   Documents of the same name could share pictures, and page numbers could be one page off;
-   delete and ingest those again.
-8. New values in `.env.example` do not reach an existing `.env`. Worth copying:
-   `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
+**When you update a running installation**, in this order. The commands are for Docker; without
+it, run the `python` ones in the project folder with `uv run` in front.
+1. While the old version still runs: `docker compose exec api cat data/model_overrides.json`. The
+   old settings page kept the models picked there in this file, inside the container. Step 3
+   replaces the container, and nothing would say that they are gone. "No such file" means that
+   nothing was picked.
+2. `git pull`, then edit `.env`; the containers read it when they are created.
+   - Models and keys are set in `.env` only now; the settings page shows what runs. Copy what
+     step 1 printed, `"NAME": "value"` as `NAME=value`, except `EMBEDDING_PROVIDER` and
+     `EMBEDDING_MODEL`: the worker never saw that file and embedded your documents with the
+     model in `.env`.
+   - Google sign-in with an empty `GOOGLE_REDIRECT_URI`: Google returned to the API,
+     `http://localhost:8000/on/api/auth/google/callback`, and returns to the web app now,
+     `<FRONTEND_URL>/api/auth/google/callback`. Register the new address at Google, or write
+     the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`.
+   - New values in `.env.example` do not reach an existing `.env`. Worth copying:
+     `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
+3. `docker compose --profile app up -d --build`, or `make docker-deploy` for the published images.
+   The web app needs its new image as much as the API. The API container brings the database up
+   to date before it starts. If it stops instead, `docker compose logs api` says why: a database
+   that the API once created by itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`,
+   section 3.
+   - Without Docker: `make migrate`, `npm install` in `frontend/`, then restart API, worker and
+     web app. If models were picked in the old settings page, the API stops and prints them. Copy
+     them to `.env` and delete `data/model_overrides.json`.
+4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
+   containers only when it starts; with the old file, the search page went to the API.
+5. `docker compose exec api python scripts/ops/purge_orphan_segments.py`, then with `--apply`:
+   removes the passages of replaced document versions, which were still found and cited.
+6. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google accounts
+   only now; for the others: `docker compose exec api python cli.py users make-admin <email>`.
+   Whoever was an admin stays one. Look who that is, because signing up with an address from that
+   list used to be enough:
+   ```bash
+   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "select email from users where is_admin"'
+   ```
+7. Give a document that was renamed before a new name once more: search knew only its first name.
+   Saving the name it has does nothing. Documents of the same name could share pictures, and page
+   numbers could be one page off; delete and ingest those again.
+8. Postgres, Elasticsearch and Valkey listen on this machine only. From elsewhere: an SSH tunnel.
 
 **New**
 - `AGENT_BACKEND=pipeline`: one model call reads the question while the first search runs, one

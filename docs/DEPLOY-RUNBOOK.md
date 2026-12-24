@@ -45,7 +45,9 @@ If the embedding server is TEI on this machine, set
 `127.0.0.1` is the container itself.
 
 Upgrades: `git pull && docker compose --profile app up -d --build`. The `api` container runs
-`alembic upgrade head` before it starts, and `worker` waits for it.
+`alembic upgrade head` before it starts, and `worker` waits for it. With nginx, then
+`docker compose restart nginx`: it reads its configuration and looks up the other containers only
+when it starts. Read `docs/CHANGELOG.md` first: a version can need steps before the rebuild.
 
 **A database without a version.** Before 2026-12-23 the API created missing tables itself, so a
 database that never saw `make migrate` has no version, and the `api` container stops with a message

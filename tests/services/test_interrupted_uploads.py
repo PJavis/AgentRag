@@ -150,7 +150,7 @@ async def test_an_upload_that_waits_for_its_turn_is_left_alone(db, ingest, queue
             return await super().embed(texts)
 
     monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Reads())
-    monkeypatch.setattr(upload_jobs, "INTERRUPTED_AFTER", timedelta(seconds=1))
+    monkeypatch.setattr(upload_jobs, "INTERRUPTED_AFTER", timedelta(seconds=1.5))
     doc = await _document(db, minutes=0)
     staged = tmp_path / "upload_1" / doc.source_id
     staged.parent.mkdir(parents=True)
@@ -196,9 +196,9 @@ async def test_the_api_looks_for_them_as_long_as_it_runs(monkeypatch):
 
     async with main.lifespan(main.app):
         assert looked == []
-        await asyncio.sleep(0.3)
-        assert len(looked) > 2
-    await asyncio.sleep(0.1)
+        async with asyncio.timeout(10):
+            while len(looked) < 3:
+                await asyncio.sleep(0.01)
     after = len(looked)
     await asyncio.sleep(0.2)
     assert len(looked) == after

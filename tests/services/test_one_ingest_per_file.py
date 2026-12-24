@@ -93,8 +93,9 @@ async def test_the_lock_is_free_again_when_an_ingest_is_cancelled(db, ingest, mo
 
     monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Embedder())
     assert (await asyncio.wait_for(ingest(ingest.new), 5))["status"] == "ingested"
-    await asyncio.sleep(0.1)
-    assert await _locks(db) == []
+    async with asyncio.timeout(5):
+        while await _locks(db):  # Postgres notices a closed connection a moment later
+            await asyncio.sleep(0.02)
 
 
 async def test_pictures_of_the_old_version_are_not_added_to_the_new_one(db, folder, queue, monkeypatch):  # noqa: F811

@@ -28,7 +28,7 @@ from src.agentrag.graph.structmem_service import StructMemService
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.services.document_service import current_title, purge_if_deleted
-from src.agentrag.worker.pool import get_pool
+from src.agentrag.worker.pool import enqueue_once, get_pool, is_waiting
 
 # Định dạng parse qua PyMuPDF (page-aware, trả về page_data cho image extraction)
 _PYMUPDF_SOURCE_TYPES = {"pdf"}
@@ -222,6 +222,19 @@ async def _indexed_duplicate_of(source_bytes_sha: str | None, source_id: str) ->
     return str(found) if found else None
 
 
+def _vision_job_id(document_id: Any, content_hash: str) -> str:
+    """One per version of a document: a second job would store every description twice."""
+    return f"vision_extract:{document_id}:{content_hash}"
+
+
+async def _pictures_waiting(document_id: Any, content_hash: str) -> bool:
+    try:
+        return await is_waiting(get_pool(), _vision_job_id(document_id, content_hash))
+    except Exception:  # noqa: BLE001 — no queue, so nothing waits in it
+        logger.warning("could not ask for the vision job of %s", document_id, exc_info=True)
+        return False
+
+
 async def ingest_folder(
     folder_path: str,
     graph_ingest_mode: Literal["sync", "async"] | None = None,
@@ -320,7 +333,7 @@ async def ingest_folder(
                     doc_reports.append(report)
                     continue
 
-            unchanged = await pg_store.unchanged_document(session, doc)
+            unchanged = await pg_store.unchanged_document(session, doc, _pictures_waiting)
             if unchanged:
                 report["status"] = "skipped"
                 report["document_id"] = str(unchanged)
@@ -747,13 +760,14 @@ async def ingest_folder(
 
                 # Queue vision describe job nếu async + có pending images
                 if _pending_vision_records:
-                    await get_pool().enqueue_job(
-                        "vision_extract",
+                    queued = await enqueue_once(
+                        get_pool(), "vision_extract", _vision_job_id(doc_id, doc["content_hash"]),
                         document_id=str(doc_id),
                         title=doc["title"],
                         image_records=_pending_vision_records,
+                        content_hash=doc["content_hash"],
                     )
-                    report["vision_status"] = "queued"
+                    report["vision_status"] = "queued" if queued else "already_queued"
                     report["pdf_images_pending"] = len(_pending_vision_records)
             except Exception as e:
                 await session.execute(

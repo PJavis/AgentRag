@@ -1,8 +1,11 @@
 """ARQ Redis pool singleton — shared across the FastAPI app process."""
 from __future__ import annotations
 
+from typing import Any
+
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
+from arq.constants import default_queue_name, result_key_prefix
 
 _pool: ArqRedis | None = None
 
@@ -30,3 +33,16 @@ def get_pool() -> ArqRedis:
     if _pool is None:
         raise RuntimeError("ARQ pool not initialized — call init_pool() during app startup")
     return _pool
+
+
+async def enqueue_once(pool: Any, function: str, job_id: str, **kwargs: Any) -> bool:
+    """Queue a job under a fixed id; False when it is already queued or running.
+    ARQ also refuses an id whose RESULT is still kept (keep_result, 1 h). Callers
+    only queue when the work is needed now, so that stale result is dropped first."""
+    await pool.delete(result_key_prefix + job_id)
+    return await pool.enqueue_job(function, _job_id=job_id, **kwargs) is not None
+
+
+async def is_waiting(pool: Any, job_id: str) -> bool:
+    """Queued or running: a job leaves the queue only when it has ended."""
+    return await pool.zscore(default_queue_name, job_id) is not None

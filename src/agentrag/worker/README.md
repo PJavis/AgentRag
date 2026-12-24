@@ -15,7 +15,7 @@ worker processes. Logic thật nằm ở các module downstream (`graph.*`, `cha
 |---|---|
 | `functions.py` | 5 ARQ task functions: `graph_ingest`, `vision_extract`, `consolidate`, `chat_memory`, `upload_ingest`. Mỗi hàm `async def name(ctx, *, ...kwargs)`; chỉ build job dataclass + gọi downstream `process_*`. Lazy-imports để worker boot nhanh. |
 | `settings.py` | `WorkerSettings` — class mà `arq` CLI đọc: danh sách `functions`, `redis_settings`, `max_jobs`, `job_timeout`, `keep_result`, `max_tries`. |
-| `pool.py` | ARQ Redis pool singleton: `init_pool()`, `get_pool()`, `close_pool()`. Dùng bởi API process để enqueue. |
+| `pool.py` | ARQ Redis pool singleton: `init_pool()`, `get_pool()`, `close_pool()`. Dùng bởi API process để enqueue. `enqueue_once()` = enqueue với job id cố định; `is_waiting()` = job đó đang chờ hoặc đang chạy. |
 | `__init__.py` | Rỗng (package marker). |
 
 ## Public interface
@@ -33,13 +33,18 @@ await close_pool()                             # lifespan shutdown
 
 `get_pool()` raises `RuntimeError` nếu chưa `init_pool()`.
 
+Job chỉ được có một bản (`vision_extract`, `enrich_segments`) thì enqueue qua
+`enqueue_once(pool, function, job_id, ...)`: ARQ từ chối id còn chờ, đang chạy, hoặc còn giữ
+**kết quả** (`keep_result`, 1 giờ); `enqueue_once` xoá kết quả cũ trước để lần Retry không bị nuốt mất.
+
 **Task functions** không được gọi trực tiếp; chúng được **đặt tên (string) trong
 `enqueue_job(...)`** và do worker process invoke. Chữ ký:
 
 ```python
 async def graph_ingest(ctx, *, document_id, folder_path, source_id, title,
                        parsed_cache_path=None) -> None
-async def vision_extract(ctx, *, document_id, title, image_records) -> None
+async def vision_extract(ctx, *, document_id, title, image_records,
+                         content_hash=None) -> None
 async def consolidate(ctx, *, group_id, document_id, trigger_chunk_count) -> None
 async def chat_memory(ctx, *, conversation_id, user_message, assistant_message,
                       turn_id, turn_timestamp) -> None
@@ -77,7 +82,7 @@ adapter POST /sources ─ "upload_ingest"              ingestion.upload_jobs
   `total_chunks >= STRUCTMEM_CONSOLIDATION_THRESHOLD` thì **chained-enqueue** `consolidate`.
 - **`vision_extract`** — enqueue từ `ingestion/pipeline.py` khi `VISION_PROVIDER` được set và
   `VISION_INGEST_MODE=async`. → `graph.vision_jobs.process_vision_job(job)`: describe page-image
-  bitmaps qua vision LLM (RPM/concurrency-bounded, batch-flush), upsert image segments vào PG + ES.
+  bitmaps qua vision LLM (RPM/concurrency-bounded, batch-flush), ghi image segments vào ES + PG.
 - **`consolidate`** — chained từ `graph_ingest` (không enqueue trực tiếp từ API).
   → `graph.consolidation_jobs.process_consolidation_job(job)`: lấy unconsolidated entries →
   embed + cosine search seeds → LLM synthesis cross-chunk hypotheses → index `agentrag_synthesis`

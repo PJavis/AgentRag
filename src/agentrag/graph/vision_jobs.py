@@ -16,15 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, select, update
 
+from src.agentrag.common.progress import publish_progress
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import current_title, purge_if_deleted
+from src.agentrag.services.document_service import purge_if_deleted
 from src.agentrag.services.llm_gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class VisionExtractJob:
     document_id: uuid.UUID
     title: str
     image_records: list[dict[str, Any]]   # [{path, page, mime, url}]
+    content_hash: str | None = None       # the version of the file they are from
 
 
 class _RpmBucket:
@@ -134,17 +136,61 @@ async def _describe_one(
     }
 
 
-class _DocumentDeleted(Exception):
-    """Somebody deleted the document. The descriptions still to come would be paid for nothing."""
+class _Outdated(Exception):
+    """The document was deleted, or its file has changed and the new version has a job of
+    its own. The descriptions still to come would be paid for nothing."""
+
+
+async def _current_document(job: VisionExtractJob) -> Document:
+    if await purge_if_deleted(job.document_id, job.title):
+        raise _Outdated
+    async with AsyncSessionLocal() as session:
+        doc = await session.get(Document, job.document_id)
+    if doc is None or job.content_hash not in (None, doc.content_hash):
+        raise _Outdated
+    return doc
+
+
+async def _fail_if_empty(job: VisionExtractJob, reason: str) -> None:
+    """A scan has no text of its own: without a description, nothing in it can be found.
+    That is a failure, with a reason people see and a Retry that works."""
+    empty = update(Document).where(
+        Document.id == job.document_id,
+        Document.graph_status.not_in(("pending", "parsing")),  # it is being read again
+        ~exists().where(Segment.document_id == Document.id),
+    )
+    if job.content_hash:
+        empty = empty.where(Document.content_hash == job.content_hash)
+    async with AsyncSessionLocal() as session:
+        failed = (await session.execute(
+            empty.values(graph_status="failed", graph_last_error=reason[:8000]).returning(Document.user_id)
+        )).first()
+        await session.commit()
+    if failed:
+        logger.error("vision_extract: document %s has no passages: %s", job.document_id, reason)
+        await publish_progress(str(failed.user_id) if failed.user_id else None, str(job.document_id), "failed")
 
 
 async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
-    """Job body: describes and indexes the pictures, unless the document is gone."""
+    """Job body: describe and index the pictures, then see whether the document has any passage."""
     try:
-        return await _describe_and_index(job)
-    except _DocumentDeleted:
-        logger.info("vision_extract: document %s was deleted; stopped", job.document_id)
-        return {"described": 0, "indexed": 0, "reason": "deleted"}
+        report = await _describe_and_index(job)
+    except _Outdated:
+        logger.info("vision_extract: document %s was deleted or replaced; stopped", job.document_id)
+        return {"described": 0, "indexed": 0, "reason": "outdated"}
+    except BaseException as exc:  # cancelled, too: the time was up, or the worker stops
+        await _fail_if_empty(job, (
+            "This file has no text of its own, and the vision model could not describe its pictures: "
+            f"{exc or 'job timeout or worker shutdown'}"
+        ))
+        raise
+    await _fail_if_empty(job, (
+        "This file has no text of its own, and no vision model is set up to describe its pictures (VISION_PROVIDER)."
+        if report.get("reason") == "vision_disabled" else
+        "This file has no text of its own, and the vision model described none of its pictures. "
+        "Check VISION_MODEL and its key, then retry."
+    ))
+    return report
 
 
 async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
@@ -156,8 +202,7 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
         logger.warning("vision_extract: VISION_PROVIDER not set; skipping doc %s", job.document_id)
         return {"described": 0, "indexed": 0, "reason": "vision_disabled"}
 
-    if await purge_if_deleted(job.document_id, job.title):
-        raise _DocumentDeleted
+    await _current_document(job)
 
     image_parser = ImageParser(LLMGateway())
     es_store = ElasticsearchStore()
@@ -173,10 +218,13 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
     # Resolve starting position once — image chunks share document with text chunks.
     async with AsyncSessionLocal() as session:
         result = await session.execute(
-            select(Segment.position).where(Segment.document_id == job.document_id)
+            select(Segment.position, Segment.extra_metadata).where(Segment.document_id == job.document_id)
         )
-        positions = [r[0] for r in result.all()]
-    base_pos = (max(positions) + 1) if positions else 0
+        stored = result.all()
+    base_pos = (max(r.position for r in stored) + 1) if stored else 0
+    # The queue runs a job again when the worker was restarted: go on where it stopped.
+    done = {(r.extra_metadata or {}).get("image_path") for r in stored}
+    records = [img for img in job.image_records if img["path"] not in done]
 
     pending: list[dict[str, Any]] = []
     total_indexed = 0
@@ -215,10 +263,18 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
             except Exception:
                 logger.exception("vision_extract: visual embedding failed (skipping)")
 
+        # The index first: what cannot be found there does not count as stored.
+        doc = await _current_document(job)
+        await es_store.index_segments(pending, doc.title, document_id=str(job.document_id))
         async with AsyncSessionLocal() as session:
             # The lock keeps a delete out until the commit.
-            if not await session.get(Document, job.document_id, with_for_update={"read": True, "key_share": True}):
-                raise _DocumentDeleted
+            doc = await session.get(Document, job.document_id, with_for_update={"read": True, "key_share": True})
+            if doc is None:
+                await purge_if_deleted(job.document_id, job.title)
+                raise _Outdated
+            if doc.graph_status == "failed" and not stored:
+                # An earlier run of this job was stopped before its first description.
+                doc.graph_status, doc.graph_last_error = "done", None
             for c in pending:
                 session.add(Segment(
                     document_id=job.document_id,
@@ -232,11 +288,6 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
                 ))
             await session.commit()
 
-        await es_store.index_segments(
-            pending, await current_title(job.document_id, job.title), document_id=str(job.document_id)
-        )
-        if await purge_if_deleted(job.document_id, job.title):
-            raise _DocumentDeleted
         total_indexed += len(pending)
         logger.info(
             "vision_extract: flushed batch (cumulative indexed=%d) doc=%s",
@@ -253,7 +304,7 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
             asyncio.create_task(
                 _describe_one(image_parser, img, job.title, sem, bucket, retries)
             )
-            for img in job.image_records
+            for img in records
         ]
         try:
             for coro in asyncio.as_completed(tasks):
@@ -267,7 +318,6 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
             for task in tasks:
                 task.cancel()
     else:
-        records = job.image_records
         for start in range(0, len(records), describe_batch):
             chunk = records[start:start + describe_batch]
             loaded: list[tuple[bytes, str]] = []

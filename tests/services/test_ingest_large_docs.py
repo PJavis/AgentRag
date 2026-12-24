@@ -229,6 +229,9 @@ async def test_a_finished_document_is_still_skipped():
         def all(self):
             return [row]
 
+        def scalar_one_or_none(self):
+            return object()  # it has segments
+
     class Session:
         async def execute(self, stmt):
             return Result()

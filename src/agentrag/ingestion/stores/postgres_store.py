@@ -2,7 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError
 from src.agentrag.database.models import Document, Segment, Project
-from typing import List, Dict
+from typing import Awaitable, Callable, List, Dict
 import uuid
 
 class PostgresStore:
@@ -13,6 +13,11 @@ class PostgresStore:
             select(Segment.id).where(Segment.document_id == document_id).limit(1)
         )
         return found.scalar_one_or_none() is not None
+
+    async def _finished_empty(self, session: AsyncSession, doc) -> bool:
+        """A scan whose pictures nobody could describe: "done", and nothing in it can be found.
+        Before that ("searchable", "enriching") the job for the pictures is still to come."""
+        return doc.graph_status in ("done", "done_partial") and not await self._has_segments(session, doc.id)
 
     @staticmethod
     async def _repopulate(session: AsyncSession, doc, doc_data: Dict, chunks: List[Dict]) -> None:
@@ -39,9 +44,15 @@ class PostgresStore:
                 version=1,
             ))
 
-    async def unchanged_document(self, session: AsyncSession, doc_data: Dict) -> uuid.UUID | None:
+    async def unchanged_document(
+        self, session: AsyncSession, doc_data: Dict,
+        pictures_waiting: Callable[[uuid.UUID, str], Awaitable[bool]],
+    ) -> uuid.UUID | None:
         """The document this file is already stored as, when saving it would answer
-        "skipped". Asked before the file is parsed, contextualized and embedded."""
+        "skipped". Asked before the file is parsed, contextualized and embedded.
+
+        `pictures_waiting(document id, content hash)`: will its pictures still be described?
+        A scan without text is "done" long before."""
         docs = (await session.execute(
             select(Document)
             .where(Document.source_id == doc_data["source_id"])
@@ -50,7 +61,11 @@ class PostgresStore:
         if any(d.graph_status in ("pending", "parsing") for d in docs):
             return None  # a run in flight: save_document_and_segments decides
         same = next((d for d in docs if d.content_hash == doc_data["content_hash"]), None)
-        return same.id if same and same.graph_status != "failed" else None
+        if same is None or same.graph_status == "failed":
+            return None
+        if await self._finished_empty(session, same) and not await pictures_waiting(same.id, same.content_hash):
+            return None
+        return same.id
 
     async def save_document_and_segments(
         self,
@@ -126,7 +141,7 @@ class PostgresStore:
                         # to answer "skipped": no ES index, no failure recorded, the
                         # row stuck in pending/parsing for good.
                         is_skeleton = doc.graph_status in ("pending", "parsing")
-                        if doc.graph_status == "failed" or is_skeleton:
+                        if doc.graph_status == "failed" or is_skeleton or await self._finished_empty(session, doc):
                             # Reset + (re)populate. Clears stale segments first.
                             await self._repopulate(session, doc, doc_data, chunks)
                             await session.commit()

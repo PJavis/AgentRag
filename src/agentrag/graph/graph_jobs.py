@@ -5,13 +5,13 @@ import logging
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import update
+from sqlalchemy import exists, or_, update
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Document
+from src.agentrag.database.models import Document, Segment
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
@@ -52,6 +52,24 @@ def _remove_parsed_copy(path: Path | None) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
+    """A scan whose pictures nobody could describe is "failed" and has no passages. That
+    can be known before this job, which runs next to the vision job, has ended. It stays."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Document)
+            .where(
+                Document.id == document_id,
+                or_(
+                    Document.graph_status.is_distinct_from("failed"),
+                    exists().where(Segment.document_id == Document.id),
+                ),
+            )
+            .values(**values)
+        )
+        await session.commit()
 
 
 async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = None) -> None:
@@ -105,34 +123,25 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
     async with AsyncSessionLocal() as session:
         doc_row = await session.get(Document, job.document_id)
         owner_id = str(doc_row.user_id) if doc_row and doc_row.user_id else None
-        await session.execute(
-            update(Document)
-            .where(Document.id == job.document_id)
-            .values(
-                graph_status="enriching",
-                graph_total_chunks=total_chunks,
-                graph_processed_chunks=0,
-                graph_failed_chunks=0,
-                graph_last_error=None,
-            )
-        )
-        await session.commit()
+    await _update_row(
+        job.document_id,
+        graph_status="enriching",
+        graph_total_chunks=total_chunks,
+        graph_processed_chunks=0,
+        graph_failed_chunks=0,
+        graph_last_error=None,
+    )
     await publish_progress(owner_id, str(job.document_id), "enriching")
 
     try:
         async def on_progress(payload: dict) -> None:
-            async with AsyncSessionLocal() as session:
-                await session.execute(
-                    update(Document)
-                    .where(Document.id == job.document_id)
-                    .values(
-                        graph_status="enriching",
-                        graph_total_chunks=payload["total"],
-                        graph_processed_chunks=payload["completed"],
-                        graph_failed_chunks=0,
-                    )
-                )
-                await session.commit()
+            await _update_row(
+                job.document_id,
+                graph_status="enriching",
+                graph_total_chunks=payload["total"],
+                graph_processed_chunks=payload["completed"],
+                graph_failed_chunks=0,
+            )
 
         structmem_results = await svc.sync_chunks(
             chunks=chunks,
@@ -174,36 +183,26 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
         # The text segments were already indexed in the pipeline (status was
         # 'searchable'), so the doc stays usable for chat — mark done_partial,
         # not failed. Only the StructMem/graph enrichment is missing.
-        async with AsyncSessionLocal() as session:
-            await session.execute(
-                update(Document)
-                .where(Document.id == job.document_id)
-                .values(
-                    graph_status="done_partial",
-                    graph_last_error=str(e)[:8000],
-                    graph_synced=False,
-                    graph_total_chunks=total_chunks,
-                    graph_failed_chunks=max(total_chunks, 1),
-                )
-            )
-            await session.commit()
+        await _update_row(
+            job.document_id,
+            graph_status="done_partial",
+            graph_last_error=str(e)[:8000],
+            graph_synced=False,
+            graph_total_chunks=total_chunks,
+            graph_failed_chunks=max(total_chunks, 1),
+        )
         await publish_progress(owner_id, str(job.document_id), "done_partial")
         return
 
-    async with AsyncSessionLocal() as session:
-        await session.execute(
-            update(Document)
-            .where(Document.id == job.document_id)
-            .values(
-                graph_status="done",
-                graph_synced=True,
-                graph_last_error=None,
-                graph_total_chunks=total_chunks,
-                graph_processed_chunks=total_chunks,
-                graph_failed_chunks=0,
-            )
-        )
-        await session.commit()
+    await _update_row(
+        job.document_id,
+        graph_status="done",
+        graph_synced=True,
+        graph_last_error=None,
+        graph_total_chunks=total_chunks,
+        graph_processed_chunks=total_chunks,
+        graph_failed_chunks=0,
+    )
     await publish_progress(owner_id, str(job.document_id), "done")
 
     _remove_parsed_copy(cache_path)

@@ -42,6 +42,7 @@ async def vision_extract(
     document_id: str,
     title: str,
     image_records: list[dict],
+    content_hash: str | None = None,
 ) -> None:
     """Describe PDF images via Vision LLM, then upsert image segments to PG + ES."""
     from src.agentrag.graph.vision_jobs import VisionExtractJob, process_vision_job
@@ -50,6 +51,7 @@ async def vision_extract(
         document_id=uuid.UUID(document_id),
         title=title,
         image_records=image_records or [],
+        content_hash=content_hash,
     )
     await process_vision_job(job)
 

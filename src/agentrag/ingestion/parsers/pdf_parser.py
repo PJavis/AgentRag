@@ -296,8 +296,10 @@ def _ocr_via_vision_llm(image_bytes: bytes) -> str:
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            text = ex.submit(_runner).result(timeout=120)
-        return (text or "").strip()
+            text = (ex.submit(_runner).result(timeout=120) or "").strip()
+        # "[image — vision LLM unavailable]" says that there is no answer. As the text of
+        # a page it became a passage of the document.
+        return "" if text.startswith("[image") else text
     except Exception as exc:
         logger.warning("Vision OCR fallback failed: %s", exc)
         return ""

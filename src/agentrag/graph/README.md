@@ -16,7 +16,7 @@ vào ES thay vì graph DB.
 | `structmem_sync.py` | `build_entry_docs()` + `index_structmem_views()` — convert raw extraction results thành ES docs, embed, bulk-index entries. `_coerce_entity()` chuẩn hoá entity (string \| list → string). |
 | `graph_jobs.py` | `process_graph_job(GraphIngestJob, arq_pool)` — job body cho `graph_ingest`. Parse (cache hoặc file) → chunk → `sync_chunks` → `index_structmem_views` → cập nhật `Document.graph_*` status → chain sang `consolidate` nếu đủ ngưỡng. |
 | `consolidation_jobs.py` | `process_consolidation_job(ConsolidationJob)` — job body cho `consolidate`. Lấy unconsolidated entries → mean-embedding cosine search → reconstruct context → LLM synthesis → index synthesis → mark consolidated. |
-| `vision_jobs.py` | `process_vision_job(VisionExtractJob)` — job body cho `vision_extract`. Describe ảnh (batch hoặc per-image) với RPM token bucket + retry → embed (text + optional CLIP visual) → upsert image `Segment` vào PG + ES. |
+| `vision_jobs.py` | `process_vision_job(VisionExtractJob)` — job body cho `vision_extract`. Describe ảnh (batch hoặc per-image) với RPM token bucket + retry → embed (text + optional CLIP visual) → ghi image segment vào ES rồi PG. Document không có segment nào khi job kết thúc → `failed` kèm lý do. |
 
 ## Public interface
 Tất cả entry points được gọi **gián tiếp qua ARQ wrappers** ở `worker/functions.py` —
@@ -43,6 +43,7 @@ class ConsolidationJob:
 class VisionExtractJob:
     document_id: uuid.UUID; title: str
     image_records: list[dict[str, Any]]   # [{path, page, mime, url}]
+    content_hash: str | None = None       # version của file; file đã đổi → job dừng
 ```
 
 Hai thứ trong module này được **import trực tiếp** bởi retrieval (không qua ARQ):
@@ -83,9 +84,12 @@ es_store.get_unconsolidated_entries(group_id)
 ```
 image_records → _describe_one / image_parser.describe_batch  (RPM bucket + retry)
   → embed text (+ CLIP visual if VISUAL_EMBEDDING_ENABLED)
-  → PG Segment rows (position = max(existing)+1, segment_type="image")
   → es_store.index_segments
+  → PG Segment rows (position = max(existing)+1, segment_type="image")
+  [document không có segment nào] → Document.graph_status = failed (lý do + Retry trên UI)
 ```
+ES trước, PG sau: ảnh có dòng trong PG là ảnh đã tìm được. Job chạy lại (worker restart) bỏ
+qua những ảnh đó và làm tiếp phần còn lại.
 
 **Downstream stores**: `ingestion/stores/elasticsearch_store.py`
 (`index_entries`, `index_synthesis`, `search_entries`,
@@ -135,6 +139,9 @@ Vision (`config.py`):
   được index ở pipeline (status `searchable`) trước khi graph job chạy, nên doc vẫn
   chat được; chỉ thiếu graph enrichment. Worker bắt exception, set
   `graph_status="done_partial"` rồi return (không raise).
+- **Scan không mô tả được → `failed`, và `graph_ingest` không ghi đè**: scan không có text,
+  chỉ có mô tả ảnh. `graph_ingest` và `vision_extract` chạy cạnh nhau, job nào xong trước
+  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed` không có segment.
 - **`_get_structmem_service()` cache global**: `StructMemService` được khởi tạo lần
   đầu rồi reuse trong process worker — provider/model đổi runtime sẽ không có hiệu lực
   cho tới khi restart worker.
@@ -147,7 +154,8 @@ Vision (`config.py`):
   `[^a-zA-Z0-9_-]+` → `_`).
 - **Vision position monotonicity**: `_flush` đọc `max(Segment.position)` của document
   **một lần** lúc đầu (`base_pos`) rồi gán tăng dần — không chịu được khi có job vision
-  khác ghi song song cùng document.
+  khác ghi song song cùng document. Vì vậy mỗi version của document chỉ có một job (job id cố định,
+  `pipeline._vision_job_id`).
 - **CLIP visual embed best-effort**: lỗi visual embedding chỉ log + skip; image vẫn
   index với text embedding (không có `image_embedding`).
 - LLM extraction trả `[]` thay vì raise khi parse JSON fail (per-call try/except trong

@@ -76,7 +76,7 @@ ingest_folder(folder_path, graph_ingest_mode)
     ── mode=sync : StructMemService.sync_chunks() + index_structmem_views() → graph_status=done
        mode=async: graph_status="searchable" → enqueue ARQ "graph_ingest"
                    (+ cache parsed text vào STRUCTMEM_CACHE_DIR/parsed/)
-    ── pending PDF vision images (async) → enqueue ARQ "vision_extract"
+    ── pending PDF vision images (async) → enqueue ARQ "vision_extract" (một job mỗi version)
 ```
 Downstream phụ thuộc: `graph/structmem_service.py`, `graph/structmem_sync.py`,
 `worker/pool.py` (ARQ enqueue `graph_ingest` / `vision_extract`),
@@ -175,7 +175,8 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   đã extract → `"skipped"` trước khi parse/embed (bỏ qua cả ES re-index); đổi chunk
   size, contextual retrieval hay embedding model thì phải xóa document rồi ingest lại. Skeleton (`graph_status="pending"`,
   chưa có segment, tạo trước bởi `/sources` upload) hoặc doc `"failed"` → được
-  populate/reset thay vì tạo mới. Hash khác → cập nhật
+  populate/reset thay vì tạo mới. Doc `done`/`done_partial` mà không có segment nào (scan không
+  mô tả được) cũng được ingest lại, trừ khi job `vision_extract` của nó còn chờ hoặc đang chạy. Hash khác → cập nhật
   document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment.
 - **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
   document thì sau khi ghi phải gọi `document_service.purge_if_deleted`: text ghi sau lệnh

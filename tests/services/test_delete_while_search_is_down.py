@@ -5,8 +5,10 @@ The passages stayed in the index, were quoted again once it was back, and no
 second delete could reach them: the document no longer existed."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,7 +19,7 @@ from scripts.ops import purge_orphan_segments
 from src.agentrag.adapter.account_deletion import delete_user_data
 from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
 from src.agentrag.config import settings
-from src.agentrag.database.models import Document, Project, User
+from src.agentrag.database.models import Document, Project, Segment, User
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
 from src.agentrag.ingestion.stores import elasticsearch_store
@@ -89,6 +91,31 @@ async def test_the_store_says_what_it_could_not_remove(search_is_down):
     removed = await elasticsearch_store.ElasticsearchStore().delete_document("x", document_id="d", group_id="g")
     assert set(removed.values()) == {"error:ConnectionError"}
     assert document_service.purge_failed(removed)
+
+
+@pytest.mark.parametrize(("conflicts", "failed"), [([1, 0], False), ([1] * 9, True)])
+async def test_it_looks_again_when_a_passage_was_changed_in_that_moment(monkeypatch, conflicts, failed):
+    """Elasticsearch leaves out what a rename, or another delete, touches meanwhile."""
+    store = elasticsearch_store.ElasticsearchStore()
+    monkeypatch.setattr(store, "client", SimpleNamespace(delete_by_query=AsyncMock(
+        side_effect=lambda **_kw: {"deleted": 3, "version_conflicts": conflicts.pop(0) if conflicts else 0})))
+    removed = await store.delete_document("x", document_id="d")
+    assert document_service.purge_failed(removed) is failed
+    assert failed or removed[store.index_name] == 6
+
+
+async def test_a_delete_waits_for_an_ingest_that_is_saving(db, ids):
+    """It took the passages first. Those saved a moment later kept the row from
+    going: the reader got a 500 and the source stayed."""
+    async with db() as ingest:
+        ingest.add(Segment(document_id=ids["document"], content="Liều", position=0, segment_type="text"))
+        await ingest.flush()
+        deleting = asyncio.create_task(document_service.delete_document(ids["document"]))
+        await asyncio.sleep(0.3)
+        assert not deleting.done()
+        await ingest.commit()
+    assert await deleting
+    assert await _left(db, ids) == {"user", "notebook"}
 
 
 async def test_an_account_is_deleted_all_the_same_and_the_log_says_what_is_left(ui, db, ids, search_is_down, caplog):

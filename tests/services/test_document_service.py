@@ -43,6 +43,10 @@ class FakeSession:
     async def execute(self, stmt):
         self.executed.append(stmt)
 
+    @property
+    def emptied(self) -> list[str]:
+        return [stmt.table.name for stmt in self.executed if stmt.is_delete]
+
     async def scalars(self, _stmt):  # the folders of its pictures: none
         return []
 
@@ -106,7 +110,7 @@ async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es
 
     assert result == {"document_id": str(doc_id), "title": "Lec 10", "purged": {"segments": 3}}
     assert session.deleted == [doc] and session.commits == 1
-    assert len(session.executed) == 1  # the Segment delete
+    assert session.emptied == ["segments"]
     assert es_calls == [{
         "title": "Lec 10", "document_id": str(doc_id),
         "group_id": document_service_group(f"{doc_id}/Lec 10.pdf"), "title_shared": False,
@@ -159,7 +163,7 @@ async def test_in_session_delete_returns_refs_without_purging(es_calls):
     refs = await document_service.delete_documents_in_session(session, docs)
     assert refs == [document_service.PurgeRef(str(docs[0].id), "A", "a.pdf"),
                     document_service.PurgeRef(str(docs[1].id), None, None)]
-    assert session.deleted == docs and len(session.executed) == 2
+    assert session.deleted == docs and session.emptied == ["segments"] * 2
     assert es_calls == []  # caller purges only after its commit
 
 

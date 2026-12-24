@@ -187,11 +187,19 @@ class ElasticsearchStore:
                 result[idx] = "kept: title shared with another document"
                 continue
             try:
-                resp = await self.client.delete_by_query(
-                    index=idx, body={"query": q}, conflicts="proceed",
-                    refresh=True, ignore_unavailable=True,
-                )
-                result[idx] = resp.get("deleted", 0)
+                deleted = 0
+                for _ in range(3):
+                    resp = await self.client.delete_by_query(
+                        index=idx, body={"query": q}, conflicts="proceed",
+                        refresh=True, ignore_unavailable=True,
+                    )
+                    deleted += resp.get("deleted", 0)
+                    # An entry that something else changes meanwhile is left out.
+                    if not (resp.get("version_conflicts") or resp.get("failures")):
+                        break
+                else:
+                    raise RuntimeError("some entries could not be deleted")
+                result[idx] = deleted
             except Exception as exc:
                 logger.error("%s still holds document %s: %s", idx, document_id or document_title, exc)
                 result[idx] = f"error:{type(exc).__name__}"

@@ -221,6 +221,11 @@ async def delete_documents_in_session(session, docs: list[Document]) -> list[Pur
     commits — purging before the commit would leave ES empty for rows a failed
     transaction kept.
     """
+    # The rows first: an ingest that is saving passages for one of them comes before
+    # this, so that they are deleted too, or after it, and finds no row any more.
+    await session.execute(
+        select(Document.id).where(Document.id.in_([d.id for d in docs])).order_by(Document.id).with_for_update()
+    )
     refs: list[PurgeRef] = []
     for doc in docs:
         folders = await session.scalars(

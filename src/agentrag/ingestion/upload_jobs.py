@@ -54,13 +54,18 @@ def staging_dir(file_path: str, document_id: str | None) -> str:
 
 
 async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str]) -> None:
-    """Skips a notebook that is gone: it can be deleted while its upload is ingested."""
+    """Skips a notebook that is gone: it can be deleted while its upload is ingested.
+    Waits for a delete that is under way, which still shows the row."""
     for nb_id in notebook_ids:
         try:
             nb_uuid = uuid.UUID(nb_id)
         except (ValueError, TypeError):
             continue
-        notebook = select(AdapterNotebook.id, literal(doc_id)).where(AdapterNotebook.id == nb_uuid)
+        notebook = (
+            select(AdapterNotebook.id, literal(doc_id))
+            .where(AdapterNotebook.id == nb_uuid)
+            .with_for_update(read=True, key_share=True)
+        )
         await session.execute(
             insert(adapter_notebook_sources)
             .from_select(["notebook_id", "document_id"], notebook)

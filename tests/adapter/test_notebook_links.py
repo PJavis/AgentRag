@@ -1,6 +1,7 @@
 """A notebook can be deleted in one tab while another tab adds a file to it."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from src.agentrag.adapter.routers import sources
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog
 from src.agentrag.ingestion import pipeline
+from src.agentrag.ingestion.upload_jobs import link_to_notebooks
+from src.agentrag.services.document_service import delete_documents_in_session
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
 from tests.services.test_reingest_in_place import _Embedder, ingest  # noqa: F401
 
@@ -84,6 +87,45 @@ async def test_no_source_without_its_links(ui, db, notebook, monkeypatch):  # no
         with pytest.raises(ConnectionError):
             await _upload(ui, name, text, [notebook])
     assert await _titled(db, name) == []
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+async def test_an_upload_waits_for_an_open_delete_of_its_notebook(ui, db, notebook, monkeypatch, deleted):  # noqa: F811
+    """It still saw the notebook. Then the delete was finished, and the link ended in a bare 500."""
+    linking = asyncio.Event()
+
+    async def link(*args):
+        linking.set()
+        await link_to_notebooks(*args)
+
+    monkeypatch.setattr(sources, "link_to_notebooks", link)
+    name, text = _file()
+    async with ui, db() as s:
+        await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
+        upload = asyncio.create_task(_upload(ui, name, text, [notebook]))
+        await asyncio.wait_for(linking.wait(), 10)
+        await asyncio.sleep(0.2)
+        assert not upload.done()
+        await (s.commit() if deleted else s.rollback())
+        sent = await upload
+    assert sent.status_code == 200
+    assert await _notebooks_of(db, sent.json()["id"]) == ([] if deleted else [notebook])
+
+
+@pytest.mark.parametrize("deleted", ["notebook", "source"])
+async def test_adding_a_source_waits_for_an_open_delete_too(ui, db, notebook, deleted):  # noqa: F811
+    name, text = _file()
+    async with ui, db() as s:
+        source = (await _upload(ui, name, text, [])).json()["id"]
+        if deleted == "notebook":
+            await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
+        else:
+            await delete_documents_in_session(s, [await s.get(Document, uuid.UUID(source))])
+        adding = asyncio.create_task(ui.post(f"/notebooks/{notebook}/sources/{source}"))
+        await asyncio.sleep(0.3)
+        assert not adding.done()
+        await s.commit()
+        assert (await adding).status_code == 404
 
 
 async def test_a_notebook_deleted_during_the_ingest_does_not_fail_it(ui, db, notebook, monkeypatch):  # noqa: F811

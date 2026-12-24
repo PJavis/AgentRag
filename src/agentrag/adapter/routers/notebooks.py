@@ -157,10 +157,12 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
 
 @router.post("/{notebook_id}/sources/{source_id}")
 async def add_source_to_notebook(notebook_id: str, source_id: str):
+    # Both rows are still there while a delete is under way. This waits for its end.
+    lock = {"read": True, "key_share": True}
     async with AsyncSessionLocal() as session:
-        if not await session.get(AdapterNotebook, uuid.UUID(notebook_id)):
+        if not await session.get(AdapterNotebook, uuid.UUID(notebook_id), with_for_update=lock):
             raise HTTPException(404, "Notebook not found")
-        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")))
+        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")), with_for_update=lock)
         if not doc:
             raise HTTPException(404, "Source not found")
         await link_to_notebooks(session, doc.id, [notebook_id])

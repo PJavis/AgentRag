@@ -25,10 +25,12 @@ from src.agentrag.chat.history import ConversationStore
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database import engine
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Conversation, Document, Project, Segment, User
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
 from src.agentrag.ingestion.stores import elasticsearch_store
+from src.agentrag.ingestion.upload_jobs import link_to_notebooks, lock_notebooks
 from src.agentrag.services import document_service
 from tests.locks import somebody_waits_for
 from tests.search_index import SearchIndex
@@ -289,6 +291,19 @@ async def test_a_notebook_can_be_deleted_while_one_of_its_sources_is(ui, db, ids
         await document_service.delete_documents_in_session(deleting, [ids["document"]])
         await deleting.commit()
     assert (await notebook).status_code == 200
+    assert await _left(db, ids) == {"user"}
+
+
+async def test_a_notebook_can_be_deleted_while_a_file_is_sent_into_it(ui, db, ids, index):
+    """A file that is one of its sources. Both ask for the notebook before the source."""
+    async with db() as upload:
+        await lock_notebooks(upload, [ids["notebook"]])
+        deleting = asyncio.create_task(ui.delete(f"/on/api/notebooks/{ids['notebook']}?delete_exclusive_sources=true"))
+        await somebody_waits_for(upload)
+        await upload.get(Document, ids["document"], with_for_update=STAYS)
+        await link_to_notebooks(upload, ids["document"], [str(ids["notebook"])])
+        await upload.commit()
+    assert (await deleting).status_code == 200
     assert await _left(db, ids) == {"user"}
 
 

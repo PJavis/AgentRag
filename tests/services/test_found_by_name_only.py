@@ -175,6 +175,16 @@ async def test_a_new_version_replaces_them(db, ingest, index, monkeypatch, names
     ]
 
 
+async def test_a_new_version_leaves_those_of_a_namesake(document, ingest, index, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Store)
+    name = ingest.source_id.removesuffix(".md")
+    await document(name)
+    index.rows["seg"] = [{"document_title": name}]
+    await ingest(ingest.old)
+    await ingest(ingest.new)
+    assert [row.get("content") for row in index.rows["seg"]] == [None, ingest.new]
+
+
 @pytest.mark.parametrize("apply", [False, True])
 async def test_the_script_that_adds_the_ids_knows_the_first_name(document, index, names, apply):
     first, present = names
@@ -305,13 +315,15 @@ async def test_a_delete_finds_the_ids_in_an_index_that_has_them_as_text(document
     """scripts/migrate_structmem_indices.py makes such indexes. The delete was reported as done,
     and what the document or the chat had said was still found."""
     index.as_text = {"mem", "chat"}
-    name = f"{uuid.uuid4()}/Phác đồ.pdf"
-    doc = await document("Phác đồ", source_id=name)
-    index.rows["mem"] = [{"group_id": StructMemService.normalize_group_id(name)}, {"group_id": "other"}]
+    name = f"thuoc{uuid.uuid4().hex}.pdf"
+    doc = await document("Thuốc", source_id=name)
+    # A text is cut into words at the "-": then the whole name is one of the words of the other one.
+    other = {"group_id": StructMemService.normalize_group_id(f"a-{name}")}
+    index.rows["mem"] = [{"group_id": StructMemService.normalize_group_id(name)}, other]
     index.rows["chat"] = [{"conversation_id": "a"}, {"conversation_id": "b"}]
     monkeypatch.setattr(settings, "CHAT_MEMORY_INDEX", "chat")
 
     await document_service.delete_document(doc)
     await ConversationStore().purge_artifacts(["a"])
 
-    assert index.rows["mem"] == [{"group_id": "other"}] and index.rows["chat"] == [{"conversation_id": "b"}]
+    assert index.rows["mem"] == [other] and index.rows["chat"] == [{"conversation_id": "b"}]

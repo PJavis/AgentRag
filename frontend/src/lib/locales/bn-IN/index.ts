@@ -122,6 +122,7 @@ export const bnIN = {
     invalidPassword: "অবৈধ পাসওয়ার্ড",
     noAnswerGenerated: "কোনো উত্তর তৈরি করা যায়নি",
     genericError: "একটি অপ্রত্যাশিত ত্রুটি ঘটেছে",
+    searchIndexDown: "সার্চ ইনডেক্স সাড়া দিচ্ছে না, তাই কিছুই মুছে ফেলা হয়নি। একটু পরে আবার চেষ্টা করুন।",
   },
   connectionErrors: {
     apiTitle: "API সার্ভারে সংযোগ করতে অক্ষম",

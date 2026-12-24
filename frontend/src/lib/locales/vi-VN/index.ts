@@ -122,6 +122,7 @@ export const viVN = {
     invalidPassword: "Mật khẩu không đúng",
     noAnswerGenerated: "Không tạo được câu trả lời",
     genericError: "Đã xảy ra lỗi ngoài dự kiến",
+    searchIndexDown: "Chỉ mục tìm kiếm không phản hồi nên chưa có gì bị xóa. Hãy thử lại sau ít phút.",
   },
   connectionErrors: {
     apiTitle: "Không kết nối được tới máy chủ API",

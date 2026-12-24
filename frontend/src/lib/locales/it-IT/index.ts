@@ -122,6 +122,7 @@ export const itIT = {
     invalidPassword: "Password non valida",
     noAnswerGenerated: "Nessuna risposta generata",
     genericError: "Si è verificato un errore imprevisto",
+    searchIndexDown: "L'indice di ricerca non risponde, quindi non è stato eliminato nulla. Riprova tra poco.",
   },
   connectionErrors: {
     apiTitle: "Impossibile connettersi al server API",

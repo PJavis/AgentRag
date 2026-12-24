@@ -122,6 +122,7 @@ export const ptBR = {
     invalidPassword: "Senha inválida",
     noAnswerGenerated: "Nenhuma resposta pôde ser gerada",
     genericError: "Ocorreu um erro inesperado",
+    searchIndexDown: "O índice de busca não está respondendo, então nada foi excluído. Tente novamente em instantes.",
   },
   connectionErrors: {
     apiTitle: "Não foi possível conectar ao servidor da API",

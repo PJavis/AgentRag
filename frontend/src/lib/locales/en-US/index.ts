@@ -122,6 +122,7 @@ export const enUS = {
     invalidPassword: "Invalid password",
     noAnswerGenerated: "No answer could be generated",
     genericError: "An unexpected error occurred",
+    searchIndexDown: "The search index is not responding, so nothing was deleted. Try again in a moment.",
   },
   connectionErrors: {
     apiTitle: "Unable to Connect to API Server",

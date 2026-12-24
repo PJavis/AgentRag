@@ -122,6 +122,7 @@ export const esES = {
     invalidPassword: "Contraseña inválida",
     noAnswerGenerated: "No se pudo generar una respuesta",
     genericError: "Ocurrió un error inesperado",
+    searchIndexDown: "El índice de búsqueda no responde, así que no se ha eliminado nada. Inténtalo de nuevo en un momento.",
   },
   connectionErrors: {
     apiTitle: "No se puede conectar al servidor API",

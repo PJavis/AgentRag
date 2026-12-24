@@ -122,6 +122,7 @@ export const frFR = {
     invalidPassword: "Mot de passe invalide",
     noAnswerGenerated: "Aucune réponse n'a pu être générée",
     genericError: "Une erreur inattendue est survenue",
+    searchIndexDown: "L'index de recherche ne répond pas : rien n'a été supprimé. Réessayez dans un instant.",
   },
   connectionErrors: {
     apiTitle: "Impossible de se connecter au serveur API",

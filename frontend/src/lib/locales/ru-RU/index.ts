@@ -122,6 +122,7 @@ export const ruRU = {
     invalidPassword: "Неверный пароль",
     noAnswerGenerated: "Не удалось сгенерировать ответ",
     genericError: "Произошла непредвиденная ошибка",
+    searchIndexDown: "Поисковый индекс не отвечает, поэтому ничего не удалено. Повторите попытку чуть позже.",
   },
   connectionErrors: {
     apiTitle: "Не удаётся подключиться к API-серверу",

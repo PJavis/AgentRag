@@ -1,7 +1,9 @@
+import { isAxiosError } from 'axios'
+
 /**
  * Utility to map backend English error messages to i18n keys.
  */
-export const ERROR_MAP: Record<string, string> = {
+const ERROR_MAP: Record<string, string> = {
   "Notebook not found": "apiErrors.notebookNotFound",
   "Source not found": "apiErrors.sourceNotFound",
   "Transformation not found": "apiErrors.transformationNotFound",
@@ -20,69 +22,30 @@ export const ERROR_MAP: Record<string, string> = {
   "Invalid authorization header format": "apiErrors.unauthorized",
   "Missing authorization header": "apiErrors.unauthorized",
   "No answer generated": "apiErrors.noAnswerGenerated",
+  "The search index does not answer, so nothing was deleted": "apiErrors.searchIndexDown",
 };
 
-/**
- * Translates a backend error message using the ERROR_MAP.
- * If no mapping exists, returns the fallback key or generic error key.
- */
-export function getApiErrorKey(errorOrMessage: unknown, fallbackKey?: string): string {
-  const message = formatApiError(errorOrMessage);
-  
-  if (!message) return fallbackKey || "apiErrors.genericError";
-
-  // Try exact match first
-  if (ERROR_MAP[message]) {
-    return ERROR_MAP[message];
-  }
-
-  // Try partial match for dynamic messages (e.g., "File upload failed: ...")
-  for (const [key, value] of Object.entries(ERROR_MAP)) {
-    if (message.startsWith(key)) {
-      return value;
-    }
-  }
-
-  return fallbackKey || "apiErrors.genericError";
+/** What the server gave as the reason. A list of refused fields, or "Request
+ * failed with status code 500", is nothing to show to a reader. */
+function reasonOf(error: unknown): string | undefined {
+  if (typeof error === 'string') return error
+  const from = (isAxiosError(error) ? error.response?.data : error) as { detail?: unknown, message?: unknown } | undefined
+  const reason = from?.detail ?? from?.message
+  return typeof reason === 'string' ? reason : undefined
 }
 
 /**
- * Extracts the error message, looks up i18n mapping, and falls back to the
- * backend-provided message when no mapping exists. This ensures user-friendly
- * error messages from the backend are displayed directly in the UI.
+ * The reason in the reader's language, as the server put it when there is no
+ * translation, or the text of `fallbackKey` when there is no reason.
  */
 export function getApiErrorMessage(
-  errorOrMessage: unknown,
+  error: unknown,
   t: (key: string) => string,
-  fallbackKey?: string
+  fallbackKey = 'apiErrors.genericError'
 ): string {
-  const message = formatApiError(errorOrMessage);
-  if (!message) return fallbackKey ? t(fallbackKey) : t("apiErrors.genericError");
-
-  // Try exact match
-  if (ERROR_MAP[message]) return t(ERROR_MAP[message]);
-
-  // Try partial match for dynamic messages (e.g., "Strategy model ...")
-  for (const [key, value] of Object.entries(ERROR_MAP)) {
-    if (message.startsWith(key)) return t(value);
-  }
-
-  // No mapping: return backend message directly (backend is responsible for making it user-friendly)
-  return message;
-}
-
-/**
- * Formats a raw error from the API into a user-friendly (potentially translated) string.
- */
-export function formatApiError(error: unknown): string {
-  if (typeof error === 'string') return error;
-  
-  const err = error as { response?: { data?: { detail?: string } }, detail?: string, message?: string };
-  const detail = err?.response?.data?.detail || err?.detail || err?.message;
-  
-  if (typeof detail === 'string') {
-    return detail; // We'll handle the actual translation using the key in the hook/component
-  }
-  
-  return "An unexpected error occurred";
+  const reason = reasonOf(error)
+  if (!reason) return t(fallbackKey)
+  // The start is enough: "File upload failed: ..."
+  const known = Object.entries(ERROR_MAP).find(([start]) => reason.startsWith(start))
+  return known ? t(known[1]) : reason
 }

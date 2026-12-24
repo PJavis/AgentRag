@@ -10,7 +10,7 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 
 ## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected 2026-12-24)
 84 findings of an audit, then a review of those changes. What was fixed is in the commit messages of
-these two days. About 15,000 lines fewer.
+these two days. About 18,000 lines of code fewer, 10,000 lines of tests and documentation more.
 
 **When you update a running installation**, in this order. The commands are for Docker; without
 it, run the `python` ones in the project folder with `uv run` in front.

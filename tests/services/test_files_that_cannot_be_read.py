@@ -47,9 +47,10 @@ def test_an_encoding_is_not_guessed(tmp_path, content, read):
 
 
 @pytest.fixture
-def folder(ingest, tmp_path):  # noqa: F811
+def folder(ingest, tmp_path, monkeypatch):  # noqa: F811
     """folder(name, content) puts a file between a.md and c.md, ingests the folder and
     returns the run with the report of each file under its name."""
+    monkeypatch.setattr(pipeline.settings, "IMAGE_STORAGE_DIR", str(tmp_path / "images"))
     path = tmp_path / "corpus" / uuid.uuid4().hex
     path.mkdir(parents=True)
     for name in ("a.md", "c.md"):

@@ -80,8 +80,8 @@ async def test_the_lock_is_free_again_when_an_ingest_is_cancelled(db, ingest, mo
     second = asyncio.create_task(ingest(ingest.new))
     while len(await _locks(db)) < 2:
         await asyncio.sleep(0.02)
-    # Open for as long as the ingest takes, but not in a transaction: that would keep
-    # Postgres from cleaning up behind every other table.
+    # Open for as long as the ingest takes, but not in a transaction: Postgres can be set
+    # up to end a session that sits in one, and the lock would go with it.
     assert await _locks(db) == [("idle", True), ("active", False)]
     async with ingest_lock(ingest.source_id, wait=False) as free, ingest_lock("another file", wait=False) as other:
         assert (free, other) == (False, True)

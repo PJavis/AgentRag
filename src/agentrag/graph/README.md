@@ -58,7 +58,9 @@ qua `arq_pool.enqueue_job`. `process_graph_job` tự chain sang `consolidate` kh
 `total_chunks ≥ STRUCTMEM_CONSOLIDATION_THRESHOLD`.
 
 Document bị xoá trước khi job chạy → job dừng ngay, không parse, không gọi model. Bị xoá
-trong lúc job chạy → `document_service.purge_if_deleted` gỡ những gì job vừa index.
+trong lúc job chạy → `document_service.purge_if_deleted` gỡ những gì job vừa index. Riêng
+`vision_extract` khoá dòng `documents` (`FOR KEY SHARE`) trong lúc ghi mỗi batch: lệnh xoá hay
+bản mới của file đến trước hoặc sau trọn batch đó, và job dừng khi document không còn là bản của nó.
 
 **StructMem ingest** (`process_graph_job`):
 ```

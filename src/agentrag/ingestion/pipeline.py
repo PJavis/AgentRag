@@ -21,6 +21,7 @@ from .parsers.pdf_parser import PDFParser
 from .parsers.image_parser import ImageParser
 from .chunkers.hybrid_chunker import HybridChunker
 from .embedders.factory import build_embedding_provider
+from .ingest_lock import ingest_lock
 from .stores.postgres_store import PostgresStore
 from .stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.graph.structmem_service import StructMemService
@@ -787,11 +788,14 @@ async def ingest_folder(
     for doc in documents:
         report = {"source_id": doc["source_id"], "title": doc["title"]}
         doc_reports.append(report)
-        try:
-            await ingest_file(doc, report)
-        except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
-            logger.exception("ingest of %r failed", doc["source_id"])
-            await _report_failure(report, str(exc) or type(exc).__name__)
+        # Until the document has the last status of this run. Another ingest of the same
+        # file waits here, and then finds it unchanged.
+        async with ingest_lock(doc["source_id"]):
+            try:
+                await ingest_file(doc, report)
+            except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
+                logger.exception("ingest of %r failed", doc["source_id"])
+                await _report_failure(report, str(exc) or type(exc).__name__)
 
     statuses = [report["status"] for report in doc_reports]
     failed = statuses.count("failed")

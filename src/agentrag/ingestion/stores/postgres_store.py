@@ -8,7 +8,7 @@ import uuid
 class PostgresStore:
     @staticmethod
     async def _has_segments(session: AsyncSession, document_id) -> bool:
-        """A skeleton has none yet; an in-flight run past its save has some."""
+        """A skeleton has none yet; a run that was cut off after its save has some."""
         found = await session.execute(
             select(Segment.id).where(Segment.document_id == document_id).limit(1)
         )
@@ -59,7 +59,7 @@ class PostgresStore:
             .order_by(Document.created_at, Document.id)
         )).scalars().all()
         if any(d.graph_status in ("pending", "parsing") for d in docs):
-            return None  # a run in flight: save_document_and_segments decides
+            return None  # an upload, or a run that was cut off: save_document_and_segments decides
         same = next((d for d in docs if d.content_hash == doc_data["content_hash"]), None)
         if same is None or same.graph_status == "failed":
             return None
@@ -93,19 +93,14 @@ class PostgresStore:
                 project_id = project.id
 
             # 1. Tìm tất cả documents có cùng source_id
-            stmt = (
-                select(Document)
-                .where(Document.source_id == doc_data["source_id"])
-                .order_by(Document.created_at, Document.id)
-            )
-            if document_id is not None:
-                # Locked: a delete comes before this save or after it, not in between.
-                stmt = (
-                    select(Document)
-                    .where(Document.id == document_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                )
+            # Locked: a delete, or the picture job of the old version, comes before this
+            # save or after it, not in between.
+            stmt = select(Document).with_for_update().execution_options(populate_existing=True)
+            if document_id is None:
+                stmt = stmt.where(Document.source_id == doc_data["source_id"]).order_by(
+                    Document.created_at, Document.id)
+            else:
+                stmt = stmt.where(Document.id == document_id)
             result = await session.execute(stmt)
             existing_docs = result.scalars().all()  # Dùng .all() thay vì .scalar_one_or_none()
             if document_id is not None and not existing_docs:
@@ -126,8 +121,8 @@ class PostgresStore:
                     # its hash says. Its hash is computed in the api process;
                     # if the api's parse settings differ from the worker's, a
                     # mismatch used to delete the skeleton and mint a new id
-                    # (dropping its user_id). A row WITH segments is another
-                    # run in flight: unchanged behaviour (hash decides).
+                    # (dropping its user_id). A row WITH segments is a run that
+                    # was cut off: unchanged behaviour (hash decides).
                     if doc.content_hash == doc_data["content_hash"] or (
                         doc.graph_status in ("pending", "parsing")
                         and not await self._has_segments(session, doc.id)
@@ -135,9 +130,9 @@ class PostgresStore:
                         # Skeleton (pre-created via /sources upload) → populate it
                         # instead of creating a new doc. "parsing" = a skeleton the
                         # pipeline reports progress on (pipeline._mark_ingest_progress).
-                        # A pending/parsing row only exists while an ingest is in
-                        # flight, so one that already HAS segments is a run cut off
-                        # after this save (ARQ timeout) — repopulate it too. It used
+                        # Only one ingest per file runs at a time (ingest_lock), so
+                        # a row that already HAS segments is a run cut off after
+                        # this save (ARQ timeout) — repopulate it too. It used
                         # to answer "skipped": no ES index, no failure recorded, the
                         # row stuck in pending/parsing for good.
                         is_skeleton = doc.graph_status in ("pending", "parsing")

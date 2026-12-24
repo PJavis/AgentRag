@@ -170,7 +170,7 @@ async def indexed(db, monkeypatch) -> uuid.UUID:
 
 
 @pytest.mark.parametrize("pictures_per_call", [1, 2])
-@pytest.mark.parametrize("deleted", ["before the job", "while a picture is described", "while it is indexed"])
+@pytest.mark.parametrize("deleted", ["before the job", "while a picture is described", "before it is stored"])
 async def test_pictures_of_a_deleted_document_are_not_indexed(
     db, indexed, monkeypatch, tmp_path, deleted, pictures_per_call,
 ):
@@ -188,14 +188,14 @@ async def test_pictures_of_a_deleted_document_are_not_indexed(
         async def vision_response_batch(self, *, images, **_kw):
             return [(await self.vision_response())[0]] * len(images)
 
-    class _Store(FakeES):
-        async def index_segments(self, chunks, title, document_id=None):
+    class _Late(_Embedder):
+        async def embed(self, texts):
             await delete_document(indexed)
-            await super().index_segments(chunks, title, document_id)
+            return await super().embed(texts)
 
-    monkeypatch.setattr(vision_jobs, "ElasticsearchStore", _Store)
+    monkeypatch.setattr(vision_jobs, "ElasticsearchStore", FakeES)
     monkeypatch.setattr(vision_jobs, "LLMGateway", _Vision)
-    monkeypatch.setattr(vision_jobs, "build_embedding_provider", lambda _s: _Embedder())
+    monkeypatch.setattr(vision_jobs, "build_embedding_provider", lambda _s: _Late())
     for name, value in {"VISION_PROVIDER": "ollama", "VISUAL_EMBEDDING_ENABLED": False, "VISION_MAX_CONCURRENCY": 1,
                         "VISION_DESCRIBE_BATCH": pictures_per_call, "VISION_FLUSH_BATCH_SIZE": 1}.items():
         monkeypatch.setattr(settings, name, value)

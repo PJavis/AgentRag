@@ -13,6 +13,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 | File | Responsibility |
 |---|---|
 | `pipeline.py` | `ingest_folder()` — orchestrator của toàn bộ workflow per-document |
+| `ingest_lock.py` | `ingest_lock(source_id)` — mỗi file chỉ một ingest tại một thời điểm, trên mọi process (Postgres advisory lock) |
 | `contextualizer.py` | WS1 Contextual Retrieval — sinh 1 câu "situating context" / chunk (file-cached) |
 | `raptor.py` | WS2 RAPTOR — cluster embeddings + summarize đệ quy → summary nodes |
 | `section_tagger.py` | S5 — gán `system_tag` / `specialty_tag` / `canonical_terms` cho chunk |
@@ -58,7 +59,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 ingest_folder(folder_path, graph_ingest_mode)
   mode = graph_ingest_mode or settings.STRUCTMEM_INGEST_MODE
   FolderConnector.list_documents()        → [{source_id, title, file_path, content_hash, source_type}]
-  for each doc:
+  for each doc, trong ingest_lock(source_id):
     ── PostgresStore.unchanged_document()  → file đã index, hash không đổi: skipped → next doc
     ── parse theo source_type ──
       image  → ImageParser.parse()            (skip nếu VISION_PROVIDER=None)
@@ -180,9 +181,15 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   populate/reset thay vì tạo mới. Doc `done`/`done_partial` mà không có segment nào (scan không
   mô tả được) cũng được ingest lại, trừ khi job `vision_extract` của nó còn chờ hoặc đang chạy. Hash khác → cập nhật
   document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment.
+- **Mỗi file chỉ một ingest tại một thời điểm.** `ingest_folder` giữ `ingest_lock(source_id)` từ trước
+  khi hỏi "file có đổi không" đến khi document có trạng thái cuối của lần chạy đó. Ingest thứ hai của
+  cùng file chờ, rồi thấy file không đổi → `skipped`, không parse hay trả tiền lần nữa. Lock nằm trên
+  connection riêng nên tự mất khi process chết. Không gọi `ingest_folder` khi đang giữ lock của một file
+  trong thư mục đó: nó sẽ chờ chính mình.
 - **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
-  document thì sau khi ghi phải gọi `document_service.purge_if_deleted`: text ghi sau lệnh
-  xoá sẽ nằm lại trong index mà không lệnh xoá nào tới được nữa.
+  document thì sau khi ghi phải gọi `document_service.purge_if_deleted`, hoặc khoá dòng đó trong
+  lúc ghi như `graph/vision_jobs.py`: text ghi sau lệnh xoá sẽ nằm lại trong index mà không
+  lệnh xoá nào tới được nữa.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`
   raise `EmbeddingDimMismatch` (trước đây DROP index → một embedder sai là mất cả corpus).
   Đổi model có chủ đích: set `ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE=true`, rồi re-ingest. CLIP `image_embedding` dims cố định

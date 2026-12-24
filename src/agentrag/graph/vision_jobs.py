@@ -25,7 +25,6 @@ from src.agentrag.database.models import Document, Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import purge_if_deleted
 from src.agentrag.services.llm_gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
@@ -141,11 +140,8 @@ class _Outdated(Exception):
     its own. The descriptions still to come would be paid for nothing."""
 
 
-async def _current_document(job: VisionExtractJob) -> Document:
-    if await purge_if_deleted(job.document_id, job.title):
-        raise _Outdated
-    async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, job.document_id)
+async def _current_document(session: Any, job: VisionExtractJob, **options: Any) -> Document:
+    doc = await session.get(Document, job.document_id, **options)
     if doc is None or job.content_hash not in (None, doc.content_hash):
         raise _Outdated
     return doc
@@ -202,7 +198,17 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
         logger.warning("vision_extract: VISION_PROVIDER not set; skipping doc %s", job.document_id)
         return {"described": 0, "indexed": 0, "reason": "vision_disabled"}
 
-    await _current_document(job)
+    # Resolve starting position once — image chunks share document with text chunks.
+    async with AsyncSessionLocal() as session:
+        await _current_document(session, job)
+        result = await session.execute(
+            select(Segment.position, Segment.extra_metadata).where(Segment.document_id == job.document_id)
+        )
+        stored = result.all()
+    base_pos = (max(r.position for r in stored) + 1) if stored else 0
+    # The queue runs a job again when the worker was restarted: go on where it stopped.
+    done = {(r.extra_metadata or {}).get("image_path") for r in stored}
+    records = [img for img in job.image_records if img["path"] not in done]
 
     image_parser = ImageParser(LLMGateway())
     es_store = ElasticsearchStore()
@@ -214,17 +220,6 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
     batch_size = max(1, settings.VISION_FLUSH_BATCH_SIZE)
 
     started = time.perf_counter()
-
-    # Resolve starting position once — image chunks share document with text chunks.
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(Segment.position, Segment.extra_metadata).where(Segment.document_id == job.document_id)
-        )
-        stored = result.all()
-    base_pos = (max(r.position for r in stored) + 1) if stored else 0
-    # The queue runs a job again when the worker was restarted: go on where it stopped.
-    done = {(r.extra_metadata or {}).get("image_path") for r in stored}
-    records = [img for img in job.image_records if img["path"] not in done]
 
     pending: list[dict[str, Any]] = []
     total_indexed = 0
@@ -263,15 +258,12 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
             except Exception:
                 logger.exception("vision_extract: visual embedding failed (skipping)")
 
-        # The index first: what cannot be found there does not count as stored.
-        doc = await _current_document(job)
-        await es_store.index_segments(pending, doc.title, document_id=str(job.document_id))
         async with AsyncSessionLocal() as session:
-            # The lock keeps a delete out until the commit.
-            doc = await session.get(Document, job.document_id, with_for_update={"read": True, "key_share": True})
-            if doc is None:
-                await purge_if_deleted(job.document_id, job.title)
-                raise _Outdated
+            # Locked until the commit: a delete or a new version of the file comes before
+            # this batch and ends the job, or after it and removes the batch as well.
+            doc = await _current_document(session, job, with_for_update={"read": True, "key_share": True})
+            # The index first: what cannot be found there does not count as stored.
+            await es_store.index_segments(pending, doc.title, document_id=str(job.document_id))
             if doc.graph_status == "failed" and not stored:
                 # An earlier run of this job was stopped before its first description.
                 doc.graph_status, doc.graph_last_error = "done", None

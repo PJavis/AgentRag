@@ -106,6 +106,9 @@ async def save_streamed_turn(
     stream breaks off, or the reader leaves in the middle (Stop, a closed tab), the
     text it got to is kept with the reasoning_path "interrupted", by which the web
     app knows it is not complete. It gets no memory and no suggestions.
+
+    `remember=False` is for the summary of a whole document: the chat memory would
+    only repeat what the search index holds already.
     """
 
     async def save(answer: str, done: dict[str, Any]) -> dict | None:

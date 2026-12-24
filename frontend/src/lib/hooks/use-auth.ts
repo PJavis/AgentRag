@@ -9,11 +9,9 @@ export function useAuth() {
   const {
     isAuthenticated,
     isLoading,
-    login,
     logout,
     checkAuth,
     checkAuthRequired,
-    error,
     hasHydrated,
     authRequired
   } = useAuthStore()
@@ -38,21 +36,6 @@ export function useAuth() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasHydrated, authRequired])
 
-  const handleLogin = async (password: string) => {
-    const success = await login(password)
-    if (success) {
-      // Check if there's a stored redirect path
-      const redirectPath = sessionStorage.getItem('redirectAfterLogin')
-      if (redirectPath) {
-        sessionStorage.removeItem('redirectAfterLogin')
-        router.push(redirectPath)
-      } else {
-        router.push('/notebooks')
-      }
-    }
-    return success
-  }
-
   const handleLogout = () => {
     logout()
     router.push('/login')
@@ -61,8 +44,6 @@ export function useAuth() {
   return {
     isAuthenticated,
     isLoading: isLoading || !hasHydrated, // Treat lack of hydration as loading
-    error,
-    login: handleLogin,
     logout: handleLogout
   }
 }

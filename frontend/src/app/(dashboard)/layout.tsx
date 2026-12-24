@@ -1,6 +1,7 @@
 'use client'
 
 import { useAuth } from '@/lib/hooks/use-auth'
+import { forgetPage, rememberPage } from '@/lib/utils/page-before-login'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -23,11 +24,10 @@ export default function DashboardLayout({
     if (!isLoading) {
       setHasCheckedAuth(true)
 
-      // Redirect to login if not authenticated
-      if (!isAuthenticated) {
-        // Store the current path to redirect back after login
-        const currentPath = window.location.pathname + window.location.search
-        sessionStorage.setItem('redirectAfterLogin', currentPath)
+      if (isAuthenticated) {
+        forgetPage()
+      } else {
+        rememberPage()
         router.push('/login')
       }
     }

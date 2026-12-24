@@ -47,15 +47,13 @@ export default function NotebookPage() {
   const [contextSelections, setContextSelections] = useState<Record<string, ContextMode>>({})
 
   // Cross-column quick-action: SourcesColumn → ChatColumn message dispatch.
-  // Counter id forces useEffect re-fire even when same source summarized twice.
-  const [pendingChatMessage, setPendingChatMessage] = useState<{ text: string; id: number } | null>(null)
-  const handleQuickSummary = (sourceTitle: string) => {
+  // The chat takes one after the other, when no answer is running.
+  const [quickSummaries, setQuickSummaries] = useState<{ sourceId: string; text: string }[]>([])
+  const handleQuickSummary = (sourceId: string, sourceTitle: string) => {
     // Switch to chat tab on mobile so the user sees the answer appear.
     setMobileActiveTab('chat')
-    setPendingChatMessage({
-      text: `Tóm tắt chi tiết tài liệu "${sourceTitle}"`,
-      id: Date.now(),
-    })
+    const text = t('chat.summaryRequest').replace('{title}', sourceTitle)
+    setQuickSummaries(prev => prev.some(s => s.sourceId === sourceId) ? prev : [...prev, { sourceId, text }])
   }
 
   // Initialize and update selections when sources load or change
@@ -154,8 +152,8 @@ export default function NotebookPage() {
                 contextSelections={contextSelections}
                 sources={sources}
                 sourcesLoading={sourcesLoading}
-                pendingMessage={pendingChatMessage}
-                onPendingHandled={() => setPendingChatMessage(null)}
+                nextSummary={quickSummaries[0]}
+                onSummarySent={() => setQuickSummaries(prev => prev.slice(1))}
               />
             </div>
           </div>

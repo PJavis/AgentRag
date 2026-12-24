@@ -170,8 +170,9 @@ export interface SourceChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
-  /** Client-only, with `error`: what was asked, for Retry. */
+  /** Client-only, with `error`: what was asked, and about which sources, for Retry. */
   question?: string
+  source_ids?: string[]
 }
 
 export interface SourceChatSessionWithMessages extends SourceChatSession {
@@ -237,8 +238,9 @@ export interface NotebookChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
-  /** Client-only, with `error`: what was asked, for Retry. */
+  /** Client-only, with `error`: what was asked, and about which sources, for Retry. */
   question?: string
+  source_ids?: string[]
 }
 
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {
@@ -312,6 +314,8 @@ export interface DomainFilterValue {
 export interface SendNotebookChatMessageRequest {
   session_id: string
   message: string
+  // What it may search: only these sources, or all but these
+  source_ids?: string[]
   excluded_source_ids?: string[]
   model_override?: string
   domain_filter?: DomainFilterValue | null

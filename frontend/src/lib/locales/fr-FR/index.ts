@@ -353,6 +353,7 @@ export const frFR = {
     intentExplain: "Expliquer",
     intentCompare: "Comparer",
     starterSummary: "Résumer le document",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} min de lecture",
     readingTimeTitle: "Temps de lecture estimé",
     answerFailed: "Impossible de générer une réponse",

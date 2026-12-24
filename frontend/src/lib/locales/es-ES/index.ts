@@ -353,6 +353,7 @@ export const esES = {
     intentExplain: "Explicar",
     intentCompare: "Comparar",
     starterSummary: "Resumir documento",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} min de lectura",
     readingTimeTitle: "Tiempo estimado de lectura",
     answerFailed: "No se pudo generar una respuesta",

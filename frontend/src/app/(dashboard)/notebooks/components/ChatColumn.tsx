@@ -16,11 +16,12 @@ interface ChatColumnProps {
   contextSelections: Record<string, ContextMode>
   sources: SourceListResponse[]
   sourcesLoading: boolean
-  pendingMessage?: { text: string; id: number } | null
-  onPendingHandled?: () => void
+  // A quick summary that is still to be asked for, from the menu of a source
+  nextSummary?: { sourceId: string; text: string }
+  onSummarySent?: () => void
 }
 
-export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoading, pendingMessage, onPendingHandled }: ChatColumnProps) {
+export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoading, nextSummary, onSummarySent }: ChatColumnProps) {
   const { t } = useTranslation()
 
   // Initialize notebook chat hook
@@ -36,16 +37,14 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
     enabled: chat.messages.length === 0,
   })
 
-  // Watch parent-supplied pending message (e.g. "Tóm tắt nhanh" click in
-  // SourcesColumn) and dispatch it through the chat hook. The `id` field is a
-  // monotonic counter so React triggers the effect even when the same source
-  // is summarized twice in a row.
+  // A quick summary waits for the answer that is being written: a question sent
+  // now would end that one.
   useEffect(() => {
-    if (!pendingMessage?.text) return
-    chat.sendMessageStreaming(pendingMessage.text)
-    onPendingHandled?.()
+    if (!nextSummary || chat.isSending) return
+    chat.sendMessageStreaming(nextSummary.text, undefined, null, null, [nextSummary.sourceId])
+    onSummarySent?.()
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingMessage?.id])
+  }, [nextSummary, chat.isSending])
 
   if (sourcesLoading) {
     return (
@@ -80,7 +79,7 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       isStreaming={chat.isSending}
       streamingStep={chat.streamingStep}
       onCancelStreaming={chat.cancelStreaming}
-      onSendMessage={(message, modelOverride, domainFilter, verbosity) => chat.sendMessageStreaming(message, modelOverride, domainFilter, verbosity)}
+      onSendMessage={chat.sendMessageStreaming}
       onRegenerateMessage={(messageId, domainFilter, verbosity) => chat.regenerateMessage(messageId, domainFilter, verbosity)}
       onSendImageMessage={(message, file) => chat.sendImageMessage(message, file)}
       modelOverride={chat.currentSession?.model_override ?? chat.pendingModelOverride ?? undefined}

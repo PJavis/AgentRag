@@ -32,7 +32,7 @@ interface SourcesColumnProps {
   onRefresh?: () => void
   contextSelections?: Record<string, ContextMode>
   onContextModeChange?: (sourceId: string, mode: ContextMode) => void
-  onQuickSummary?: (sourceTitle: string) => void
+  onQuickSummary?: (sourceId: string, sourceTitle: string) => void
   // Pagination props
   hasNextPage?: boolean
   isFetchingNextPage?: boolean

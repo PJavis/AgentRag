@@ -40,7 +40,8 @@ interface ChatPanelProps {
     message: string,
     modelOverride?: string,
     domainFilter?: DomainFilterValue | null,
-    verbosity?: 'concise' | 'detailed' | null
+    verbosity?: 'concise' | 'detailed' | null,
+    sourceIds?: string[]
   ) => void
   onRegenerateMessage?: (
     assistantMessageId: string,
@@ -350,6 +351,7 @@ export function ChatPanel({
                                     modelOverride,
                                     contextType === 'notebook' ? domainFilter : undefined,
                                     verbosity,
+                                    message.source_ids,
                                   )
                                 }
                               >

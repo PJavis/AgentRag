@@ -353,6 +353,7 @@ export const zhTW = {
     intentExplain: "解釋",
     intentCompare: "比較",
     starterSummary: "總結文件",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "閱讀約 {min} 分鐘",
     readingTimeTitle: "預計閱讀時間",
     answerFailed: "無法產生回答",

@@ -353,6 +353,7 @@ export const itIT = {
     intentExplain: "Spiega",
     intentCompare: "Confronta",
     starterSummary: "Riassumi documento",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} min di lettura",
     readingTimeTitle: "Tempo di lettura stimato",
     answerFailed: "Impossibile generare una risposta",

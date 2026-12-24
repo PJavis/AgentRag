@@ -39,7 +39,7 @@ interface SourceCardProps {
   onRemoveFromNotebook?: (sourceId: string) => void
   onClick?: (sourceId: string) => void
   onRefresh?: () => void
-  onQuickSummary?: (sourceTitle: string) => void
+  onQuickSummary?: (sourceId: string, sourceTitle: string) => void
   className?: string
   showRemoveFromNotebook?: boolean
   contextMode?: ContextMode
@@ -346,7 +346,7 @@ export function SourceCard({
                   <DropdownMenuItem
                     onClick={(e) => {
                       e.stopPropagation()
-                      onQuickSummary(source.title || 'tài liệu')
+                      onQuickSummary(source.id, title)
                     }}
                   >
                     <FileText className="h-4 w-4 mr-2" />

@@ -7,6 +7,9 @@ vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'n' }) }))
 vi.mock('@/lib/hooks/use-notebooks', () => ({ useNotebook: () => ({ data: { id: 'n', name: 'N' }, isLoading: false }) }))
 vi.mock('@/lib/hooks/use-sources', () => ({ useNotebookSources: () => ({ sources: [], isLoading: false }) }))
 vi.mock('@/lib/hooks/use-notes', () => ({ useNotes: () => ({ data: [], isLoading: false }) }))
+vi.mock('@/lib/hooks/use-translation', () => ({
+  useTranslation: () => ({ t: (key: string) => key === 'chat.summaryRequest' ? 'Summarize "{title}"' : key }),
+}))
 vi.mock('@/components/layout/AppShell', () => ({ AppShell: ({ children }: { children: React.ReactNode }) => children }))
 vi.mock('../components/NotebookHeader', () => ({ NotebookHeader: () => null }))
 vi.mock('../components/NotesColumn', () => ({ NotesColumn: () => null }))
@@ -24,6 +27,8 @@ const resize = (desktop: boolean) => act(() => {
   view.desktop = desktop
   view.listeners.forEach(changed => changed())
 })
+// The chat and the sources
+const hidden = () => [screen.getByLabelText('chat'), screen.getByText('sources')].map(column => !!column.closest('.hidden'))
 const open = (tab: number) => fireEvent.mouseDown(screen.getAllByRole('tab')[tab], { button: 0 })
 
 beforeEach(() => { view.desktop = false; columns.sources.mockClear(); columns.chat.mockClear() })
@@ -40,23 +45,29 @@ it('keeps what the chat holds when another tab is open or the window changes its
 
 it('shows the chosen column on a phone and hides the others', () => {
   render(<NotebookPage />)
-  const hidden = () => ['chat', 'sources'].map(column =>
-    (column === 'chat' ? screen.getByLabelText('chat') : screen.getByText('sources')).closest('.hidden') !== null)
   expect(hidden()).toEqual([false, true])
   open(0)
   expect(hidden()).toEqual([true, false])
 })
 
-it('sends a quick summary from the source menu to the chat, on a desktop too', () => {
-  view.desktop = true
+it('hands quick summaries to the chat, one after the other and each source once', () => {
   render(<NotebookPage />)
-  act(() => columns.sources.mock.lastCall![0].onQuickSummary('Phác đồ'))
-  expect(columns.chat.mock.lastCall![0].pendingMessage.text).toContain('Phác đồ')
+  const summarize = (...source: string[]) => act(() => columns.sources.mock.lastCall![0].onQuickSummary(...source))
+  const next = () => columns.chat.mock.lastCall![0].nextSummary
+  expect(next()).toBeUndefined()
+  summarize('a', 'Phác đồ')
+  summarize('b', 'Liều dùng')
+  summarize('a', 'Phác đồ')
+  expect(next()).toEqual({ sourceId: 'a', text: 'Summarize "Phác đồ"' })
+  act(() => columns.chat.mock.lastCall![0].onSummarySent())
+  expect(next()).toEqual({ sourceId: 'b', text: 'Summarize "Liều dùng"' })
+  act(() => columns.chat.mock.lastCall![0].onSummarySent())
+  expect(next()).toBeUndefined()
 })
 
 it('shows the chat after a quick summary on a phone', () => {
   render(<NotebookPage />)
   open(0)
-  act(() => columns.sources.mock.lastCall![0].onQuickSummary('Phác đồ'))
-  expect(columns.chat.mock.lastCall![0].pendingMessage.text).toContain('Phác đồ')
+  act(() => columns.sources.mock.lastCall![0].onQuickSummary('a', 'Phác đồ'))
+  expect(hidden()).toEqual([false, true])
 })

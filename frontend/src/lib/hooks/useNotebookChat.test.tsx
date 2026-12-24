@@ -131,6 +131,17 @@ describe('what a question searches', () => {
   it('is left to the server when nothing is ticked', async () => {
     expect(await asked({ a: 'off', b: 'off' })).toEqual([undefined, undefined])
   })
+
+  it('is one source when the question is about that one, also with Retry', async () => {
+    const chat = await open({ a: 'full', b: 'off' })
+    act(() => { void chat.current.sendMessageStreaming('sum b up', undefined, null, null, ['b']) })
+    await waitFor(() => expect(streams).toHaveLength(1))
+    expect(streams[0].asked).toMatchObject({ message: 'sum b up', source_ids: ['b'] })
+    expect(streams[0].asked).not.toHaveProperty('excluded_source_ids')
+    await streams[0].end()
+    await waitFor(() => expect(chat.current.isSending).toBe(false))
+    expect(chat.current.messages.at(-1)).toMatchObject({ question: 'sum b up', source_ids: ['b'] })
+  })
 })
 
 describe('a question and its answer', () => {

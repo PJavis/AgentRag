@@ -261,7 +261,9 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
     message: string,
     modelOverride?: string,
     domainFilter?: DomainFilterValue | null,
-    verbosity?: 'concise' | 'detailed' | null
+    verbosity?: 'concise' | 'detailed' | null,
+    // To ask about these sources only, whatever is ticked
+    sourceIds?: string[]
   ) => {
     const answer = bubble('ai', '')
     const { update, signal } = startTurn({ question: bubble('human', message), answer, step: 'connecting' })
@@ -287,7 +289,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       const request: SendNotebookChatMessageRequest = {
         session_id: sessionId,
         message,
-        excluded_source_ids: excludedSourceIds,
+        ...(sourceIds ? { source_ids: sourceIds } : { excluded_source_ids: excludedSourceIds }),
         model_override: modelOverride ?? session.model,
         domain_filter: normalizedDomainFilter,
         verbosity: verbosity ?? undefined,
@@ -390,7 +392,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       // partial answer, and let the user Retry.
       console.warn('no complete answer:', err)
       const error = getApiErrorMessage(err, (key) => t(key), 'apiErrors.failedToSendMessage')
-      update({ answer: { ...answer, content: accumulated, error, question: message } })
+      update({ answer: { ...answer, content: accumulated, error, question: message, source_ids: sourceIds } })
       toast.error(started ? t('chat.answerFailed') : error)
       if (sessionId) await reloadSession(sessionId)
       update({ running: false })

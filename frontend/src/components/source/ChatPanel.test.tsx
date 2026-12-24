@@ -43,6 +43,16 @@ describe('an answer that was stopped or broke off', () => {
   })
 })
 
+it('asks again what the failed answer was about', () => {
+  const ask = vi.fn()
+  show({
+    messages: turn({ content: '', error: 'offline', question: 'Tóm tắt "b"', source_ids: ['b'] }),
+    onSendMessage: ask,
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
+  expect(ask).toHaveBeenCalledWith('Tóm tắt "b"', undefined, undefined, null, ['b'])
+})
+
 describe('the end of the conversation', () => {
   // The panel has no size while another tab of a phone is open.
   const resized: (() => void)[] = []

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { SourceListResponse } from '@/lib/types/api'
 import { SourceCard } from './SourceCard'
@@ -7,9 +7,12 @@ import { SourceCard } from './SourceCard'
 const status = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api/sources', () => ({ sourcesApi: { status } }))
 
-const show = (state: string) => render(
+const show = (state: string, onQuickSummary?: (sourceId: string, title: string) => void) => render(
   <QueryClientProvider client={new QueryClient()}>
-    <SourceCard source={{ id: 'a', title: 'Phác đồ', asset: null, insights_count: 0, status: state } as SourceListResponse} />
+    <SourceCard
+      source={{ id: 'a', title: 'Phác đồ', asset: null, insights_count: 0, status: state } as SourceListResponse}
+      onQuickSummary={onQuickSummary}
+    />
   </QueryClientProvider>
 )
 
@@ -33,4 +36,13 @@ it('names the type of a source, not the button that adds one', () => {
   status.mockResolvedValue({ status: 'completed', message: '' })
   show('completed')
   expect(screen.getByText('sources.type.text')).toBeInTheDocument()
+})
+
+it('says which source a quick summary is about', () => {
+  status.mockResolvedValue({ status: 'completed', message: '' })
+  const summarize = vi.fn()
+  show('completed', summarize)
+  fireEvent.keyDown(screen.getAllByRole('button').at(-1)!, { key: 'Enter' })
+  fireEvent.click(screen.getByText('Tóm tắt nhanh'))
+  expect(summarize).toHaveBeenCalledWith('a', 'Phác đồ')
 })

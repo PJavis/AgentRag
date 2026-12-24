@@ -353,6 +353,7 @@ export const bnIN = {
     intentExplain: "ব্যাখ্যা",
     intentCompare: "তুলনা",
     starterSummary: "ডকুমেন্ট সারসংক্ষেপ",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} মিনিট পড়া",
     readingTimeTitle: "আনুমানিক পড়ার সময়",
     answerFailed: "উত্তর তৈরি করা যায়নি",

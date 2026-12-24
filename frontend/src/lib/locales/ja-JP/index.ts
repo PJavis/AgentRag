@@ -353,6 +353,7 @@ export const jaJP = {
     intentExplain: "説明",
     intentCompare: "比較",
     starterSummary: "文書を要約",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "約{min}分で読了",
     readingTimeTitle: "推定読了時間",
     answerFailed: "回答を生成できませんでした",

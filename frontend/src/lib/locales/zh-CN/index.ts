@@ -353,6 +353,7 @@ export const zhCN = {
     intentExplain: "解释",
     intentCompare: "对比",
     starterSummary: "总结文档",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "阅读约 {min} 分钟",
     readingTimeTitle: "预计阅读时间",
     answerFailed: "无法生成回答",

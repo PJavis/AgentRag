@@ -34,6 +34,21 @@ describe('Locale Parity', () => {
 })
 
 const src = path.resolve(__dirname, '../..')
+
+it('asks for a quick summary in words that the server knows', () => {
+  // Without one of them the server answers from a few passages instead of
+  // reading the document from beginning to end.
+  const router = fs.readFileSync(path.join(src, '../../src/agentrag/adapter/routers/chat.py'), 'utf-8')
+  const list = /_SUMMARY_REQUEST_TOKENS = \(([^)]*)\)/.exec(router)![1]
+  const words = [...list.matchAll(/"([^"]+)"/g)].map(m => m[1])
+  expect(words).toContain('summary')
+  for (const [code, { translation }] of Object.entries(resources)) {
+    const request = translation.chat.summaryRequest
+    expect(request, code).toContain('{title}')
+    expect(words.filter(word => request.toLowerCase().includes(word)), code).not.toEqual([])
+  }
+})
+
 const source = (fs.readdirSync(src, { recursive: true }) as string[])
   .filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith(path.join('lib', 'locales')))
   .map(f => fs.readFileSync(path.join(src, f), 'utf-8'))

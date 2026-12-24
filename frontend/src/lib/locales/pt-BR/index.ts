@@ -353,6 +353,7 @@ export const ptBR = {
     intentExplain: "Explicar",
     intentCompare: "Comparar",
     starterSummary: "Resumir documento",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} min de leitura",
     readingTimeTitle: "Tempo estimado de leitura",
     answerFailed: "Não foi possível gerar uma resposta",

@@ -353,6 +353,7 @@ export const viVN = {
     intentExplain: "Giải thích",
     intentCompare: "So sánh",
     starterSummary: "Tóm tắt tài liệu",
+    summaryRequest: "Tóm tắt chi tiết tài liệu \"{title}\"",
     readingTime: "đọc {min} phút",
     readingTimeTitle: "Thời gian đọc ước tính",
     answerFailed: "Không tạo được câu trả lời",

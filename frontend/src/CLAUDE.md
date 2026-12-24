@@ -79,7 +79,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 4. **User sends message**: Component calls `sendMessageStreaming()`
 5. **Hook execution**:
    - Shows the question and its answer as a local turn (`lib/utils/chat-turn.ts`) until the server has them
-   - Posts to `/api/chat/execute-stream` with the un-ticked sources (`excluded_source_ids`); the list loads in pages, so the ticked ones are not all known here
+   - Posts to `/api/chat/execute-stream` with the un-ticked sources (`excluded_source_ids`); the list loads in pages, so the ticked ones are not all known here. A quick summary names its one source instead (`source_ids`)
    - Falls back to `chatApi.sendMessage()` when no stream starts
 6. **Backend response** arrives, TanStack Query updates cache
 7. **Cache invalidation** on other source/note mutations ensures stale UI refreshes

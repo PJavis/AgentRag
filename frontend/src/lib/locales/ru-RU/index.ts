@@ -353,6 +353,7 @@ export const ruRU = {
     intentExplain: "Объяснить",
     intentCompare: "Сравнить",
     starterSummary: "Кратко о документе",
+    summaryRequest: "Summarize the document \"{title}\"",
     readingTime: "{min} мин чтения",
     readingTimeTitle: "Примерное время чтения",
     answerFailed: "Не удалось сгенерировать ответ",

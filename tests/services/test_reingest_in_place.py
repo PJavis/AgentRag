@@ -38,7 +38,7 @@ class FakeES:
         self.index_name = "segments"
         self.client = SimpleNamespace(count=_count, search=_search)
 
-    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
+    async def delete_document(self, _title, document_id=None, **_kw):
         FakeES.rows = [r for r in FakeES.rows if r[0] != document_id]
         return {}
 

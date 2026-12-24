@@ -220,9 +220,10 @@ async def list_documents(limit: Limit = 50):
 @app.delete("/documents/{document_id}")
 async def delete_document(document_id: str):
     _require_uuid(document_id, "document")
-    if not await document_service.search_index_answers():
-        raise HTTPException(status_code=503, detail=document_service.SEARCH_INDEX_DOWN)
-    result = await document_service.delete_document(uuid.UUID(document_id))
+    try:
+        result = await document_service.delete_document(uuid.UUID(document_id))
+    except document_service.SearchIndexDown:
+        raise HTTPException(status_code=503, detail=document_service.SEARCH_INDEX_DOWN) from None
     if result is None:
         raise HTTPException(status_code=404, detail="document not found")
     return {"ok": True, **result}

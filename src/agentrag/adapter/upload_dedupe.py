@@ -49,5 +49,7 @@ async def find_existing_document(source_bytes_sha: str, owner: uuid.UUID | None)
             )
             .order_by(Document.created_at.desc())
             .limit(1)
+            # Waits for a delete that is under way, which takes the row with it.
+            .with_for_update(read=True, key_share=True)
         )
         return row.scalar_one_or_none()

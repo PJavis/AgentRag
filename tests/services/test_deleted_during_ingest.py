@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from src.agentrag.adapter.account_deletion import delete_user_data
 from src.agentrag.adapter.auth_service import issue_token
+from src.agentrag.adapter.upload_dedupe import find_existing_document
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog, Project, Segment, User
@@ -26,7 +27,7 @@ from src.agentrag.ingestion import pipeline, raptor
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 from src.agentrag.ingestion.stores import elasticsearch_store
-from src.agentrag.services.document_service import delete_document
+from src.agentrag.services.document_service import delete_document, delete_documents_in_session, purge_if_deleted
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
 from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
 
@@ -123,6 +124,70 @@ async def test_an_upload_deleted_while_it_is_indexed_leaves_nothing_behind(ui, d
     assert await patient.events() == ["source_uploaded"]
 
 
+@pytest.fixture
+def open_delete(monkeypatch):
+    """A delete clears the index before it commits. This one is held between the two for a
+    moment. Returns a function that starts it and comes back when the index is cleared."""
+    cleared, commit = asyncio.Event(), asyncio.Event()
+    running = []
+
+    class _Held(FakeES):
+        async def delete_document(self, *args, **kw):
+            result = await super().delete_document(*args, **kw)
+            cleared.set()
+            await commit.wait()
+            return result
+
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Held)
+
+    async def start(document_id) -> None:
+        running.append(asyncio.create_task(delete_document(uuid.UUID(str(document_id)))))
+        await asyncio.wait_for(cleared.wait(), 5)
+        asyncio.get_running_loop().call_later(0.3, commit.set)
+
+    return start
+
+
+async def test_what_is_indexed_while_the_delete_is_open_is_removed(ui, db, patient, jobs, monkeypatch, open_delete):  # noqa: F811
+    """Until the delete commits, the ingest sees the row and takes the document for alive."""
+    class _Late(FakeES):
+        async def index_segments(self, chunks, title, document_id=None):
+            await open_delete(document_id)
+            await super().index_segments(chunks, title, document_id)
+
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Late)
+    source_id = await _upload(ui, patient, "benh-an.md", RECORD.encode())
+
+    assert await _stored(db, source_id) == []
+    assert (FakeES.rows, jobs) == ([], [])
+    assert await patient.events() == ["source_uploaded"]
+
+
+@pytest.mark.parametrize("ends", ["commit", "rollback"])
+async def test_the_question_whether_it_is_deleted_waits_for_an_open_delete(db, indexed, ends):
+    async with db() as deleting:
+        await delete_documents_in_session(deleting, [await deleting.get(Document, indexed)])
+        asked = asyncio.create_task(purge_if_deleted(indexed, "benh-an"))
+        await asyncio.sleep(0.3)
+        assert not asked.done()
+        await getattr(deleting, ends)()
+    assert await asked is (ends == "commit")
+
+
+async def test_a_file_sent_again_while_it_is_deleted_is_read_again(db, indexed):
+    """The upload was answered with the source that was just being deleted."""
+    async with db() as s:
+        (await s.get(Document, indexed)).source_bytes_sha = sha = uuid.uuid4().hex
+        await s.commit()
+    assert (await find_existing_document(sha, None)).id == indexed
+    async with db() as deleting:
+        await delete_documents_in_session(deleting, [await deleting.get(Document, indexed)])
+        asked = asyncio.create_task(find_existing_document(sha, None))
+        await asyncio.sleep(0.3)
+        await deleting.commit()
+    assert await asked is None
+
+
 async def test_pictures_taken_from_a_deleted_file_are_removed(ui, db, patient, jobs, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(settings, "VISION_PROVIDER", "ollama")
     monkeypatch.setattr(settings, "IMAGE_STORAGE_DIR", str(tmp_path / "images"))
@@ -217,13 +282,16 @@ async def test_pictures_of_a_deleted_document_are_not_indexed(
     assert calls == calls_made
 
 
-async def test_summaries_of_a_deleted_document_are_removed(indexed, monkeypatch):
+@pytest.mark.parametrize("deleted", ["before they are indexed", "while they are indexed"])
+async def test_summaries_of_a_deleted_document_are_removed(indexed, monkeypatch, open_delete, deleted):
     class _Store(FakeES):
         async def fetch_leaf_segments(self, _document_id):
             return [{"_id": "s1", "content": RECORD, "embedding": [0.0]}]
 
         async def delete_summary_nodes(self, _document_id):
-            await delete_document(indexed)
+            await open_delete(indexed)
+            if deleted == "before they are indexed":
+                await asyncio.sleep(0.5)
 
     class _Raptor:
         def __init__(self, *_a):
@@ -250,7 +318,7 @@ class _Memory(FakeES):
 
     facts: list[dict] = []
 
-    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
+    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False, **_kw):
         if group_id:
             _Memory.facts = [f for f in _Memory.facts if f["group_id"] != group_id]
         elif not title_shared:

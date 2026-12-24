@@ -105,7 +105,11 @@ def _patch_raptor(monkeypatch, nodes=None, on_build=None):
     async def _not_renamed(_document_id, title):  # these tests run without a database
         return title
 
+    async def _not_deleted(_document_id, _title):
+        return False
+
     monkeypatch.setattr(enrich_jobs, "current_title", _not_renamed)
+    monkeypatch.setattr(enrich_jobs, "purge_if_deleted", _not_deleted)
     monkeypatch.setattr(_FakeRaptor, "nodes", _FakeRaptor.nodes if nodes is None else nodes)
     monkeypatch.setattr(_FakeRaptor, "on_build", on_build)
     monkeypatch.setattr(raptor, "RaptorBuilder", _FakeRaptor)

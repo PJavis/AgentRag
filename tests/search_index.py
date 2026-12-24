@@ -1,0 +1,44 @@
+"""A search index in memory. It evaluates the queries that deletes and the repair scripts
+send, so that a test can look at what is left in it."""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+from elasticsearch import ApiError
+
+
+def _matches(row: dict, query: dict) -> bool:
+    (kind, what), = query.items()
+    if kind == "bool":
+        should = what.get("should")
+        return (all(_matches(row, q) for q in what.get("filter", []))
+                and not any(_matches(row, q) for q in what.get("must_not", []))
+                and (not should or any(_matches(row, q) for q in should)))
+    if kind == "exists":
+        return row.get(what["field"]) is not None
+    (field, wanted), = what.items()
+    value = row.get(field.removesuffix(".keyword"))
+    return value in wanted if kind == "terms" else value == wanted
+
+
+class SearchIndex:
+    """`SearchIndex(seg=[{"document_id": "1"}])`; `rows` holds what each index has."""
+
+    def __init__(self, **rows: list[dict]):
+        self.rows = rows
+        #: Indexes that can be searched but not changed: just restarted, or the disk is full.
+        self.refuses: set[str] = set()
+        self.asked: list[str] = []
+
+    async def close(self) -> None:
+        pass
+
+    async def delete_by_query(self, *, index, body, **_kw):
+        self.asked.append(index)
+        await asyncio.sleep(0.05)
+        if index in self.refuses:
+            raise ApiError("index has read-only-allow-delete block", SimpleNamespace(status=429), {})
+        rows = self.rows.get(index, [])
+        self.rows[index] = [row for row in rows if not _matches(row, body["query"])]
+        return {"deleted": len(rows) - len(self.rows[index])}

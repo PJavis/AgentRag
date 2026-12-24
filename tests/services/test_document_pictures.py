@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import fitz
 import pytest
@@ -97,8 +96,6 @@ def old_documents(db, monkeypatch):
     """Documents from the time when the folder was the title; their passages say where a picture is."""
 
     class _Store:
-        client = SimpleNamespace(ping=AsyncMock(return_value=True))
-
         async def delete_document(self, *_a, **_kw):
             return {}
 

@@ -593,9 +593,10 @@ async def delete_source(source_id: str):
         doc_id = _parse_source_id(source_id)
     except ValueError:
         raise HTTPException(404, "Source not found") from None
-    if not await document_service.search_index_answers():
-        raise HTTPException(503, document_service.SEARCH_INDEX_DOWN)
-    result = await document_service.delete_document(doc_id)
+    try:
+        result = await document_service.delete_document(doc_id)
+    except document_service.SearchIndexDown:
+        raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
     if result is None:
         raise HTTPException(404, "Source not found")
     return {"message": "Source deleted", "purged": result["purged"]}

@@ -53,6 +53,9 @@ class FakeSession:
     async def delete(self, obj):
         self.deleted.append(obj)
 
+    async def flush(self):
+        pass
+
     async def commit(self):
         self.commits += 1
 
@@ -62,7 +65,7 @@ def es_calls(monkeypatch):
     calls: list[dict] = []
 
     class FakeES:
-        async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
+        async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False, **_kw):
             calls.append({"title": title, "document_id": document_id,
                           "group_id": group_id, "title_shared": title_shared})
             return {"segments": 3}
@@ -82,7 +85,7 @@ def bumps(monkeypatch):
     return seen
 
 
-async def _free(_values):
+async def _free(_session, _values):
     return set()
 
 
@@ -129,7 +132,7 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     # Another document carries the same title: its segments must survive. The
     # deleted one's segments go by document_id; title-keyed data (legacy
     # segments, entities, images) is kept.
-    async def _used(titles):
+    async def _used(_session, titles):
         return set(titles)
 
     monkeypatch.setattr(document_service, "_titles_still_used", _used)
@@ -164,7 +167,7 @@ async def test_in_session_delete_returns_refs_without_purging(es_calls):
     assert refs == [document_service.PurgeRef(str(docs[0].id), "A", "a.pdf"),
                     document_service.PurgeRef(str(docs[1].id), None, None)]
     assert session.deleted == docs and session.emptied == ["segments"] * 2
-    assert es_calls == []  # caller purges only after its commit
+    assert es_calls == []  # that is the caller's part
 
 
 def _calls_in(func) -> set[str]:
@@ -182,7 +185,7 @@ def _calls_in(func) -> set[str]:
     [
         ("main", "delete_document", "delete_document"),
         ("src.agentrag.adapter.routers.sources", "delete_source", "delete_document"),
-        ("src.agentrag.adapter.routers.notebooks", "delete_notebook", "purge_document_artifacts"),
+        ("src.agentrag.adapter.routers.notebooks", "delete_notebook", "commit_delete"),
         ("src.agentrag.adapter.account_deletion", "delete_user_data", "purge_document_artifacts"),
     ],
 )
@@ -196,13 +199,10 @@ def test_every_delete_route_uses_the_service(module, func, expected):
 async def test_shared_structmem_group_is_not_purged(monkeypatch, es_calls, bumps):
     # Legacy uploads used the bare filename as source_id: two users' "report.pdf"
     # share one StructMem group. Deleting one must not wipe the other's memory.
-    async def _none(_t):
-        return set()
-
-    async def _shared(ids):
+    async def _shared(_session, ids):
         return set(ids)
 
-    monkeypatch.setattr(document_service, "_titles_still_used", _none)
+    monkeypatch.setattr(document_service, "_titles_still_used", _free)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _shared)
     await document_service.purge_document_artifacts(
         [document_service.PurgeRef("d1", "report", "report.pdf")]

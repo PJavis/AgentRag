@@ -135,22 +135,23 @@ async def delete_preview(notebook_id: str):
 async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = False):
     from src.agentrag.services import document_service
 
-    purge_refs: list = []
+    refs: list = []
     async with AsyncSessionLocal() as session:
         nb_uuid = uuid.UUID(notebook_id)
         if delete_exclusive_sources:
+            # Locked first, as for an upload into it: no document is linked from here on.
+            await session.get(AdapterNotebook, nb_uuid, with_for_update=True)
             # Shared documents are only unlinked (the link rows cascade).
             doc_ids, _shared = await _linked_documents(session, nb_uuid)
             docs = [d for d in [await session.get(Document, i) for i in doc_ids] if d]
-            if docs and not await document_service.search_index_answers():
-                raise HTTPException(503, document_service.SEARCH_INDEX_DOWN)
-            purge_refs = await document_service.delete_documents_in_session(session, docs)
+            refs = await document_service.delete_documents_in_session(session, docs)
         await session.execute(
             delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
         )
-        await session.commit()
-    if purge_refs:
-        await document_service.purge_document_artifacts(purge_refs)
+        try:
+            await document_service.commit_delete(session, refs)
+        except document_service.SearchIndexDown:
+            raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
     return {"message": "Notebook deleted"}
 
 

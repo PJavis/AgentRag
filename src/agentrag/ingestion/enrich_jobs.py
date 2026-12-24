@@ -152,8 +152,7 @@ async def process_enrich_job(
                 await es_store.index_segments(
                     nodes, await current_title(job.document_id, job.title), document_id=job.document_id
                 )
-                if not await is_current(job):
-                    await purge_if_deleted(job.document_id, job.title)
+                if await purge_if_deleted(job.document_id, job.title) or not await is_current(job):
                     return _out("stale")
         return _out("done")
     except Exception as exc:

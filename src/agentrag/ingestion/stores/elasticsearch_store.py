@@ -145,6 +145,7 @@ class ElasticsearchStore:
         *,
         group_id: str | None = None,
         title_shared: bool = False,
+        stop_at_error: bool = False,
     ) -> dict[str, Any]:
         """Purge every ES doc belonging to one document across the segment,
         StructMem-memory, entity and relationship indices. Missing indices are
@@ -156,7 +157,10 @@ class ElasticsearchStore:
         Memory is matched by StructMem `group_id` when given. Anything still
         keyed only by title (legacy segments, memory without a group, entities,
         relationships) is skipped when `title_shared` — another document carries
-        the same title and those hits are its too."""
+        the same title and those hits are its too.
+
+        `stop_at_error` is for a caller that gives up then: an index that does
+        not answer takes 10 s to say so, each of them."""
         from src.agentrag.config import settings as _settings
 
         by_title = {"term": {"document_title.keyword": document_title}}
@@ -203,6 +207,8 @@ class ElasticsearchStore:
             except Exception as exc:
                 logger.error("%s still holds document %s: %s", idx, document_id or document_title, exc)
                 result[idx] = f"error:{type(exc).__name__}"
+                if stop_at_error:
+                    break
         return result
 
     async def rename_document(self, document_id: str, old_title: str | None, title: str) -> None:

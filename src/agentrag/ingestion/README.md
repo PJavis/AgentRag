@@ -194,7 +194,8 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
 - **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
   document thì sau khi ghi phải gọi `document_service.purge_if_deleted`, hoặc khoá dòng đó trong
   lúc ghi như `graph/vision_jobs.py`: text ghi sau lệnh xoá sẽ nằm lại trong index mà không
-  lệnh xoá nào tới được nữa.
+  lệnh xoá nào tới được nữa. Một `select` thường không đủ: lệnh xoá dọn index trước rồi mới
+  commit, đến lúc đó dòng vẫn còn; `purge_if_deleted` chờ lệnh xoá đó xong rồi mới trả lời.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`
   raise `EmbeddingDimMismatch` (trước đây DROP index → một embedder sai là mất cả corpus).
   Đổi model có chủ đích: set `ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE=true`, rồi re-ingest. CLIP `image_embedding` dims cố định

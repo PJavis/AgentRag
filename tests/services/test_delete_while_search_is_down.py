@@ -2,10 +2,12 @@
 
 While Elasticsearch was down, a delete removed the row and answered "deleted".
 The passages stayed in the index, were quoted again once it was back, and no
-second delete could reach them: the document no longer existed."""
+second delete could reach them: the document no longer existed. The same happened
+when it answered but could not delete, just restarted or with a full disk."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,12 +20,14 @@ import main
 from scripts.ops import purge_orphan_segments
 from src.agentrag.adapter.account_deletion import delete_user_data
 from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment, User
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.services import document_service
+from tests.search_index import SearchIndex
 
 pytestmark = pytest.mark.needs_postgres
 
@@ -43,6 +47,29 @@ async def search_is_down(monkeypatch):
     monkeypatch.setattr(elasticsearch_store, "_SHARED_ES_CLIENT", client)
     yield
     await client.close()
+
+
+@pytest.fixture
+def index(monkeypatch, ids) -> SearchIndex:
+    """Two passages and a fact of the document, and one of each of another document."""
+    mine, group = str(ids["document"]), StructMemService.normalize_group_id(f"{ids['document']}/x.pdf")
+    index = SearchIndex(
+        seg=[{"document_id": mine}, {"document_id": mine}, {"document_id": "other"}],
+        mem=[{"group_id": group}, {"group_id": "other"}],
+    )
+    monkeypatch.setattr(elasticsearch_store, "_SHARED_ES_CLIENT", index)
+    monkeypatch.setattr(settings, "ELASTICSEARCH_INDEX_NAME", "seg")
+    monkeypatch.setattr(settings, "STRUCTMEM_INDEX", "mem")
+    return index
+
+
+@pytest.fixture(params=["down", "refuses"])
+def search_fails(request) -> None:
+    """It does not answer at all, or it answers and cannot delete."""
+    if request.param == "down":
+        request.getfixturevalue("search_is_down")
+    else:
+        request.getfixturevalue("index").refuses = {"seg", "mem"}
 
 
 @pytest.fixture
@@ -74,14 +101,40 @@ async def _left(db, ids) -> set[str]:
     "/documents/{document}",
     "/on/api/notebooks/{notebook}?delete_exclusive_sources=true",
 ])
-async def test_nothing_is_deleted_while_search_is_down(ui, db, ids, search_is_down, path):
+async def test_nothing_is_deleted_while_search_cannot_delete_it(ui, db, ids, search_fails, path):
     answer = await ui.delete(path.format(**ids))
     assert answer.status_code == 503
     assert "nothing was deleted" in answer.json()["detail"]
     assert await _left(db, ids) == {"user", "document", "notebook"}
 
 
-async def test_a_notebook_whose_documents_stay_needs_no_search(ui, db, ids, search_is_down):
+@pytest.mark.parametrize("refuses", ["seg", "mem"])
+@pytest.mark.parametrize("path", [
+    "/on/api/sources/{document}",
+    "/on/api/notebooks/{notebook}?delete_exclusive_sources=true",
+])
+async def test_a_second_delete_finishes_the_work(ui, db, ids, index, tmp_path, path, refuses):
+    pictures = tmp_path / "images" / picture_folder(f"{ids['document']}/x.pdf")
+    pictures.mkdir(parents=True)
+    index.refuses = {refuses}
+    assert (await ui.delete(path.format(**ids))).status_code == 503
+    assert pictures.exists()  # the document is still there, and shows them
+
+    index.refuses = set()
+    assert (await ui.delete(path.format(**ids))).status_code == 200
+    assert "document" not in await _left(db, ids)
+    assert index.rows["seg"] == [{"document_id": "other"}] and index.rows["mem"] == [{"group_id": "other"}]
+    assert not pictures.exists()
+
+
+async def test_a_delete_gives_up_at_the_first_index_that_fails(ui, ids, index):
+    """There are four, and one that does not answer takes 10 s to say so."""
+    index.refuses = {"seg", "mem"}
+    await ui.delete("/on/api/sources/{document}".format(**ids))
+    assert index.asked == ["seg"]
+
+
+async def test_a_notebook_whose_documents_stay_needs_no_search(ui, db, ids, search_fails):
     assert (await ui.delete(f"/on/api/notebooks/{ids['notebook']}")).status_code == 200
     assert await _left(db, ids) == {"user", "document"}
 
@@ -104,7 +157,7 @@ async def test_it_looks_again_when_a_passage_was_changed_in_that_moment(monkeypa
     assert failed or removed[store.index_name] == 6
 
 
-async def test_a_delete_waits_for_an_ingest_that_is_saving(db, ids):
+async def test_a_delete_waits_for_an_ingest_that_is_saving(db, ids, index):
     """It took the passages first. Those saved a moment later kept the row from
     going: the reader got a 500 and the source stayed."""
     async with db() as ingest:
@@ -118,13 +171,48 @@ async def test_a_delete_waits_for_an_ingest_that_is_saving(db, ids):
     assert await _left(db, ids) == {"user", "notebook"}
 
 
-async def test_an_account_is_deleted_all_the_same_and_the_log_says_what_is_left(ui, db, ids, search_is_down, caplog):
+async def test_two_documents_of_one_name_that_are_deleted_at_once_leave_nothing(ui, db, ids, index):
+    """The web app deletes a selection all at once. What is known by the name only belongs to
+    both, so it stays with the other document: each of the two left it to the other."""
+    name, copy = f"Phác đồ {uuid.uuid4()}", uuid.uuid4()
+    async with db() as s:
+        first = await s.get(Document, ids["document"])
+        first.title = name
+        s.add(Document(id=copy, project_id=first.project_id, source_type="pdf", source_id=first.source_id, title=name))
+        await s.commit()
+    index.rows["seg"].append({"document_title": name})  # from before passages had a document id
+
+    answers = await asyncio.gather(*(ui.delete(f"/on/api/sources/{i}") for i in (ids["document"], copy)))
+
+    assert [a.status_code for a in answers] == [200, 200]
+    assert index.rows["seg"] == [{"document_id": "other"}] and index.rows["mem"] == [{"group_id": "other"}]
+
+
+async def test_a_notebook_can_be_deleted_while_one_of_its_sources_is(ui, db, ids, index):
+    """Neither may hold what the other one waits for: Postgres then ends one of them, a bare 500."""
+    async with db() as deleting:
+        source = await deleting.get(Document, ids["document"], with_for_update=True)
+        notebook = asyncio.create_task(ui.delete(f"/on/api/notebooks/{ids['notebook']}?delete_exclusive_sources=true"))
+        await asyncio.sleep(0.3)
+        await document_service.delete_documents_in_session(deleting, [source])
+        await deleting.commit()
+    assert (await notebook).status_code == 200
+    assert await _left(db, ids) == {"user"}
+
+
+async def test_an_account_is_deleted_all_the_same_and_the_log_says_what_is_left(ui, db, ids, search_fails, caplog):
     await delete_user_data(str(ids["user"]))
     assert await _left(db, ids) == {"notebook"}
     assert str(ids["document"]) in caplog.text and "purge_orphan_segments.py" in caplog.text
 
 
-async def test_removing_duplicates_stops_when_a_copy_stays_searchable(db, ids, search_is_down, monkeypatch, tmp_path):
+async def test_an_account_takes_along_whatever_the_index_lets_go(ids, index):
+    index.refuses = {"seg"}
+    await delete_user_data(str(ids["user"]))
+    assert index.rows["mem"] == [{"group_id": "other"}]
+
+
+async def test_removing_duplicates_stops_when_a_copy_cannot_be_deleted(db, ids, search_fails, monkeypatch, tmp_path):
     async def _no_backup(*_a):
         return 0
 
@@ -140,7 +228,25 @@ async def test_removing_duplicates_stops_when_a_copy_stays_searchable(db, ids, s
 
     stats = await dedupe_corpus.apply([group], tmp_path)
 
-    assert stats["deleted"] == 1 and len(stats["errors"]) == 1
+    assert stats["deleted"] == 0 and len(stats["errors"]) == 1
+    async with db() as s:
+        assert [await s.get(Document, copy) is not None for copy in copies] == [True, True]
+
+
+async def test_the_backup_of_a_copy_keeps_what_a_refused_delete_has_removed(db, ids, tmp_path):
+    """The delete can be refused after some passages are gone. The next run saves the copy again."""
+    async def _count(**_kw):
+        return {"count": len(hits)}
+
+    async def _search(**_kw):
+        return {"hits": {"hits": hits}}
+
+    es = SimpleNamespace(index_name="seg", client=SimpleNamespace(count=_count, search=_search))
+    async with db() as s:
+        for hits in ([{"_id": "1", "_source": {}}, {"_id": "2", "_source": {}}], [{"_id": "2", "_source": {}}], []):
+            await dedupe_corpus._backup(es, s, str(ids["document"]), tmp_path)
+    saved = (tmp_path / f"{ids['document']}.es.jsonl").read_text().splitlines()
+    assert {json.loads(line)["_id"] for line in saved} == {"1", "2"}
 
 
 # ── what an operator runs afterwards ─────────────────────────────────────────

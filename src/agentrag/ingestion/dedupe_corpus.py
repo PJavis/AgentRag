@@ -157,7 +157,8 @@ async def _backup(es_store: Any, session: Any, document_id: str, out_dir: Path) 
     hits = resp.get("hits", {}).get("hits", [])
     if len(hits) != expected:
         raise RuntimeError(f"ES backup captured {len(hits)} of {expected} docs")
-    with (out_dir / f"{document_id}.es.jsonl").open("w", encoding="utf-8") as f:
+    # Added to an earlier backup: that delete was refused after some passages were gone.
+    with (out_dir / f"{document_id}.es.jsonl").open("a", encoding="utf-8") as f:
         for h in hits:
             f.write(json.dumps({"_id": h["_id"], "_source": h["_source"]}, ensure_ascii=False) + "\n")
     segs = (await session.execute(
@@ -172,12 +173,12 @@ async def _backup(es_store: Any, session: Any, document_id: str, out_dir: Path) 
 
 async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
     """Back up, relink, delete — one copy at a time. Stops at the first copy
-    whose ES purge reports an error (its chunks would stay retrievable)."""
+    that the search index does not let go of: the next ones would fail as well."""
     from src.agentrag.database import AsyncSessionLocal
     from src.agentrag.database.models import Document
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
     from src.agentrag.ingestion.upload_jobs import move_document_links
-    from src.agentrag.services.document_service import delete_document, purge_failed
+    from src.agentrag.services.document_service import SearchIndexDown, delete_document
 
     backup_dir.mkdir(parents=True, exist_ok=True)
     es = ElasticsearchStore()
@@ -208,14 +209,13 @@ async def apply(groups: list[Group], backup_dir: Path) -> dict[str, Any]:
                     with manifest.open("a", encoding="utf-8") as f:
                         f.write(json.dumps({"document": pg_row, **moved, "kept": g.keep["id"],
                                             "es_docs": n}, ensure_ascii=False, default=str) + "\n")
-                    result = await delete_document(uuid.UUID(d["id"]))
-                    purge = (result or {}).get("purged")
                     stats["backed_up_es_docs"] += n
                     stats["relinked"] += len(moved["notebooks"])
+                    await delete_document(uuid.UUID(d["id"]))
                     stats["deleted"] += 1
-                    if purge_failed(purge):
-                        stats["errors"].append((d["id"], f"ES purge: {purge}"))
-                        return stats
+                except SearchIndexDown as exc:
+                    stats["errors"].append((d["id"], f"ES purge: {exc}"))
+                    return stats
                 except Exception as exc:  # keep going; report it
                     logger.exception("dedupe: copy %s failed", d["id"])
                     stats["errors"].append((d["id"], f"{type(exc).__name__}: {exc}"[:300]))

@@ -1,6 +1,5 @@
 """Deleting a notebook must not take documents that other notebooks still use."""
 import uuid
-from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -8,7 +7,7 @@ from sqlalchemy import select
 from src.agentrag.adapter.db import AdapterNote, AdapterNotebook, adapter_notebook_sources
 from src.agentrag.adapter.routers import notebooks
 from src.agentrag.database.models import Document, Project
-from src.agentrag.services import document_service
+from src.agentrag.ingestion.stores import elasticsearch_store
 
 pytestmark = pytest.mark.needs_postgres
 
@@ -18,11 +17,12 @@ async def two_notebooks(db, monkeypatch):
     """`shared` is linked to notebooks a and b, `only_a` to a."""
     purged: list[str] = []
 
-    async def _purge(refs):
-        purged.extend(r.title for r in refs)
+    class _Store:
+        async def delete_document(self, title, **_kw):
+            purged.append(title)
+            return {}
 
-    monkeypatch.setattr(document_service, "search_index_answers", AsyncMock(return_value=True))
-    monkeypatch.setattr(document_service, "purge_document_artifacts", _purge)
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Store)
     ids = {k: uuid.uuid4() for k in ("a", "b", "shared", "only_a")}
     async with db() as s:
         project = Project(name="p")

@@ -41,7 +41,7 @@ export function useSourceChat(sourceId: string) {
           else if (data.type === 'ai') answer.add(data.content || '')
           // The sources, for the [n] in the text, come after it, with the follow-up questions.
           else if (data.type === 'context') answer.complete({ citations: data.citations, follow_ups: data.follow_ups })
-          else if (data.type === 'error') throw new Error(data.message || 'stream error')
+          else if (data.type === 'error') throw new Error(data.message)
         }
         if (done) return
       }

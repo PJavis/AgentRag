@@ -228,7 +228,7 @@ export function useConversations<Session extends BaseChatSession>(
           update({ answer, step: 'finalizing', ended: true })
         },
       })
-      if (!complete) throw new Error('stream error')
+      if (!complete) throw new Error() // it just ended, without a reason
     } catch (err: unknown) {
       if (complete) {
         console.warn('no follow-up questions:', err)

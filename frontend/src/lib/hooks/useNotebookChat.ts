@@ -110,7 +110,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
         } else if (eventName === 'error') {
           // Backend emits {"message": ...}; older paths use {"detail": ...}.
           // Read on: at the end of the stream the server has saved the text.
-          failure = String(data.message || data.detail || 'stream error')
+          failure = String(data.message || data.detail || '')
         }
       }
     }

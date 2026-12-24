@@ -152,6 +152,13 @@ it('keeps a question that did not get through, with Retry', async () => {
   expect(onScreen(chat)).toEqual(['Q: q', 'A:  !apiErrors.failedToSendMessage'])
 })
 
+it('has a text for the reader when the server gives no reason', async () => {
+  const { result: chat } = await open()
+  await (await ask(chat, 'q')).send({ type: 'error', message: '' })
+  await waitFor(() => expect(isRunning(chat)).toBe(false))
+  expect(onScreen(chat)).toEqual(['Q: q', 'A:  !apiErrors.genericError'])
+})
+
 it('opens the next conversation when the open one is deleted', async () => {
   const { result: chat } = await open()
   // The list is loaded again, but not at once.

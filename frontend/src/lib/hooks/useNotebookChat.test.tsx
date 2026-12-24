@@ -234,7 +234,17 @@ describe('an answer that breaks off', () => {
     await stream.send('token', { text: 'part' })
     await stream.end()
     await waitFor(() => expect(chat.current.isSending).toBe(false))
-    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !stream error'])
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !apiErrors.genericError'])
+  })
+
+  it('has a text for the reader when the server gives no reason', async () => {
+    const chat = await open()
+    const stream = await ask(chat, 'new question')
+    await stream.send('token', { text: 'part' })
+    await stream.send('error', { message: '' })
+    await stream.end()
+    await waitFor(() => expect(chat.current.isSending).toBe(false))
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !apiErrors.genericError'])
   })
 
   it('is recognized when the connection is lost', async () => {
@@ -272,7 +282,7 @@ describe('an answer that breaks off', () => {
     await (await ask(chat, 'new question')).end()
     await waitFor(() => expect(chat.current.isSending).toBe(false))
     expect(chatApi.sendMessage).not.toHaveBeenCalled()
-    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !stream error'])
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !apiErrors.failedToSendMessage'])
   })
 
   it('gives way to the same question when that is asked again', async () => {

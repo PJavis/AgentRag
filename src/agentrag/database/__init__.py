@@ -2,7 +2,8 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 from src.agentrag.config import settings
 
 # Engine async
-engine = create_async_engine(settings.DATABASE_URL, echo=False)
+# pre_ping: after a restart of the database the pool still holds the old connections.
+engine = create_async_engine(settings.DATABASE_URL, echo=False, pool_pre_ping=True)
 
 # Session factory
 AsyncSessionLocal = async_sessionmaker(

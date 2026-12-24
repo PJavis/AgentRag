@@ -134,6 +134,8 @@ it, run the `python` ones in the project folder with `uv run` in front.
   correction is there.
 - For up to five minutes a chat could lack its newest question and answer, on the page and in what the
   model was given.
+- The editor of a transformation opened a text of up to five minutes ago, and saving it removed what
+  somebody else had changed since.
 - A link that was opened without a session ended on the list of notebooks. With `AUTH_ENABLED=false`
   that was every link, and the activity page could not be opened at all.
 - Whoever signed in after somebody else in the same tab saw that person's questions on the activity

@@ -40,9 +40,9 @@ async def close_shared_es_client() -> None:
 
 
 def with_id(field: str, ids: list[str]) -> dict[str, Any]:
-    """Query for the entries that have one of `ids`. In an index that was made by
-    scripts/migrate_structmem_indices.py the ids are text, cut into words; the whole
-    id is in a keyword field below."""
+    """Query for the entries that have one of `ids`. In an index that
+    scripts/migrate_structmem_indices.py made before 2026-12-24 the ids are text, cut into
+    words; the whole id is in a keyword field below."""
     whole = f"{field}.keyword"
     return {"bool": {"should": [
         {"terms": {whole: ids}},
@@ -890,7 +890,7 @@ class ElasticsearchStore:
         size = top_k or settings.RETRIEVAL_TOP_K
         filters: list[dict[str, Any]] = [{"term": {"kind": "entry"}}]
         if group_ids:
-            filters.append({"terms": {"group_id": group_ids}})
+            filters.append(with_id("group_id", group_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {
@@ -947,7 +947,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            {"term": {"group_id": group_id}},
+                            with_id("group_id", [group_id]),
                             {"terms": {"chunk_position": chunk_positions}},
                         ]
                     }
@@ -973,7 +973,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            {"term": {"group_id": group_id}},
+                            with_id("group_id", [group_id]),
                             {"term": {"consolidated": False}},
                         ]
                     }
@@ -1080,7 +1080,7 @@ class ElasticsearchStore:
         size = top_k or max(settings.RETRIEVAL_TOP_K // 2, 3)
         filters: list[dict[str, Any]] = [{"term": {"kind": "synthesis"}}]
         if group_ids:
-            filters.append({"terms": {"group_id": group_ids}})
+            filters.append(with_id("group_id", group_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {

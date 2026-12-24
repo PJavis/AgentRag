@@ -9,14 +9,16 @@ from types import SimpleNamespace
 from elasticsearch import ApiError, BadRequestError
 
 
-def _matches(row: dict, query: dict, as_text: bool = False) -> bool:
+def _matches(row: dict, query: dict | list, as_text: bool = False) -> bool:
+    if isinstance(query, list):
+        return all(_matches(row, q, as_text) for q in query)
     (kind, what), = query.items()
     if kind == "bool":
         should = what.get("should")
-        return (all(_matches(row, q, as_text) for q in what.get("filter", []))
+        return (_matches(row, [*what.get("filter", []), *what.get("must", [])], as_text)
                 and not any(_matches(row, q, as_text) for q in what.get("must_not", []))
                 and (not should or any(_matches(row, q, as_text) for q in should)))
-    if kind == "match_all":
+    if kind in ("match_all", "match"):
         return True
     field = what["field"] if kind == "exists" else next(iter(what))
     name = field.removesuffix(".keyword")
@@ -25,9 +27,10 @@ def _matches(row: dict, query: dict, as_text: bool = False) -> bool:
         value = None  # there is no such field
     if kind == "exists":
         return value is not None
-    if as_text and field == name:
-        return False  # a text is cut into words, and none of them is the id
-    return value in what[field] if kind == "terms" else value == what[field]
+    wanted = what[field] if kind == "terms" else [what[field]]
+    if as_text and field == name and isinstance(value, str):
+        return any(word in wanted for word in re.findall(r"\w+", value.lower()))  # a text is cut into words
+    return value in wanted
 
 
 class SearchIndex:
@@ -53,8 +56,14 @@ class SearchIndex:
         there = index in self.as_text or fields == "document_title.keyword"
         return {index: {"mappings": {fields: {}} if there else {}}}
 
-    async def search(self, *, index, aggs, query=None, **_kw):
-        """The one aggregation that purge_orphan_segments.py sends."""
+    async def search(self, *, index, aggs=None, query=None, knn=None, body=None, **_kw):
+        """Without a ranking. Of aggregations it knows the one of purge_orphan_segments.py."""
+        if aggs is None:
+            knn = knn or (body or {}).get("knn")
+            query = knn["filter"] if knn else query or body["query"]
+            return {"hits": {"hits": [{"_id": str(n), "_score": 1.0, "_source": row}
+                                      for n, row in enumerate(self.rows[index])
+                                      if _matches(row, query, index in self.as_text)]}}
         field = aggs["docs"]["composite"]["sources"][0]["id"]["terms"]["field"]
         if index in self.as_text and not field.endswith(".keyword"):
             raise BadRequestError(f"Fielddata is disabled on [{field}]", SimpleNamespace(status=400), {})
@@ -70,8 +79,9 @@ class SearchIndex:
     async def close(self) -> None:
         pass
 
-    async def count(self, *, index, query):
-        return {"count": sum(_matches(row, query) for row in self.rows[index])}
+    async def count(self, *, index, query=None, body=None):
+        query = query or body["query"]
+        return {"count": sum(_matches(row, query, index in self.as_text) for row in self.rows[index])}
 
     async def update_by_query(self, *, index, body=None, query=None, script=None, **_kw):
         script = script or body["script"]

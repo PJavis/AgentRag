@@ -25,6 +25,7 @@ from openai import AsyncOpenAI
 
 from src.agentrag.config import settings
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
+from src.agentrag.ingestion.stores.elasticsearch_store import with_id
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,43 @@ Rules:
 - Do not output anything outside the JSON"""
 
 
+async def create_memory_index(es: AsyncElasticsearch, index: str, dims: int) -> None:
+    """Does nothing when it is there."""
+    if await es.indices.exists(index=index):
+        return
+    mapping = {
+        "mappings": {
+            "properties": {
+                "kind": {"type": "keyword"},
+                "conversation_id": {"type": "keyword"},
+                "content": {"type": "text"},
+                "confidence": {"type": "keyword"},
+                "embedding": {
+                    "type": "dense_vector",
+                    "dims": dims,
+                    "index": True,
+                    "similarity": "cosine",
+                },
+                # Entry-only.
+                "turn_id": {"type": "keyword"},
+                "turn_timestamp": {"type": "date"},
+                "entry_type": {"type": "keyword"},
+                "subject": {"type": "keyword"},
+                "source_entity": {"type": "keyword"},
+                "target_entity": {"type": "keyword"},
+                "relation_type": {"type": "keyword"},
+                "consolidated": {"type": "boolean"},
+                # Synthesis-only.
+                "hypothesis_type": {"type": "keyword"},
+                "supporting_entry_ids": {"type": "keyword"},
+                "reasoning": {"type": "text"},
+                "created_at": {"type": "date"},
+            }
+        }
+    }
+    await es.indices.create(index=index, body=mapping)
+
+
 class ChatMemoryService:
     """
     Dual-perspective memory extraction + semantic retrieval cho chat history.
@@ -122,41 +160,9 @@ class ChatMemoryService:
     # ── ES index management ──────────────────────────────────────────────────
 
     async def _ensure_indices(self, dims: int) -> None:
-        if self._index_ready:
-            return
-        mapping = {
-            "mappings": {
-                "properties": {
-                    "kind": {"type": "keyword"},
-                    "conversation_id": {"type": "keyword"},
-                    "content": {"type": "text"},
-                    "confidence": {"type": "keyword"},
-                    "embedding": {
-                        "type": "dense_vector",
-                        "dims": dims,
-                        "index": True,
-                        "similarity": "cosine",
-                    },
-                    # Entry-only.
-                    "turn_id": {"type": "keyword"},
-                    "turn_timestamp": {"type": "date"},
-                    "entry_type": {"type": "keyword"},
-                    "subject": {"type": "keyword"},
-                    "source_entity": {"type": "keyword"},
-                    "target_entity": {"type": "keyword"},
-                    "relation_type": {"type": "keyword"},
-                    "consolidated": {"type": "boolean"},
-                    # Synthesis-only.
-                    "hypothesis_type": {"type": "keyword"},
-                    "supporting_entry_ids": {"type": "keyword"},
-                    "reasoning": {"type": "text"},
-                    "created_at": {"type": "date"},
-                }
-            }
-        }
-        if not await self._es.indices.exists(index=self._index):
-            await self._es.indices.create(index=self._index, body=mapping)
-        self._index_ready = True
+        if not self._index_ready:
+            await create_memory_index(self._es, self._index, dims)
+            self._index_ready = True
 
     # ── LLM helper ───────────────────────────────────────────────────────────
 
@@ -273,7 +279,7 @@ class ChatMemoryService:
                         "filter": {
                             "bool": {
                                 "must": [
-                                    {"term": {"conversation_id": conversation_id}},
+                                    with_id("conversation_id", [conversation_id]),
                                     {"term": {"kind": "entry"}},
                                 ]
                             }
@@ -304,7 +310,7 @@ class ChatMemoryService:
                         "filter": {
                             "bool": {
                                 "must": [
-                                    {"term": {"conversation_id": conversation_id}},
+                                    with_id("conversation_id", [conversation_id]),
                                     {"term": {"kind": "synthesis"}},
                                 ]
                             }
@@ -341,7 +347,7 @@ class ChatMemoryService:
                         "bool": {
                             "must": [
                                 {"term": {"kind": "entry"}},
-                                {"term": {"conversation_id": conversation_id}},
+                                with_id("conversation_id", [conversation_id]),
                                 {"term": {"consolidated": False}},
                             ]
                         }
@@ -366,7 +372,7 @@ class ChatMemoryService:
                         "bool": {
                             "must": [
                                 {"term": {"kind": "entry"}},
-                                {"term": {"conversation_id": conversation_id}},
+                                with_id("conversation_id", [conversation_id]),
                                 {"term": {"consolidated": False}},
                             ]
                         }
@@ -398,7 +404,7 @@ class ChatMemoryService:
                             "bool": {
                                 "must": [
                                     {"term": {"kind": "entry"}},
-                                    {"term": {"conversation_id": conversation_id}},
+                                    with_id("conversation_id", [conversation_id]),
                                 ]
                             }
                         },

@@ -29,7 +29,9 @@ import sys
 from elasticsearch import AsyncElasticsearch
 from elasticsearch import NotFoundError as ESNotFoundError
 
+from src.agentrag.chat.structmem import create_memory_index
 from src.agentrag.config import settings
+from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore, close_shared_es_client
 
 LEGACY_DOC = [
     ("agentrag_entries", "entry"),
@@ -51,6 +53,17 @@ async def _count(es: AsyncElasticsearch, index: str) -> int:
         return 0
 
 
+async def _create_target(es: AsyncElasticsearch, source: str, target: str) -> None:
+    """As the app does it. Of an index that `_reindex` makes, Elasticsearch guesses the
+    fields: the ids are text there, cut into words."""
+    store = ElasticsearchStore()
+    dims = await store._get_index_embedding_dims(source)
+    if target == TARGET_DOC:
+        await store._ensure_memory_doc_index(dims)
+    else:
+        await create_memory_index(es, target, dims)
+
+
 async def _reindex_with_kind(
     es: AsyncElasticsearch, source: str, target: str, kind: str, dry_run: bool
 ) -> int:
@@ -61,6 +74,7 @@ async def _reindex_with_kind(
     print(f"  {source:30s} → {target}: {count} docs (kind={kind})")
     if dry_run:
         return count
+    await _create_target(es, source, target)
     body = {
         "source": {"index": source},
         "dest": {"index": target},
@@ -107,6 +121,7 @@ async def main() -> int:
             print("\nDone. Verify counts on the unified indices, then re-run with --drop-legacy when satisfied.")
     finally:
         await es.close()
+        await close_shared_es_client()
     return 0
 
 

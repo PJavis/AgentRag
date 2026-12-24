@@ -8,6 +8,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
 from cachetools import TTLCache
@@ -293,6 +294,47 @@ def _summary_section_to_markdown(sec: dict) -> str:
         if isinstance(kp, str) and kp.strip():
             out.append(f"- {kp.strip().lstrip('-•* ').strip()}")
     return "\n".join(out)
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def _summary_stream(document_title: str) -> AsyncGenerator[str, None]:
+    """A summary of the whole document, section by section, in the frames of an
+    agent's chat_stream. The title waits for the first section: when there is none
+    this raises, and nothing has been said that the agent's answer would follow."""
+    from src.agentrag.generation.summary_service import SummaryService
+
+    total = done = 0
+    yield _sse("status", {"step": "summary", "message": "Đang tóm tắt toàn văn tài liệu…"})
+    try:
+        async with aclosing(SummaryService().iter_sections(document_title)) as sections:
+            async for kind, payload in sections:
+                if kind == "meta":
+                    total = payload.get("total", 0)
+                    yield _sse("status", {"step": "summary", "total": total, "done": 0,
+                                          "message": f"Tóm tắt {total} phần…"})
+                    continue
+                md = _summary_section_to_markdown(payload)
+                if not done:
+                    md = f"# Tóm tắt chi tiết: {document_title}\n{md}"
+                done += 1
+                for i in range(0, len(md), 400):
+                    yield _sse("token", {"text": md[i:i + 400]})
+                yield _sse("status", {"step": "summary", "total": total, "done": done,
+                                      "message": f"Đã tóm tắt {done}/{total} phần"})
+        if not done:
+            raise RuntimeError("no part of the document could be summarized")
+    except Exception as exc:
+        if not done:
+            raise
+        logger.exception("the summary broke off after %d of %d parts", done, total)
+        yield _sse("error", {"message": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        return
+    yield _sse("done", {
+        "reasoning_path": "summary_mapreduce", "citations": [], "metadata": {"batches": total},
+    })
 
 
 def _summary_full_to_markdown(full: dict) -> str:
@@ -721,11 +763,10 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
 
 @notebook_router.post("/execute-stream")
 async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
-    """SSE variant of /chat/execute. Emits `event: token` chunks for the
-    semantic answer path; falls back to a single `event: done` for the summary
-    path (which is already fast and produces one structured block)."""
+    """SSE variant of /chat/execute: `status` and `token` events, then `done` or
+    `error`. A summary of a single document is written from all of it, section by
+    section; everything else is answered by the agent."""
     import logging
-    import json as _json
     _log = logging.getLogger(__name__)
 
     store = ConversationStore()
@@ -762,9 +803,6 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: verbosity intent detection failed")
 
-    def _sse(event: str, data: dict) -> str:
-        return f"event: {event}\ndata: {_json.dumps(data, ensure_ascii=False)}\n\n"
-
     async def event_generator():
         try:
             # Whole-document summary → map-reduce over the ENTIRE doc (covers
@@ -774,44 +812,13 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # store applies the turn's id scope to that read.
             from src.agentrag.retrieval.context import set_document_scope as _set_scope
             _set_scope(turn_scope)
-            _summary_doc = _summary_title
-            if _is_summary_request(body.message) and _summary_doc:
+            if _is_summary_request(body.message) and _summary_title:
                 try:
-                    from src.agentrag.generation.summary_service import SummaryService
-
-                    svc = SummaryService()
-                    header = f"# Tóm tắt chi tiết: {_summary_doc}\n"
-                    collected: list[str] = [header]
-                    yield _sse("status", {"step": "summary", "message": "Đang tóm tắt toàn văn tài liệu…"})
-                    yield _sse("token", {"text": header})
-                    total = 0
-                    done = 0
-                    async for kind, payload in svc.iter_sections(_summary_doc):
-                        if kind == "meta":
-                            total = payload.get("total", 0)
-                            yield _sse("status", {"step": "summary", "total": total, "done": 0,
-                                                  "message": f"Tóm tắt {total} phần…"})
-                            continue
-                        done += 1
-                        md = _summary_section_to_markdown(payload)
-                        collected.append(md)
-                        for i in range(0, len(md), 400):
-                            yield _sse("token", {"text": md[i:i + 400]})
-                        yield _sse("status", {"step": "summary", "total": total, "done": done,
-                                              "message": f"Đã tóm tắt {done}/{total} phần"})
-                    full_md = "\n".join(collected).strip()
-                    try:
-                        await store.append_message(
-                            body.session_id, role="assistant", content=full_md,
-                            extra_metadata={"reasoning_path": "summary_mapreduce", "batches": total},
-                        )
-                    except Exception:
-                        _log.exception("execute_chat_stream: append map-reduce summary failed")
-                    yield _sse("done", {
-                        "reasoning_path": "summary_mapreduce",
-                        "citations": [],
-                        "answer_length": len(full_md),
-                    })
+                    async with aclosing(save_streamed_turn(
+                        _summary_stream(_summary_title), store, body.session_id, body.message, remember=False
+                    )) as turn:
+                        async for frame in turn:
+                            yield frame
                     return
                 except Exception:
                     _log.exception("execute_chat_stream: map-reduce summary failed; falling back to agent")

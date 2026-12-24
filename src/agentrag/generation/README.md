@@ -129,6 +129,7 @@ map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1
   thay vào đó bold inline; `_summarize_section` vẫn `result.get("important_terms", [])` nhưng thường rỗng.
 - **`iter_sections` yield theo page order, không theo thứ tự hoàn thành**: tất cả batch chạy song song
   (`create_task`) nhưng `await` lần lượt theo index → section đầu phải xong trước khi stream section sau.
+  Đóng generator giữa chừng (người đọc rời đi) thì các batch còn lại bị huỷ.
 - **Không có Protocol / container override**: test phải patch `ElasticsearchStore` / `LLMGateway`
   ở module path của service, không inject qua `container.override(...)`.
 - **LLM trả JSON, không markdown fence**: mọi system prompt kết thúc bằng "Return ONLY JSON, no markdown

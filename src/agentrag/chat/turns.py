@@ -95,6 +95,7 @@ async def save_streamed_turn(
     *,
     metadata: dict[str, Any] | None = None,
     suggest: bool = False,
+    remember: bool = True,
 ) -> AsyncGenerator[str, None]:
     """Pass an agent's chat_stream on to the reader and save the turn it carries.
 
@@ -118,6 +119,7 @@ async def save_streamed_turn(
                     timings_ms=done.get("timings_ms") or {},
                     extra_metadata={
                         **(metadata or {}),
+                        **(done.get("metadata") or {}),
                         "reasoning_path": done.get("reasoning_path") or "semantic",
                         "langfuse_trace_id": done.get("langfuse_trace_id"),
                     },
@@ -159,7 +161,8 @@ async def save_streamed_turn(
         await attach_follow_ups(
             store, conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
         )
-    await record_turn_memory(conversation_id, question, answer)
+    if remember:
+        await record_turn_memory(conversation_id, question, answer)
 
 
 async def _suggest(question: str, answer: str, citations: list[dict[str, Any]]) -> list[str]:

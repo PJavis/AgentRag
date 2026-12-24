@@ -83,6 +83,7 @@ Inbound the adapter calls into:
 5. Verbosity intent: `_is_verbose_followup()` / `_is_summary_request()` can force
    the agent's DETAILED path; whole-doc summaries route to
    `SummaryService.iter_sections()` (map-reduce over every page, streamed live).
+   When not one section comes out of it, the agent answers.
 6. Scope isolation: `retrieval.context.set_document_scope(...)` restricts
    retrieval to the notebook's documents, to the ticked ones (`source_ids`) or
    to all but the un-ticked ones (`excluded_source_ids`, what the web app sends) —

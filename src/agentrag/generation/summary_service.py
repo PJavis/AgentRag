@@ -343,16 +343,21 @@ class SummaryService:
                 return await self._summarize_batch(document_title, batch)
 
         tasks = [asyncio.create_task(run(b)) for b in batches]
-        yield ("meta", {"total": len(tasks)})
-        # Await in page order; concurrency is already in flight via create_task.
-        for idx, task in enumerate(tasks):
-            try:
-                sec = await task
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("summary section %d failed: %s", idx, exc)
-                continue
-            if sec and (sec.get("summary") or sec.get("key_points")):
-                yield ("section", sec)
+        try:
+            yield ("meta", {"total": len(tasks)})
+            # Await in page order; concurrency is already in flight via create_task.
+            for idx, task in enumerate(tasks):
+                try:
+                    sec = await task
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("summary section %d failed: %s", idx, exc)
+                    continue
+                if sec and (sec.get("summary") or sec.get("key_points")):
+                    yield ("section", sec)
+        finally:
+            # The reader left: the parts that are still missing are for nobody.
+            for task in tasks:
+                task.cancel()
 
     @staticmethod
     def _batch_chunks(

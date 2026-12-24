@@ -36,6 +36,12 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
                 # Retry từng text riêng lẻ sau khi truncate.
                 return await self._embed_one_by_one(texts)
             raise
+        except openai.APIConnectionError as exc:
+            # The card of the document shows this. The address without its password.
+            url = self.client.base_url
+            raise ConnectionError(
+                f"The embedding server {url.scheme}://{url.netloc.decode()} cannot be reached ({exc})"
+            ) from exc
         except openai.InternalServerError as exc:
             message = str(exc)
             if "unsupported value: NaN" in message and self._is_ollama():

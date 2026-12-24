@@ -100,6 +100,13 @@ async def upload_ingest(
     )
 
 
+async def interrupted_uploads(ctx: dict) -> int:
+    """Cron job: uploads whose ingest was killed become "failed", which offers Retry."""
+    from src.agentrag.ingestion.upload_jobs import fail_interrupted_uploads
+
+    return await fail_interrupted_uploads()
+
+
 async def consolidate(
     ctx: dict,
     *,

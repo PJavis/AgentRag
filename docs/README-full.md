@@ -1178,6 +1178,7 @@ python scaler.py
 | `upload_ingest` | Upload từ UI (`POST /sources`) | Parse → chunk → embed → index một tài liệu |
 | `vision_extract` | Tài liệu có ảnh (VISION_INGEST_MODE=async) | Mô tả ảnh bằng Vision LLM → thêm segment |
 | `enrich_segments` | Sau upload khi bật Contextual Retrieval / RAPTOR | Bổ sung ngữ cảnh cho chunk, viết lại tại chỗ |
+| `interrupted_uploads` | Cron, mỗi 10 phút | Upload bị ngắt giữa chừng → `failed`, để UI hiện Retry |
 
 ### Auto-scaler logic
 

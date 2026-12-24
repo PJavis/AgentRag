@@ -1,0 +1,212 @@
+"""An upload whose ingest was killed does not stay "processing" for ever.
+
+The api was restarted while it read the file, or a big PDF killed the worker twice. Nobody
+marked the source as failed, and the web app offers Retry only for a failed one.
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from contextlib import AsyncExitStack
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import func, update
+
+import main
+from src.agentrag.config import settings
+from src.agentrag.database.models import Document, Project
+from src.agentrag.ingestion import pipeline, upload_jobs
+from src.agentrag.ingestion.ingest_lock import ingest_lock
+from src.agentrag.ingestion.upload_jobs import fail_interrupted_uploads, run_upload_ingest, upload_job_id
+from src.agentrag.services.document_service import delete_document
+from src.agentrag.worker import pool
+from src.agentrag.worker.settings import WorkerSettings
+from tests.adapter.test_failed_uploads import ui  # noqa: F401
+from tests.services.test_documents_without_passages import _Queue
+from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
+
+pytestmark = pytest.mark.needs_postgres
+
+TEXT = "Liều tối đa của metformin khi eGFR 30 đến 45 là 1000 mg mỗi ngày, chia hai lần sau ăn."
+
+
+@pytest.fixture
+def queue(monkeypatch) -> _Queue:
+    """The job queue, with a worker that is alive."""
+    class _WithWorker(_Queue):
+        async def exists(self, _key):
+            return 1
+
+    jobs = _WithWorker()
+    monkeypatch.setattr(pool, "_pool", jobs)
+    monkeypatch.setattr(pipeline, "get_pool", lambda: jobs)
+    return jobs
+
+
+async def _unchanged_for(db, document_id, minutes: float) -> None:
+    async with db() as s:
+        await s.execute(update(Document).where(Document.id == uuid.UUID(str(document_id))).values(
+            updated_at=func.now() - timedelta(minutes=minutes)))
+        await s.commit()
+
+
+async def _document(db, status: str = "pending", minutes: float = 11) -> Document:
+    async with db() as s:
+        project = Project(name="p")
+        s.add(project)
+        await s.flush()
+        doc_id = uuid.uuid4()
+        doc = Document(id=doc_id, project_id=project.id, title="Phác đồ", source_type="md",
+                       source_id=f"{doc_id}/phac-do.md", content_hash="h", graph_status=status)
+        s.add(doc)
+        await s.commit()
+    await _unchanged_for(db, doc_id, minutes)
+    return doc
+
+
+async def _state(db, document_id) -> tuple[str, str | None]:
+    async with db() as s:
+        doc = await s.get(Document, uuid.UUID(str(document_id)))
+    return doc.graph_status, doc.graph_last_error
+
+
+@pytest.mark.parametrize("killed", ["while it waited", "while it was read"])
+async def test_an_upload_nobody_works_on_is_failed_and_can_be_retried(ui, db, queue, monkeypatch, killed):  # noqa: F811
+    monkeypatch.setattr(settings, "UPLOAD_INGEST_VIA_WORKER", True)
+    async with ui:
+        sent = await ui.post("/sources", files={"file": ("a.md", f"{TEXT} {uuid.uuid4()}".encode())}, data={"type": "upload"})
+        source = sent.json()["id"]
+        queue.waiting.clear()  # the queue gives a job up after the second time
+        if killed == "while it was read":
+            await pipeline._mark_ingest_progress(f"{source}/a.md", 3, 40)
+        await _unchanged_for(db, source, 11)
+
+        await fail_interrupted_uploads()
+
+        status = (await ui.get(f"/sources/{source}/status")).json()
+        assert (status["status"], "interrupted" in status["message"]) == ("failed", True)
+        await ui.post(f"/sources/{source}/retry")
+        await queue.run("upload_ingest")
+        assert (await ui.get(f"/sources/{source}/status")).json()["status"] == "completed"
+
+
+@pytest.mark.parametrize("why", ["it changed a minute ago", "its job is in the queue", "somebody reads it"])
+async def test_an_upload_somebody_works_on_is_left_alone(db, queue, why):
+    doc = await _document(db, minutes=1 if why == "it changed a minute ago" else 11)
+    async with AsyncExitStack() as stack:
+        if why == "its job is in the queue":
+            await queue.enqueue_job("upload_ingest", _job_id=upload_job_id(doc.id))
+        if why == "somebody reads it":
+            await stack.enter_async_context(ingest_lock(doc.source_id))
+        await fail_interrupted_uploads()
+        assert await _state(db, doc.id) == ("pending", None)
+
+
+@pytest.mark.parametrize("status", ["searchable", "enriching", "done", "done_partial"])
+async def test_a_document_that_can_be_searched_is_left_alone(db, queue, status):
+    doc = await _document(db, status)
+    await fail_interrupted_uploads()
+    assert await _state(db, doc.id) == (status, None)
+
+
+async def test_nothing_is_marked_when_the_queue_cannot_be_asked(db, queue, monkeypatch):
+    class _Down:
+        async def zscore(self, *_a):
+            raise ConnectionError("redis is down")
+
+    doc = await _document(db)
+    monkeypatch.setattr(pool, "_pool", _Down())
+    with pytest.raises(ConnectionError):
+        await fail_interrupted_uploads()
+    assert await _state(db, doc.id) == ("pending", None)
+
+
+async def test_a_folder_ingest_that_is_still_indexing_is_left_alone(db, ingest, queue, monkeypatch):  # noqa: F811
+    """The summaries of a book take longer than ten minutes, and its row does not change meanwhile."""
+    seen = []
+
+    class _Slow(FakeES):
+        async def index_segments(self, chunks, title, document_id=None):
+            await _unchanged_for(db, document_id, 60)
+            await fail_interrupted_uploads()
+            seen.append(await _state(db, document_id))
+            await super().index_segments(chunks, title, document_id)
+
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Slow)
+    report = await ingest(ingest.new)
+    assert (report["status"], seen) == ("ingested", [("pending", None)])
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_an_upload_that_waits_for_its_turn_is_left_alone(db, ingest, queue, monkeypatch, tmp_path, deleted):  # noqa: F811
+    """Without a worker, the api reads two uploads of a user at a time."""
+    read = []
+
+    class _Reads(_Embedder):
+        async def embed(self, texts):
+            read.extend(texts)
+            return await super().embed(texts)
+
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Reads())
+    monkeypatch.setattr(upload_jobs, "INTERRUPTED_AFTER", timedelta(seconds=1))
+    doc = await _document(db, minutes=0)
+    staged = tmp_path / "upload_1" / doc.source_id
+    staged.parent.mkdir(parents=True)
+    staged.write_text(TEXT, encoding="utf-8")
+    places = asyncio.Semaphore(1)
+    await places.acquire()
+    waiting = asyncio.create_task(run_upload_ingest(
+        str(staged), "anonymous", [], None, skeleton_id=str(doc.id), semaphore=places))
+
+    for _ in range(5):
+        await asyncio.sleep(0.4)
+        await fail_interrupted_uploads()
+    assert await _state(db, doc.id) == ("pending", None)
+
+    if deleted:
+        await delete_document(doc.id)
+    places.release()
+    assert await waiting == (None if deleted else str(doc.id))
+    assert read == ([] if deleted else [TEXT])
+    assert not places.locked()  # the place is free for the next one
+
+
+async def test_the_api_looks_for_them_as_long_as_it_runs(monkeypatch):
+    """What a restart has cut off is not ten minutes old at that moment, and there may be
+    no worker to look later. The api starts without waiting for it and in spite of it."""
+    looked = []
+
+    async def _look():
+        looked.append(1)
+        if len(looked) == 1:
+            raise ConnectionError("redis is down")
+
+    async def _nothing(*_a):
+        pass
+
+    monkeypatch.setattr(upload_jobs, "fail_interrupted_uploads", _look)
+    monkeypatch.setattr(upload_jobs, "INTERRUPTED_AFTER", timedelta(seconds=0.05))
+    for name in ("check_embedding_dims_at_startup", "init_pool", "create_adapter_tables", "close_pool"):
+        monkeypatch.setattr(main, name, _nothing)
+    for name in ("validate_settings", "init_langfuse", "init_phoenix", "langfuse_flush"):
+        monkeypatch.setattr(main, name, lambda *_a: None)
+    monkeypatch.setattr(main, "mcp", SimpleNamespace(session_manager=SimpleNamespace(run=AsyncExitStack)))
+
+    async with main.lifespan(main.app):
+        assert looked == []
+        await asyncio.sleep(0.3)
+        assert len(looked) > 2
+    await asyncio.sleep(0.1)
+    after = len(looked)
+    await asyncio.sleep(0.2)
+    assert len(looked) == after
+
+
+async def test_the_worker_looks_every_ten_minutes(db, queue):
+    doc = await _document(db)
+    [job] = WorkerSettings.cron_jobs
+    assert job.minute == {0, 10, 20, 30, 40, 50}
+    await job.coroutine({})
+    assert (await _state(db, doc.id))[0] == "failed"

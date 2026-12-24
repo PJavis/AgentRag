@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import tempfile
 import uuid
 from pathlib import Path
@@ -24,7 +25,12 @@ from src.agentrag.ingestion.connectors.folder import (
     SOURCE_TYPE_BY_EXT,
     content_cache_key,
 )
-from src.agentrag.ingestion.upload_jobs import link_to_notebooks, run_upload_ingest
+from src.agentrag.ingestion.upload_jobs import (
+    link_to_notebooks,
+    run_upload_ingest,
+    staging_dir,
+    upload_job_id,
+)
 from src.agentrag.services.document_service import rename_document
 
 router = APIRouter(prefix="/sources")
@@ -300,7 +306,7 @@ async def _enqueue_upload_ingest(
     if not settings.UPLOAD_INGEST_VIA_WORKER:
         return False
     try:
-        from src.agentrag.worker.pool import get_pool
+        from src.agentrag.worker.pool import enqueue_once, get_pool
 
         pool = get_pool()
         # A queue with no consumer accepts the job and the doc sits "pending"
@@ -312,15 +318,19 @@ async def _enqueue_upload_ingest(
                 "no live ARQ worker (%s missing); ingesting upload in-process", _WORKER_HEALTH_KEY
             )
             return False
-        job = await pool.enqueue_job(
-            "upload_ingest",
+        queued = await enqueue_once(
+            pool, "upload_ingest", upload_job_id(skeleton_id),
             file_path=os.path.abspath(dest),
             user_id=user_id,
             notebook_ids=notebook_ids,
             content_hash=content_hash,
             skeleton_id=skeleton_id,
         )
-        return job is not None
+        if not queued:
+            # Its job is still in the queue: the worker was restarted in the middle of
+            # it. It has its own copy of the file.
+            shutil.rmtree(staging_dir(dest, skeleton_id), ignore_errors=True)
+        return True
     except Exception:
         import logging
 

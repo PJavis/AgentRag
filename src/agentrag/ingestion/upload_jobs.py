@@ -19,16 +19,38 @@ import os
 import shutil
 import time
 import uuid
+from collections.abc import AsyncIterator
+from datetime import timedelta
 
-from sqlalchemy import literal, select
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
+from src.agentrag.ingestion.ingest_lock import ingest_lock
+from src.agentrag.worker.pool import get_pool, is_waiting
 
 logger = logging.getLogger(__name__)
+
+#: An upload whose row has not changed for this long is given up, if nobody works on it.
+INTERRUPTED_AFTER = timedelta(minutes=10)
+
+
+def upload_job_id(document_id: uuid.UUID | str) -> str:
+    """One job per upload, and a way to ask the queue for it."""
+    return f"upload_ingest:{document_id}"
+
+
+def staging_dir(file_path: str, document_id: str | None) -> str:
+    """The folder made for this upload, which is removed as a whole after the ingest.
+
+    Layout: <staging root>/<document id>/<filename>. The ingest runs from the root, so
+    source_id is "<document id>/<filename>", the key the skeleton row was created with.
+    Jobs queued before that layout staged the file directly in the root."""
+    parent = os.path.dirname(file_path)
+    return os.path.dirname(parent) if document_id and os.path.basename(parent) == str(document_id) else parent
 
 
 async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str]) -> None:
@@ -97,6 +119,79 @@ async def _mark_failed(doc_id: str | None, error: str) -> None:
         logger.exception("upload ingest: could not mark %s failed", doc_id)
 
 
+async def fail_interrupted_uploads() -> int:
+    """Uploads that nobody works on any more become "failed", which offers Retry.
+
+    The process that read them was killed: the api was restarted, or a big file killed the
+    worker twice and the queue gave it up. Nothing is marked when the queue cannot be asked."""
+    abandoned = (
+        Document.graph_status.in_(("pending", "parsing")),
+        func.coalesce(Document.updated_at, Document.created_at) < func.now() - INTERRUPTED_AFTER,
+    )
+    async with AsyncSessionLocal() as session:
+        rows = (await session.execute(select(Document.id, Document.source_id).where(*abandoned))).all()
+    failed = 0
+    for document_id, source_id in rows:
+        if await is_waiting(get_pool(), upload_job_id(document_id)):
+            continue
+        async with ingest_lock(source_id, wait=False) as free:
+            if not free:
+                continue  # somebody is reading it
+            async with AsyncSessionLocal() as session:
+                marked = await session.execute(
+                    update(Document).where(Document.id == document_id, *abandoned).values(
+                        graph_status="failed",
+                        graph_last_error="The ingest of this file was interrupted, for example by a restart. Please retry.",
+                    )
+                )
+                await session.commit()
+            if marked.rowcount:
+                failed += 1
+                logger.warning("the ingest of document %s was interrupted; marked as failed", document_id)
+    return failed
+
+
+async def watch_uploads() -> None:
+    """For the api, as long as it runs. The worker has a cron job for this, but there may be
+    no worker. Not only at the start: what a restart has cut off is not old enough then."""
+    while True:
+        try:
+            await fail_interrupted_uploads()
+        except Exception as exc:  # noqa: BLE001 — the api must not suffer from it
+            logger.warning("could not look for interrupted uploads: %s", exc)
+        await asyncio.sleep(INTERRUPTED_AFTER.total_seconds())
+
+
+@contextlib.asynccontextmanager
+async def _turn(places: asyncio.Semaphore | None, document_id: str | None) -> AsyncIterator[None]:
+    """Wait for one of the places. That can take longer than INTERRUPTED_AFTER, so the row
+    is touched meanwhile; a lock would cost a connection for every upload that waits."""
+    async def _touch() -> None:
+        while True:
+            await asyncio.sleep(INTERRUPTED_AFTER.total_seconds() / 3)
+            try:
+                async with AsyncSessionLocal() as session:
+                    await session.execute(
+                        update(Document).where(Document.id == uuid.UUID(document_id)).values(updated_at=func.now())
+                    )
+                    await session.commit()
+            except Exception:  # noqa: BLE001 — at worst it is shown as interrupted until its turn
+                logger.warning("upload ingest: could not touch %s", document_id, exc_info=True)
+
+    if places is None:
+        yield
+        return
+    touching = asyncio.create_task(_touch())
+    try:
+        await places.acquire()
+    finally:
+        touching.cancel()
+    try:
+        yield
+    finally:
+        places.release()
+
+
 async def run_upload_ingest(
     file_path: str,
     user_id: str,
@@ -115,13 +210,7 @@ async def run_upload_ingest(
     from src.agentrag.ingestion.pipeline import ingest_folder
     from src.agentrag.observability.activity import record_event
 
-    parent_dir = os.path.dirname(file_path)
-    # New layout: <staging root>/<skeleton id>/<filename>. Ingest from the root
-    # so source_id is "<skeleton id>/<filename>", the key the skeleton row was
-    # created with. Jobs queued before that layout staged the file directly in
-    # the root and still ingest from there.
-    if skeleton_id and os.path.basename(parent_dir) == str(skeleton_id):
-        parent_dir = os.path.dirname(parent_dir)
+    parent_dir = staging_dir(file_path, skeleton_id)
     started = time.perf_counter()
     doc_id: str | None = None
     segment_count: int | None = None
@@ -129,16 +218,16 @@ async def run_upload_ingest(
     cancelled = False
     deleted = False
     try:
-        if skeleton_id and not await _skeleton_exists(skeleton_id):
-            # Deleted while the job sat in the queue: reading it is wasted work.
-            logger.info("upload ingest: skeleton %s deleted before ingest; dropping", skeleton_id)
-            deleted = True
-            return None
-        if not os.path.exists(file_path):
-            error_msg = f"staged upload missing: {file_path}"
-            logger.error("upload ingest: %s (is the staging dir shared with the worker?)", error_msg)
-            return None
-        async with semaphore if semaphore is not None else contextlib.nullcontext():
+        async with _turn(semaphore, skeleton_id):
+            if skeleton_id and not await _skeleton_exists(skeleton_id):
+                # Deleted while it waited: reading it is wasted work.
+                logger.info("upload ingest: skeleton %s deleted before ingest; dropping", skeleton_id)
+                deleted = True
+                return None
+            if not os.path.exists(file_path):
+                error_msg = f"staged upload missing: {file_path}"
+                logger.error("upload ingest: %s (is the staging dir shared with the worker?)", error_msg)
+                return None
             result = await ingest_folder(
                 parent_dir,
                 user_id=user_id,

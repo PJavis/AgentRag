@@ -185,7 +185,9 @@ the orchestrator described:
   request body is not covered.
 - **Ingest is fire-and-forget.** `POST /sources` returns a `pending` skeleton
   before ingestion finishes; the real row is populated in place by the pipeline.
-  Poll `/sources/{id}/status` or subscribe to `/sources/progress/stream`.
+  Poll `/sources/{id}/status` or subscribe to `/sources/progress/stream`. If the
+  process that reads it is killed, the source becomes `failed` some ten minutes
+  later and can be retried (`ingestion.upload_jobs.fail_interrupted_uploads`).
 - **`create_adapter_tables()` uses `Base.metadata.create_all` only** — it never
   runs migrations. Column changes to `adapter_*` tables need an Alembic
   migration (see `migrations/versions/d7e2a4b9c1f0_add_adapter_tables.py` for the

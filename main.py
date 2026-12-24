@@ -1,4 +1,5 @@
 # main.py
+import asyncio
 import os
 import shutil
 import tempfile
@@ -26,6 +27,7 @@ from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
 from src.agentrag.health.providers import collect_provider_health
 from src.agentrag.ingestion.pipeline import ingest_folder
+from src.agentrag.ingestion.upload_jobs import watch_uploads
 from src.agentrag.worker.pool import init_pool, close_pool, get_pool
 from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
 from src.agentrag.agent.factory import get_agent_service
@@ -53,11 +55,13 @@ async def lifespan(app: FastAPI):
     init_phoenix()
     await init_pool(settings.REDIS_URL or "redis://127.0.0.1:6379/0")
     await create_adapter_tables()
+    watching = asyncio.create_task(watch_uploads())
     # A mounted app's lifespan never runs, so FastMCP's session manager has to be
     # started here — without it every /mcp/mcp call failed with
     # "Task group is not initialized".
     async with mcp.session_manager.run():
         yield
+    watching.cancel()
     langfuse_flush()
     await close_pool()
     # Close shared aiohttp-backed clients to silence "Unclosed connector".

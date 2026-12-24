@@ -14,6 +14,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 |---|---|
 | `pipeline.py` | `ingest_folder()` — orchestrator của toàn bộ workflow per-document |
 | `ingest_lock.py` | `ingest_lock(source_id)` — mỗi file chỉ một ingest tại một thời điểm, trên mọi process (Postgres advisory lock) |
+| `upload_jobs.py` | Ingest một upload từ UI (`run_upload_ingest`); tìm upload bị ngắt giữa chừng (`fail_interrupted_uploads`) |
 | `contextualizer.py` | WS1 Contextual Retrieval — sinh 1 câu "situating context" / chunk (file-cached) |
 | `raptor.py` | WS2 RAPTOR — cluster embeddings + summarize đệ quy → summary nodes |
 | `section_tagger.py` | S5 — gán `system_tag` / `specialty_tag` / `canonical_terms` cho chunk |

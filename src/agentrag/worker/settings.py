@@ -9,6 +9,7 @@ Or with uvicorn + worker in separate terminals:
 """
 from __future__ import annotations
 
+from arq import cron
 from arq.connections import RedisSettings
 
 from src.agentrag.common.build_info import log_build_banner
@@ -18,6 +19,7 @@ from src.agentrag.worker.functions import (
     consolidate,
     enrich_segments,
     graph_ingest,
+    interrupted_uploads,
     upload_ingest,
     vision_extract,
 )
@@ -47,6 +49,7 @@ class WorkerSettings:
     functions = [
         graph_ingest, consolidate, chat_memory, vision_extract, upload_ingest, enrich_segments,
     ]
+    cron_jobs = [cron(interrupted_uploads, minute=set(range(0, 60, 10)))]
     on_startup = _on_startup
     redis_settings = RedisSettings.from_dsn(
         app_settings.REDIS_URL or "redis://127.0.0.1:6379/0"

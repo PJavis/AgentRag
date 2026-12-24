@@ -25,6 +25,9 @@ class FakePool:
         assert key == "arq:queue:health-check"
         return 1 if self.worker_alive else 0
 
+    async def delete(self, key):
+        self.jobs.append(("delete", key))
+
     async def enqueue_job(self, name, **kw):
         if self.fail:
             raise ConnectionError("redis down")
@@ -46,12 +49,12 @@ async def test_enqueue_hands_absolute_path_to_worker(pool, tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)
     ok = await sources._enqueue_upload_ingest("stage/x/a.pdf", "u1", ["nb"], "h", "sk")
     assert ok is True
-    [(name, kw)] = pool.jobs
-    assert name == "upload_ingest"
-    assert kw == {
-        "file_path": str(tmp_path / "stage/x/a.pdf"),
+    # Retry comes within the hour in which the result of the failed job is kept, and
+    # the queue refuses an id that has one.
+    assert pool.jobs == [("delete", "arq:result:upload_ingest:sk"), ("upload_ingest", {
+        "_job_id": "upload_ingest:sk", "file_path": str(tmp_path / "stage/x/a.pdf"),
         "user_id": "u1", "notebook_ids": ["nb"], "content_hash": "h", "skeleton_id": "sk",
-    }
+    })]
 
 
 async def test_disabled_flag_means_in_process(pool, monkeypatch):
@@ -68,12 +71,10 @@ async def test_enqueue_failure_falls_back_in_process(monkeypatch):
     assert await sources._enqueue_upload_ingest("a", "u", [], "h", "s") is False
 
 
-async def test_enqueue_returning_none_falls_back(monkeypatch):
-    # ARQ returns None instead of a Job when it refuses the enqueue.
-    class NonePool:
-        async def exists(self, key):
-            return 1
-
+async def test_an_upload_whose_job_still_waits_is_not_read_here_as_well(monkeypatch, tmp_path):
+    # A restarted worker puts the job back in the queue and the source is shown as
+    # failed meanwhile, so people click Retry. ARQ answers None for a known id.
+    class NonePool(FakePool):
         async def enqueue_job(self, name, **kw):
             return None
 
@@ -81,7 +82,14 @@ async def test_enqueue_returning_none_falls_back(monkeypatch):
 
     monkeypatch.setattr(pool_mod, "get_pool", lambda: NonePool())
     monkeypatch.setattr(settings, "UPLOAD_INGEST_VIA_WORKER", True)
-    assert await sources._enqueue_upload_ingest("a", "u", [], "h", "s") is False
+    copies = []
+    for staged in ("upload_1/sk/a.pdf", "upload_2/a.pdf"):
+        copies.append(tmp_path / staged)
+        copies[-1].parent.mkdir(parents=True)
+        copies[-1].write_bytes(b"%PDF")
+        assert await sources._enqueue_upload_ingest(str(copies[-1]), "u", [], "h", "sk") is True
+    # The job has a copy of its own; nobody would remove this one.
+    assert [p.name for p in tmp_path.iterdir()] == []
 
 
 async def test_missing_staged_file_marks_skeleton_failed(monkeypatch, tmp_path):

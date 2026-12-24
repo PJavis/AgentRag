@@ -13,8 +13,8 @@ worker processes. Logic thật nằm ở các module downstream (`graph.*`, `cha
 
 | File | Responsibility |
 |---|---|
-| `functions.py` | 5 ARQ task functions: `graph_ingest`, `vision_extract`, `consolidate`, `chat_memory`, `upload_ingest`. Mỗi hàm `async def name(ctx, *, ...kwargs)`; chỉ build job dataclass + gọi downstream `process_*`. Lazy-imports để worker boot nhanh. |
-| `settings.py` | `WorkerSettings` — class mà `arq` CLI đọc: danh sách `functions`, `redis_settings`, `max_jobs`, `job_timeout`, `keep_result`, `max_tries`. |
+| `functions.py` | 6 ARQ task functions: `graph_ingest`, `vision_extract`, `consolidate`, `chat_memory`, `upload_ingest`, `enrich_segments`, và cron job `interrupted_uploads` (mỗi 10 phút). Mỗi hàm `async def name(ctx, *, ...kwargs)`; chỉ build job dataclass + gọi downstream `process_*`. Lazy-imports để worker boot nhanh. |
+| `settings.py` | `WorkerSettings` — class mà `arq` CLI đọc: danh sách `functions`, `cron_jobs`, `redis_settings`, `max_jobs`, `job_timeout`, `keep_result`, `max_tries`. |
 | `pool.py` | ARQ Redis pool singleton: `init_pool()`, `get_pool()`, `close_pool()`. Dùng bởi API process để enqueue. `enqueue_once()` = enqueue với job id cố định; `is_waiting()` = job đó đang chờ hoặc đang chạy. |
 | `__init__.py` | Rỗng (package marker). |
 
@@ -33,7 +33,7 @@ await close_pool()                             # lifespan shutdown
 
 `get_pool()` raises `RuntimeError` nếu chưa `init_pool()`.
 
-Job chỉ được có một bản (`vision_extract`, `enrich_segments`) thì enqueue qua
+Job chỉ được có một bản (`upload_ingest`, `vision_extract`, `enrich_segments`) thì enqueue qua
 `enqueue_once(pool, function, job_id, ...)`: ARQ từ chối id còn chờ, đang chạy, hoặc còn giữ
 **kết quả** (`keep_result`, 1 giờ); `enqueue_once` xoá kết quả cũ trước để lần Retry không bị nuốt mất.
 
@@ -141,3 +141,12 @@ volume mà api và worker cùng mount; docker-compose share `/app/.cache`), tạ
 rồi worker chạy `ingestion.upload_jobs.run_upload_ingest`: `ingest_folder` → link notebooks →
 activity event → xoá staging dir. File staging bị mất (volume không share) → document chuyển
 `failed` thay vì kẹt `pending`. Enqueue lỗi → fallback BackgroundTask trong api như cũ.
+
+Job id cố định `upload_ingest:<document id>`: mỗi upload chỉ có một job trong queue, và hỏi được
+queue xem job đó còn không.
+
+**Upload bị ngắt giữa chừng** (api restart, worker bị kill 2 lần → ARQ bỏ job): không ai còn đánh dấu
+`failed`, nên document sẽ kẹt `pending`/`parsing`. `upload_jobs.fail_interrupted_uploads()` tìm các dòng
+không đổi quá 10 phút, không có job trong queue, và không ai giữ `ingest_lock` của file đó → `failed`
+kèm lý do, UI hiện Retry. Không hỏi được Redis → không đánh dấu gì. Chạy trong api (lúc khởi động, rồi
+mỗi 10 phút, vì có thể không có worker nào) và trong worker (cron `interrupted_uploads`).

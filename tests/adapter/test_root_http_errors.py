@@ -88,7 +88,7 @@ def chat(db, monkeypatch):
     async def ask(path, body):
         title = str(uuid.uuid4())
         async with AsyncClient(transport=ASGITransport(main.app, raise_app_exceptions=False), base_url="http://t") as c:
-            status = (await c.post(path, json={**body, "conversation_title": title})).status_code
+            status = (await c.post(f"/{path}", json={**body, "conversation_title": title})).status_code
         async with db() as s:
             stored = (await s.execute(select(ChatMessage.content).join(Conversation).where(
                 Conversation.title == title).order_by(ChatMessage.created_at))).scalars().all()
@@ -99,13 +99,13 @@ def chat(db, monkeypatch):
 
 
 @pytest.mark.needs_postgres
-@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("path", ["chat", "chat/stream"])
 async def test_a_question_of_spaces_leaves_no_conversation_behind(chat, path):
     assert await chat(path, {"question": " \n "}) == (422, None)
 
 
 @pytest.mark.needs_postgres
-@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("path", ["chat", "chat/stream"])
 @pytest.mark.parametrize("title", ["", "  "])
 async def test_an_empty_document_title_means_every_document(chat, path, title):
     asked = {"question": " Liều metformin?\n", "document_title": title}

@@ -21,6 +21,7 @@ from src.agentrag.retrieval.context import get_document_scope
 from src.agentrag.services import llm_gateway
 
 QUESTION = "Liều metformin tối đa là bao nhiêu?"
+UNKNOWN = "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.fixture
@@ -150,7 +151,7 @@ async def test_a_source_has_one_list_of_chats_however_its_id_is_written(ui, sour
 
 
 @pytest.mark.needs_postgres
-@pytest.mark.parametrize("unknown", [str(uuid.uuid4()), f"source:{uuid.uuid4()}", "abc"])
+@pytest.mark.parametrize("unknown", [UNKNOWN, f"source:{UNKNOWN}", "abc"])
 async def test_a_source_that_does_not_exist_has_no_chat(ui, source, unknown):
     session = f"/{unknown}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"
     answers = [await ui.post(f"/{unknown}/chat/sessions", json={}), await ui.get(f"/{unknown}/chat/sessions"),

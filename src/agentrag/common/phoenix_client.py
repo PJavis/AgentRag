@@ -39,6 +39,7 @@ def init_phoenix() -> None:
             project_name=settings.PHOENIX_PROJECT,
             endpoint=settings.PHOENIX_COLLECTOR_ENDPOINT,
             auto_instrument=True,  # instruments installed OpenInference libs (openai)
+            batch=True,  # in a thread: otherwise every span is sent in the event loop
         )
         _REGISTERED = True
         log.info("Phoenix tracing enabled → %s", settings.PHOENIX_COLLECTOR_ENDPOINT)

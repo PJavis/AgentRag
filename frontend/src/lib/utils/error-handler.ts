@@ -22,6 +22,7 @@ const ERROR_MAP: Record<string, string> = {
   "Invalid authorization header format": "apiErrors.unauthorized",
   "Missing authorization header": "apiErrors.unauthorized",
   "No answer generated": "apiErrors.noAnswerGenerated",
+  "Rate limit exceeded": "apiErrors.tooManyRequests",
   "The search index does not answer, so nothing was deleted": "apiErrors.searchIndexDown",
 };
 

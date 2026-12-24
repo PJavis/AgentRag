@@ -102,6 +102,7 @@ it.each<[string, () => Promise<Response>, string]>([
   ['the connection is lost', async () => { throw new TypeError('Failed to fetch') }, 'apiErrors.genericError'],
   ['the server gives no reason', async () => new Response('Bad Gateway', { status: 502, statusText: 'Bad Gateway' }), 'apiErrors.genericError'],
   ['the server lists refused fields', async () => new Response('{"detail": [{"loc": ["body"]}]}', { status: 422 }), 'apiErrors.genericError'],
+  ['there were too many requests', async () => new Response('{"detail": "Rate limit exceeded"}', { status: 429 }), 'apiErrors.tooManyRequests'],
   ['the server gives a reason', async () => new Response('{"detail": "Still in use"}', { status: 409 }), 'Still in use'],
 ])('says for a question on the search page when %s', async (_, asked, text) => {
   vi.spyOn(console, 'error').mockImplementation(() => {})

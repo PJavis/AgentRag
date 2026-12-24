@@ -122,6 +122,7 @@ export const frFR = {
     noAnswerGenerated: "Aucune réponse n'a pu être générée",
     genericError: "Une erreur inattendue est survenue",
     searchIndexDown: "L'index de recherche ne répond pas : rien n'a été supprimé. Réessayez dans un instant.",
+    tooManyRequests: "Trop de requêtes en une minute. Patientez un instant, puis réessayez.",
   },
   connectionErrors: {
     apiTitle: "Impossible de se connecter au serveur API",

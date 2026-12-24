@@ -122,6 +122,7 @@ export const zhCN = {
     noAnswerGenerated: "未能生成回答",
     genericError: "发生了意外错误",
     searchIndexDown: "搜索索引没有响应，因此未删除任何内容。请稍后重试。",
+    tooManyRequests: "一分钟内请求过多。请稍后重试。",
   },
   connectionErrors: {
     apiTitle: "无法连接到 API 服务器",

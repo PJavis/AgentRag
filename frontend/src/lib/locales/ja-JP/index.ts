@@ -122,6 +122,7 @@ export const jaJP = {
     noAnswerGenerated: "回答を生成できませんでした",
     genericError: "予期しないエラーが発生しました",
     searchIndexDown: "検索インデックスが応答しないため、何も削除されていません。しばらくしてからもう一度お試しください。",
+    tooManyRequests: "1分間のリクエストが多すぎます。しばらくしてからもう一度お試しください。",
   },
   connectionErrors: {
     apiTitle: "APIサーバーに接続できません",

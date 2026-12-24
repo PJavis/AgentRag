@@ -122,6 +122,7 @@ export const zhTW = {
     noAnswerGenerated: "未能生成回答",
     genericError: "發生了意外錯誤",
     searchIndexDown: "搜尋索引沒有回應，因此未刪除任何內容。請稍後再試。",
+    tooManyRequests: "一分鐘內的請求過多。請稍後再試。",
   },
   connectionErrors: {
     apiTitle: "無法連線到 API 伺服器",

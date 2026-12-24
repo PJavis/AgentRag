@@ -122,6 +122,7 @@ export const ptBR = {
     noAnswerGenerated: "Nenhuma resposta pôde ser gerada",
     genericError: "Ocorreu um erro inesperado",
     searchIndexDown: "O índice de busca não está respondendo, então nada foi excluído. Tente novamente em instantes.",
+    tooManyRequests: "Muitas solicitações em um minuto. Aguarde um momento e tente novamente.",
   },
   connectionErrors: {
     apiTitle: "Não foi possível conectar ao servidor da API",

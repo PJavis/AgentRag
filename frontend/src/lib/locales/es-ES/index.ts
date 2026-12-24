@@ -122,6 +122,7 @@ export const esES = {
     noAnswerGenerated: "No se pudo generar una respuesta",
     genericError: "Ocurrió un error inesperado",
     searchIndexDown: "El índice de búsqueda no responde, así que no se ha eliminado nada. Inténtalo de nuevo en un momento.",
+    tooManyRequests: "Demasiadas solicitudes en un minuto. Espera un momento e inténtalo de nuevo.",
   },
   connectionErrors: {
     apiTitle: "No se puede conectar al servidor API",

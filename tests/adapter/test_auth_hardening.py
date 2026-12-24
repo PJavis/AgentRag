@@ -143,6 +143,22 @@ async def test_login_works_without_valkey():
     assert await rate_limit.login_attempt_allowed("a@x.test") is True
 
 
+async def test_the_pictures_of_a_long_scan_do_not_use_up_the_limit(monkeypatch):
+    """The page of a 150-page scan loads them all at once, and <img> sends no token."""
+    import main
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MIN_DEFAULT", 3)
+    monkeypatch.setattr(rate_limit, "_client", lambda valkey=_Valkey(): valkey)
+    monkeypatch.setattr(rate_limit.time, "time", lambda: 1_000_000.0)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t") as page:
+        for path in ("/on/api/images", "/images"):
+            pictures = [(await page.get(f"{path}/none-{n}.png")).status_code for n in range(10)]
+            assert pictures == [404] * 10
+        others = [(await page.get("/on/api/ontology/none")).status_code for _ in range(4)]
+    assert others == [404] * 3 + [429]
+
+
 @pytest.mark.parametrize("peer,forwarded,expected", [
     ("172.18.0.5", "6.6.6.6, 203.0.113.9", "ip:203.0.113.9"),  # nginx appended the real client
     ("172.18.0.7", "6.6.6.6, 203.0.113.9, 172.18.0.5", "ip:203.0.113.9"),  # nginx, then the frontend

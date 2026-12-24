@@ -198,8 +198,10 @@ services:
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       # Self-hosted Langfuse is on the compose network (observability profile).
       LANGFUSE_HOST: http://langfuse:3000
-      # Whose X-Forwarded-For uvicorn believes (nginx and the frontend, on the
-      # compose network). The rate limit keys on the address it resolves.
+      # Whose X-Forwarded-For uvicorn believes: nginx and the frontend, on the
+      # compose network. Each of them adds the address that asked it at the end, and
+      # uvicorn takes the last one that is not listed here. The rate limit for
+      # requests without a token counts by that address.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12}
     extra_hosts:
       - "host.docker.internal:host-gateway"

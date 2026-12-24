@@ -3,6 +3,7 @@
 We classify endpoints into buckets:
   - "upload"  → POST /api/sources, /api/sources/json   (RATE_LIMIT_UPLOAD_PER_MIN)
   - "default" → everything else                        (RATE_LIMIT_PER_MIN_DEFAULT)
+Pictures and health / config probes are not counted.
 
 Rate limit keys are scoped to the authenticated user (or remote IP for
 unauthenticated public routes). On any Redis error we fail open — better
@@ -95,9 +96,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if not settings.RATE_LIMIT_ENABLED or request.method == "OPTIONS":
             return await call_next(request)
-        # Don't rate-limit health / config probes
+        # Don't rate-limit health / config probes, nor pictures: a page with a long
+        # scan loads more than a minute's worth of them at once.
         path = request.url.path
-        if any(path.endswith(p) for p in ("/health", "/api/config", "/api/auth/status")):
+        if "/api/images/" in path or any(
+            path.endswith(p) for p in ("/health", "/api/config", "/api/auth/status")
+        ):
             return await call_next(request)
 
         bucket = _bucket_for(request)

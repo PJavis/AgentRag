@@ -63,7 +63,7 @@ ingest_folder(folder_path, graph_ingest_mode)
       excel/csv → ExcelParser.parse(mode=EXCEL_INGEST_MODE)
       audio  → AudioParser.parse()            (Whisper)
       markdown → text_file.read_text()
-    ── HybridChunker (search: SEARCH_CHUNK_*) → drop chunk < 80 chars ──
+    ── HybridChunker (search: SEARCH_CHUNK_*) → chunk < 80 chars gộp vào chunk sau (PDF: drop) ──
     ── HybridChunker (graph: STRUCTMEM_CHUNK_*) → chunks_graph (cho StructMem) ──
     ── [TAGGING_ENABLED]            SectionTagger.tag_chunk  → system/specialty/canonical
     ── [CONTEXTUAL_RETRIEVAL_ENABLED] Contextualizer         → chunk["context_text"]
@@ -182,8 +182,10 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
 - **StructMem index hợp nhất**: `entries_index_name` / `synthesis_index_name` chỉ là
   alias trỏ về `STRUCTMEM_INDEX` (`agentrag_memory_doc`); phân biệt entry/synthesis qua
   field `kind` lúc query, không phải index riêng.
-- **Chunk < 80 chars bị drop** ở lớp search (loại heading-only như "## API"). Threshold
-  này chỉ áp cho `chunks_search`, không áp `chunks_graph`.
+- **Chunk < 80 chars không đứng riêng** ở lớp search: nó được gộp vào chunk kế tiếp (chunk cuối thì gộp
+  ngược lại), vì một slide hay mục ngắn như "Chống chỉ định: eGFR < 30" cũng phải tìm được. Riêng PDF vẫn
+  drop: text của nó không có heading, và corpus của `docs/eval` đã được cắt như vậy. Chỉ áp cho
+  `chunks_search`, không áp `chunks_graph`.
 - **File bảng:** header là dòng đầu có hơn một ô, dòng phía trên (tiêu đề, ghi chú) đứng thành text. CSV
   được đọc với dấu `;`, tab hoặc `,`, tuỳ dấu nào cho nhiều dòng cùng số cột nhất: Excel tiếng Việt ghi `;`
   vì dấu phẩy là dấu thập phân. `.txt`, `.md`, `.csv` phải là UTF-8 hoặc UTF-16; bảng mã cũ bị từ chối.

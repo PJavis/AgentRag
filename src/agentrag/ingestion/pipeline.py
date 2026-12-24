@@ -90,6 +90,33 @@ async def _source_id_shared(session: Any, source_id: str, document_id: Any) -> b
     return row.first() is not None
 
 
+def _passages(chunks: list[dict[str, Any]], source_type: str) -> list[dict[str, Any]]:
+    """The chunks that search may find. One under 80 characters, often a bare heading, is only
+    noise as a hit of its own, so it goes in front of the next one. It used to be dropped, and
+    a slide or a section like "Chống chỉ định: eGFR < 30" was nowhere.
+
+    A PDF still drops them: its text has no headings, so they are scraps of a page, and the
+    corpus of docs/eval was cut that way.
+    """
+    if source_type in _PYMUPDF_SOURCE_TYPES:
+        return [chunk for chunk in chunks if len(chunk["content"].strip()) >= 80]
+
+    def with_text(chunk: dict[str, Any], *parts: str) -> dict[str, Any]:
+        text = "\n\n".join(parts)
+        return {**chunk, "content": text, "content_hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+    kept: list[dict[str, Any]] = []
+    short: list[str] = []
+    for chunk in chunks:
+        short.append(chunk["content"].strip())
+        if len("\n\n".join(short)) >= 80:
+            kept.append(with_text(chunk, *short))
+            short = []
+    if short and kept:
+        kept[-1] = with_text(kept[-1], kept[-1]["content"], *short)
+    return kept
+
+
 def _contextualize_skip_reason(source_type: str, n_chunks: int) -> str | None:
     """Why contextual retrieval is skipped for this document, or None.
 
@@ -355,9 +382,7 @@ async def ingest_folder(
             chunks_search = search_chunker.chunk(
                 content, metadata=build_chunk_metadata(source_type, doc["title"])
             )
-            # Bỏ các chunk chỉ có heading hoặc quá ngắn để tránh nhiễu retrieval.
-            # Threshold 80 chars loại bỏ "## API", "## Overview" nhưng giữ lại nội dung thực.
-            chunks_search = [c for c in chunks_search if len(c["content"].strip()) >= 80]
+            chunks_search = _passages(chunks_search, source_type)
             timings["chunk_search_ms"] = (time.perf_counter() - t0) * 1000
 
             # Enrich standalone image chunks with segment_type + image metadata

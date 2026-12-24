@@ -104,7 +104,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 ### Auth & Protected Routes
 - **Proxy** (`src/proxy.ts`): Redirects root `/` to `/notebooks`
 - **Auth store**: Validates token via `/notebooks` API call (actual validation, not JWT decode)
-- **Interceptor**: Adds `Bearer {token}` to all requests; 401 response clears auth and redirects to login
+- **Interceptor**: Adds `Bearer {token}` to all requests; 401 response clears auth and redirects to login (not when sign-in is switched off)
 
 ### Modal State Management
 - **Modal hooks**: Components query modal state from stores

@@ -1,7 +1,7 @@
 """S6 — Activity panel routes.
 
 Two surfaces:
-  - /api/activity/*           — personal (requires login; SQL scoped to identity.user_id)
+  - /api/activity/*           — personal (SQL scoped to identity.user_id)
   - /api/admin/activity/*     — admin global (is_admin OR X-Admin-Token)
 
 Decision logic lives nowhere here — pure SQL aggregation + serialization
@@ -30,11 +30,18 @@ from src.agentrag.database.models import Document, EventLog, User
 router = APIRouter(prefix="/activity")
 admin_router = APIRouter(prefix="/admin/activity")
 
+#: Filter of the admin routes. None is somebody without an account.
+EVERYBODY = object()
 
-def _require_user(request: Request) -> uuid.UUID:
+
+def _require_user(request: Request) -> uuid.UUID | None:
     identity = get_identity(request)
-    if not identity or identity.user_id == "anonymous":
+    if not identity:
         raise HTTPException(401, "Activity requires login")
+    if identity.is_legacy:
+        # Sign-in is switched off, or the shared password was used: record_event
+        # stores these events without a user.
+        return None
     try:
         return uuid.UUID(identity.user_id)
     except (TypeError, ValueError):
@@ -61,7 +68,7 @@ def _serialize(r: EventLog) -> dict:
 async def _summary_for(user_filter: uuid.UUID | None) -> ActivitySummary:
     async with AsyncSessionLocal() as session:
         q_counts = select(EventLog.event_type, func.count())
-        if user_filter is not None:
+        if user_filter is not EVERYBODY:
             q_counts = q_counts.where(EventLog.user_id == user_filter)
         q_counts = q_counts.group_by(EventLog.event_type)
         rows = (await session.execute(q_counts)).all()
@@ -70,7 +77,7 @@ async def _summary_for(user_filter: uuid.UUID | None) -> ActivitySummary:
         counts = ActivityCounts(**counts_kwargs)
 
         q_payload = select(EventLog.payload).where(EventLog.event_type == "chat_turn")
-        if user_filter is not None:
+        if user_filter is not EVERYBODY:
             q_payload = q_payload.where(EventLog.user_id == user_filter)
         tokens_total = 0
         usd_total = 0.0
@@ -87,7 +94,7 @@ async def _summary_for(user_filter: uuid.UUID | None) -> ActivitySummary:
             )
             .where(EventLog.created_at >= cutoff)
         )
-        if user_filter is not None:
+        if user_filter is not EVERYBODY:
             q_heat = q_heat.where(EventLog.user_id == user_filter)
         q_heat = q_heat.group_by("day").order_by("day")
         heatmap = [
@@ -112,7 +119,7 @@ async def _events_for(
 ) -> dict:
     async with AsyncSessionLocal() as session:
         q = select(EventLog)
-        if user_filter is not None:
+        if user_filter is not EVERYBODY:
             q = q.where(EventLog.user_id == user_filter)
         if event_type:
             q = q.where(EventLog.event_type == event_type)
@@ -157,7 +164,7 @@ async def event_detail(event_id: str, request: Request):
 @admin_router.get("/summary")
 async def admin_summary(request: Request, user_id: str | None = None):
     _require_admin(request)
-    f = uuid.UUID(user_id) if user_id else None
+    f = uuid.UUID(user_id) if user_id else EVERYBODY
     return (await _summary_for(f)).model_dump()
 
 
@@ -170,7 +177,7 @@ async def admin_events(
     before_id: str | None = None,
 ):
     _require_admin(request)
-    f = uuid.UUID(user_id) if user_id else None
+    f = uuid.UUID(user_id) if user_id else EVERYBODY
     return await _events_for(f, event_type=type, limit=limit, before_id=before_id)
 
 
@@ -263,7 +270,7 @@ async def _ingest_progress_for(user_filter: uuid.UUID | None, include_done: bool
     """Return active (and optionally recent-done) ingest jobs sorted by status."""
     async with AsyncSessionLocal() as session:
         q = select(Document)
-        if user_filter is not None:
+        if user_filter is not EVERYBODY:
             q = q.where(Document.user_id == user_filter)
         if not include_done:
             q = q.where(Document.graph_status.in_(_ACTIVE_STAGES))
@@ -297,5 +304,5 @@ async def admin_ingest_progress(
 ):
     """Global ingest progress feed (admin only). Optional user_id filter."""
     _require_admin(request)
-    f = uuid.UUID(user_id) if user_id else None
+    f = uuid.UUID(user_id) if user_id else EVERYBODY
     return await _ingest_progress_for(f, include_done=include_done, limit=limit)

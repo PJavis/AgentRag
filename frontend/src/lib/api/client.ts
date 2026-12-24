@@ -53,7 +53,9 @@ apiClient.interceptors.request.use(async (config) => {
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    // Without a sign-in (see auth-store.ts) there is no page that could help
+    const canSignIn = error.config?.headers?.Authorization !== 'Bearer not-required'
+    if (error.response?.status === 401 && canSignIn) {
       // Clear auth and redirect to login
       if (typeof window !== 'undefined') {
         localStorage.removeItem('auth-storage')

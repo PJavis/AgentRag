@@ -9,6 +9,7 @@ export function useAuth() {
   const {
     isAuthenticated,
     isLoading,
+    error,
     logout,
     checkAuth,
     checkAuthRequired,
@@ -26,7 +27,7 @@ export function useAuth() {
           if (required) {
             checkAuth()
           }
-        })
+        }).catch(() => {}) // The store holds the outcome
       } else if (authRequired) {
         // Auth is required, check credentials
         checkAuth()
@@ -41,9 +42,13 @@ export function useAuth() {
     router.push('/login')
   }
 
+  // A new browser does not know yet whether there is a sign-in at all. If the
+  // server cannot be asked, there is an error, and the sign-in page comes.
+  const isUnknown = !isAuthenticated && authRequired === null && !error
+
   return {
     isAuthenticated,
-    isLoading: isLoading || !hasHydrated, // Treat lack of hydration as loading
+    isLoading: isLoading || !hasHydrated || isUnknown, // Treat lack of hydration as loading
     logout: handleLogout
   }
 }

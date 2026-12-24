@@ -14,7 +14,7 @@ Axios-based client and resource-specific API modules for backend communication w
 - **Single axios instance**: `apiClient` with 10-minute timeout (for slow LLM operations)
 - **Request interceptor**: Auto-fetches base URL from config, adds Bearer auth from localStorage `auth-storage`
 - **FormData handling**: Auto-removes Content-Type header for FormData to let browser set multipart boundary
-- **Response interceptor**: 401 clears auth and redirects to `/login`; the sign-in leads back to the page (`utils/page-before-login.ts`)
+- **Response interceptor**: 401 clears auth and redirects to `/login`, unless sign-in is switched off (token `not-required`); the sign-in leads back to the page (`utils/page-before-login.ts`)
 - **Async base URL resolution**: `getApiUrl()` fetches from runtime config on first request
 - **Error propagation**: All functions return typed responses via `response.data`
 - **Method chaining**: Resource modules export namespaced objects (e.g., `sourcesApi.list()`, `sourcesApi.create()`)

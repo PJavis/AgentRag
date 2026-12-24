@@ -398,3 +398,17 @@ async def test_conclusions_from_the_facts_of_a_deleted_document_are_not_kept(db,
         assert asked == []
     else:
         assert memory.facts == []
+
+
+async def test_facts_can_be_deleted_right_after_they_were_marked(monkeypatch):
+    """Elasticsearch deletes no entry that has changed since the last refresh of its index."""
+    refreshed = []
+
+    async def _bulk(**kw):
+        refreshed.append(kw["refresh"])
+
+    store = elasticsearch_store.ElasticsearchStore()
+    monkeypatch.setattr(store.client, "bulk", _bulk)
+    await store.mark_entries_consolidated(["entry"])
+    await store.client.close()
+    assert refreshed == [True]

@@ -980,7 +980,9 @@ class ElasticsearchStore:
         for eid in entry_ids:
             actions.append({"update": {"_index": self.memory_doc_index, "_id": eid}})
             actions.append({"doc": {"consolidated": True}})
-        await self.client.bulk(body=actions, refresh=False)
+        # Refreshed: a delete skips what has changed since the last refresh, so the facts
+        # of a document deleted within that second stayed in the memory.
+        await self.client.bulk(body=actions, refresh=True)
 
     def _normalize_entry_hits(
         self, hits: list[dict[str, Any]], source: str

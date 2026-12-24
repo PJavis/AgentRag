@@ -58,9 +58,8 @@ export function NotesColumn({
     if (!noteToDelete) return
 
     try {
+      // The dialog closed with the click. By the answer it can be open for another one.
       await deleteNote.mutateAsync(noteToDelete)
-      setDeleteDialogOpen(false)
-      setNoteToDelete(null)
     } catch (error) {
       console.error('Failed to delete note:', error)
     }

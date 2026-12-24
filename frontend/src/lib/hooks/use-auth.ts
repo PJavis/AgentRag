@@ -2,11 +2,9 @@
 
 import { useAuthStore } from '@/lib/stores/auth-store'
 import { leaveForGood } from '@/lib/utils/page-before-login'
-import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 
 export function useAuth() {
-  const router = useRouter()
   const {
     isAuthenticated,
     isLoading,
@@ -41,7 +39,10 @@ export function useAuth() {
   const handleLogout = () => {
     leaveForGood()
     logout()
-    router.push('/login')
+    // Loaded anew, not router.push: the next person at this computer must not find
+    // in the tab what it has loaded for the one before.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = '/login'
   }
 
   // A new browser does not know yet whether there is a sign-in at all. If the

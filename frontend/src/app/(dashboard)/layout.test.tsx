@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAuth } from '@/lib/hooks/use-auth'
 import { useAuthStore } from '@/lib/stores/auth-store'
 import { forgetPage, pageBeforeLogin, rememberPage } from '@/lib/utils/page-before-login'
@@ -25,6 +25,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => status())
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
+afterEach(() => { vi.unstubAllGlobals() })
 
 // It went by way of the sign-in page, which sends everybody on to the notebooks.
 it('opens the page of a link when there is no sign-in', async () => {
@@ -64,11 +65,14 @@ it('remembers the page when the session has run out', async () => {
 
 // The next person at this computer came to the page of the one before.
 it('does not remember the page of somebody who signs out', async () => {
+  const tab = { pathname: '/sources/s1', search: '?tab=chat', href: '' }
+  vi.stubGlobal('location', tab)
   useAuthStore.setState(signedIn)
   status.mockImplementation(answer([]))
   render(<DashboardLayout><Page /></DashboardLayout>)
   fireEvent.click(await screen.findByText('Sign out'))
-  await waitFor(() => expect(router.push).toHaveBeenCalledWith('/login'))
+  // Loaded anew: the tab forgets what it has shown, the activity of that person for example.
+  expect(tab.href).toBe('/login')
   rememberPage() // a request that was still under way is refused
   expect(pageBeforeLogin()).toBe('/notebooks')
 

@@ -151,6 +151,11 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
     mutationFn: (sessionId: string) =>
       chatApi.deleteSession(sessionId),
     onSuccess: (_, deletedId) => {
+      // Out of the list at once: the latest one of it is opened next.
+      queryClient.setQueryData<NotebookChatSession[]>(
+        QUERY_KEYS.notebookChatSessions(notebookId),
+        list => list?.filter(s => s.id !== deletedId)
+      )
       queryClient.invalidateQueries({
         queryKey: QUERY_KEYS.notebookChatSessions(notebookId)
       })

@@ -354,6 +354,18 @@ describe('the conversation of a question', () => {
     expect(onScreen(chat)).toEqual([...OLD, 'Q: quick question', 'A: '])
   })
 
+  it('is not one that has been deleted', async () => {
+    server.chats.set('later', [])
+    server.say('later', 'human', 'later question')
+    const chat = render()
+    await waitFor(() => expect(onScreen(chat)).toEqual(['Q: later question']))
+    const list = [{ id: 's' }] as Awaited<ReturnType<typeof chatApi.listSessions>>
+    vi.mocked(chatApi).listSessions.mockReturnValueOnce(new Promise(resolve => setTimeout(resolve, 50, list)))
+    act(() => chat.current.deleteSession('later'))
+    await waitFor(() => expect(onScreen(chat)).toEqual(OLD))
+    expect((await ask(chat, 'next question')).asked.session_id).toBe('s')
+  })
+
   it('stays on screen until the next one is loaded', async () => {
     server.chats.set('later', [])
     server.say('later', 'human', 'later question')

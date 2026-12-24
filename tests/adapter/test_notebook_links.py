@@ -1,4 +1,4 @@
-"""A notebook can be deleted in one tab while another tab adds a file to it."""
+"""A notebook can be deleted in one tab while another tab adds a file or a note to it."""
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +9,7 @@ import httpx
 import pytest
 from sqlalchemy import delete, select
 
-from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.routers import sources
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog
@@ -165,3 +165,27 @@ async def test_a_link_needs_a_notebook_and_a_source_that_exist(ui, db, notebook)
             assert await _notebooks_of(db, source) == [notebook]
             assert (await ui.delete(f"/notebooks/{path}")).status_code == 200
             assert await _notebooks_of(db, source) == []
+
+
+@pytest.mark.parametrize("path", ["/notes", "/insights/{}/save-as-note"])
+async def test_a_note_needs_a_notebook_that_exists_too(ui, db, notebook, path):  # noqa: F811
+    """It ended in a bare 500."""
+    name, text = _file()
+    async with ui, db() as s:
+        source = (await _upload(ui, name, text, [])).json()["id"]
+        insight = AdapterSourceInsight(source_id=uuid.UUID(source), insight_type="summary", content="Tóm tắt")
+        s.add(insight)
+        await s.commit()
+
+        async def save(where) -> tuple[int, str | None]:
+            sent = await ui.post(path.format(insight.id), json={"content": "Tóm tắt", "notebook_id": where})
+            return sent.status_code, sent.json().get("detail")
+
+        assert [await save(where) for where in (notebook, None)] == [(200, None)] * 2
+        assert await save(GONE) == (404, "Notebook not found")
+        await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
+        saving = asyncio.create_task(save(notebook))
+        await asyncio.sleep(0.3)
+        assert not saving.done()
+        await s.commit()
+        assert await saving == (404, "Notebook not found")

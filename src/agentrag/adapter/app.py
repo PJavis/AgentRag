@@ -30,12 +30,12 @@ from src.agentrag.adapter.routers.activity import (
 
 
 async def ids_are_uuids(request: Request) -> None:
-    """All ids are UUIDs, a source's possibly written `source:<uuid>`; any other
+    """All ids are UUIDs, only a `source_id` possibly written `source:<uuid>`; any other
     value names nothing. Handlers can parse an id without a check of their own."""
     for name, value in [*request.path_params.items(), *request.query_params.items()]:
         if name.endswith("_id") and value:
             try:
-                uuid.UUID(value.removeprefix("source:"))
+                uuid.UUID(value.removeprefix("source:") if name == "source_id" else value)
             except ValueError:
                 raise HTTPException(404, "Not found") from None
 

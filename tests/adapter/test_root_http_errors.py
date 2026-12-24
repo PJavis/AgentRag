@@ -124,6 +124,9 @@ def test_a_rename_needs_a_name(client):
         ("GET", "/documents/not-a-uuid/graph-status"),
         ("DELETE", "/conversations/not-a-uuid"),
         ("GET", "/conversations/not-a-uuid/messages"),
+        # The id of a source may be written like this, and no other one.
+        ("GET", f"/on/api/notebooks/source:{UUID}"),
+        ("GET", f"/on/api/sources?notebook_id=source:{UUID}"),
     ],
 )
 def test_non_uuid_document_id_is_404_not_500(client, method, path):

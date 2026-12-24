@@ -100,6 +100,17 @@ async def update_notebook(notebook_id: str, body: NotebookUpdate):
         return _fmt(nb)
 
 
+#: How to read a row that something new will point at. While a delete is under way the row
+#: is still there: this waits for its end, and a later delete waits for the caller's commit.
+STAYS = {"read": True, "key_share": True}
+
+
+async def notebook_stays(session, notebook_id: uuid.UUID) -> None:
+    """404 when it is gone, for example deleted in another tab."""
+    if not await session.get(AdapterNotebook, notebook_id, with_for_update=STAYS):
+        raise HTTPException(404, "Notebook not found")
+
+
 async def _linked_documents(session, notebook_id: uuid.UUID) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """Document ids linked to the notebook: (only here, also in another one)."""
     links = adapter_notebook_sources
@@ -157,12 +168,9 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
 
 @router.post("/{notebook_id}/sources/{source_id}")
 async def add_source_to_notebook(notebook_id: str, source_id: str):
-    # Both rows are still there while a delete is under way. This waits for its end.
-    lock = {"read": True, "key_share": True}
     async with AsyncSessionLocal() as session:
-        if not await session.get(AdapterNotebook, uuid.UUID(notebook_id), with_for_update=lock):
-            raise HTTPException(404, "Notebook not found")
-        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")), with_for_update=lock)
+        await notebook_stays(session, uuid.UUID(notebook_id))
+        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")), with_for_update=STAYS)
         if not doc:
             raise HTTPException(404, "Source not found")
         await link_to_notebooks(session, doc.id, [notebook_id])

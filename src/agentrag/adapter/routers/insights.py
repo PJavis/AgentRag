@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
 from src.agentrag.adapter.models import InsightCreate, InsightToNote
+from src.agentrag.adapter.routers.notebooks import notebook_stays
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
 
@@ -156,6 +157,8 @@ async def save_insight_as_note(insight_id: str, body: InsightToNote):
         ins = await session.get(AdapterSourceInsight, uuid.UUID(insight_id))
         if not ins:
             raise HTTPException(404, "Insight not found")
+        if body.notebook_id:
+            await notebook_stays(session, body.notebook_id)
         note = AdapterNote(
             notebook_id=body.notebook_id,
             title=f"{ins.insight_type.title()} — {ins.created_at.strftime('%Y-%m-%d') if ins.created_at else ''}",

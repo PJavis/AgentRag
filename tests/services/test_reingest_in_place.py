@@ -7,6 +7,7 @@ guideline kept serving the superseded dose.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapt
 from src.agentrag.database.models import Document, Project, Segment, User
 from src.agentrag.ingestion import dedupe_corpus, pipeline
 from src.agentrag.ingestion.stores import elasticsearch_store
+from src.agentrag.services.document_service import delete_documents_in_session
+from tests.locks import somebody_waits_for
 
 pytestmark = pytest.mark.needs_postgres
 
@@ -183,6 +186,28 @@ async def test_duplicate_rows_are_merged_but_another_users_document_is_not(db, i
         assert await s.get(Document, twin_id) is None
         assert await s.get(Document, foreign_id) is not None
         assert await _links(s, keep) == ({notebook}, {"Ghi trên bản sao"})
+
+
+async def test_a_copy_can_be_merged_while_its_notebook_is_deleted(db, ingest):
+    """That delete locks the notebook and then its documents. The ingest had the documents
+    and then asked for the notebook, until Postgres ended one of the two."""
+    keep = uuid.UUID((await ingest(ingest.old))["document_id"])
+    async with db() as s:
+        twin = Document(project_id=(await s.get(Document, keep)).project_id, source_type="markdown",
+                        source_id=ingest.source_id, title="t", content_hash="older", graph_status="done")
+        s.add(twin)
+        await s.flush()
+        notebook = await _attach(s, twin.id, "Ghi trên bản sao")
+        await s.commit()
+        await s.get(AdapterNotebook, notebook, with_for_update=True)
+        merging = asyncio.create_task(ingest(ingest.new))
+        await somebody_waits_for(s)
+        await delete_documents_in_session(s, [twin.id])
+        await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == notebook))
+        await s.commit()
+        report = await merging
+        assert (report["status"], report["document_id"]) == ("ingested", str(keep))
+        assert await _links(s, keep) == (set(), set())
 
 
 @pytest.mark.parametrize("theirs", ["another text", "the new version already", "never read"])

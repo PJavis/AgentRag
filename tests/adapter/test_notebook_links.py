@@ -14,9 +14,9 @@ from src.agentrag.adapter.routers import sources
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog
 from src.agentrag.ingestion import pipeline
-from src.agentrag.ingestion.upload_jobs import link_to_notebooks
 from src.agentrag.services.document_service import delete_documents_in_session
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
+from tests.locks import somebody_waits_for
 from tests.services.test_reingest_in_place import _Embedder, ingest  # noqa: F401
 
 pytestmark = pytest.mark.needs_postgres
@@ -89,27 +89,56 @@ async def test_no_source_without_its_links(ui, db, notebook, monkeypatch):  # no
     assert await _titled(db, name) == []
 
 
+@pytest.fixture
+def looked(monkeypatch) -> asyncio.Event:
+    """Set when an upload has seen that its notebooks are there."""
+    looked, look = asyncio.Event(), sources._existing_notebooks
+
+    async def _existing_notebooks(*args):
+        try:
+            return await look(*args)
+        finally:
+            looked.set()
+
+    monkeypatch.setattr(sources, "_existing_notebooks", _existing_notebooks)
+    return looked
+
+
 @pytest.mark.parametrize("deleted", [True, False])
-async def test_an_upload_waits_for_an_open_delete_of_its_notebook(ui, db, notebook, monkeypatch, deleted):  # noqa: F811
+async def test_an_upload_waits_for_an_open_delete_of_its_notebook(ui, db, notebook, looked, deleted):  # noqa: F811
     """It still saw the notebook. Then the delete was finished, and the link ended in a bare 500."""
-    linking = asyncio.Event()
-
-    async def link(*args):
-        linking.set()
-        await link_to_notebooks(*args)
-
-    monkeypatch.setattr(sources, "link_to_notebooks", link)
-    name, text = _file()
     async with ui, db() as s:
         await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
-        upload = asyncio.create_task(_upload(ui, name, text, [notebook]))
-        await asyncio.wait_for(linking.wait(), 10)
-        await asyncio.sleep(0.2)
-        assert not upload.done()
+        upload = asyncio.create_task(_upload(ui, *_file(), [notebook]))
+        await asyncio.wait_for(looked.wait(), 10)
+        await somebody_waits_for(s)
         await (s.commit() if deleted else s.rollback())
         sent = await upload
     assert sent.status_code == 200
-    assert await _notebooks_of(db, sent.json()["id"]) == ([] if deleted else [notebook])
+    linked = [] if deleted else [notebook]
+    assert (sent.json()["notebooks"], await _notebooks_of(db, sent.json()["id"])) == (linked, linked)
+
+
+async def test_a_file_that_is_here_can_be_sent_while_its_notebook_goes_with_it(ui, db, notebook):  # noqa: F811
+    """A delete locks the notebook and then its sources. The upload had the source and then
+    asked for the notebook: each waited for the other, until Postgres ended one of them."""
+    async with db() as s:
+        others = [AdapterNotebook(name=f"Tim mạch {i}") for i in range(4)]
+        s.add_all(others)
+        await s.commit()
+    others = {str(n.id) for n in others}
+    file = _file()
+    async with ui, db() as s:
+        source = (await _upload(ui, *file, [notebook])).json()["id"]
+        await s.get(AdapterNotebook, uuid.UUID(notebook), with_for_update=True)
+        upload = asyncio.create_task(_upload(ui, *file, [notebook, *others]))
+        await somebody_waits_for(s)
+        await delete_documents_in_session(s, [uuid.UUID(source)])
+        await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
+        await s.commit()
+        sent = (await upload).json()
+    assert sent["id"] != source and set(sent["notebooks"]) == others
+    assert set(await _notebooks_of(db, sent["id"])) == others
 
 
 @pytest.mark.parametrize("deleted", ["notebook", "source"])
@@ -120,10 +149,9 @@ async def test_adding_a_source_waits_for_an_open_delete_too(ui, db, notebook, de
         if deleted == "notebook":
             await s.execute(delete(AdapterNotebook).where(AdapterNotebook.id == uuid.UUID(notebook)))
         else:
-            await delete_documents_in_session(s, [await s.get(Document, uuid.UUID(source))])
+            await delete_documents_in_session(s, [uuid.UUID(source)])
         adding = asyncio.create_task(ui.post(f"/notebooks/{notebook}/sources/{source}"))
-        await asyncio.sleep(0.3)
-        assert not adding.done()
+        await somebody_waits_for(s)
         await s.commit()
         assert (await adding).status_code == 404
 

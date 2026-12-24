@@ -22,6 +22,7 @@ from sqlalchemy import exists, select, update
 from src.agentrag.common.progress import publish_progress
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Document, Segment
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
@@ -272,7 +273,7 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
         async with AsyncSessionLocal() as session:
             # Locked until the commit: a delete or a new version of the file comes before
             # this batch and ends the job, or after it and removes the batch as well.
-            doc = await _current_document(session, job, with_for_update={"read": True, "key_share": True})
+            doc = await _current_document(session, job, with_for_update=STAYS)
             # The index first: what cannot be found there does not count as stored.
             await es_store.index_segments(pending, doc.title, document_id=str(job.document_id))
             if doc.graph_status == "failed" and not stored:

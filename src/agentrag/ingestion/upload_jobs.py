@@ -23,12 +23,13 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import func, literal, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Document
 from src.agentrag.ingestion.ingest_lock import ingest_lock
 from src.agentrag.worker.pool import get_pool, is_waiting, time_is_up
@@ -55,24 +56,27 @@ def staging_dir(file_path: str, document_id: str | None) -> str:
     return os.path.dirname(parent) if document_id and os.path.basename(parent) == str(document_id) else parent
 
 
-async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str]) -> None:
-    """Skips a notebook that is gone: it can be deleted while its upload is ingested.
-    Waits for a delete that is under way, which still shows the row."""
-    for nb_id in notebook_ids:
-        try:
-            nb_uuid = uuid.UUID(nb_id)
-        except (ValueError, TypeError):
-            continue
-        notebook = (
-            select(AdapterNotebook.id, literal(doc_id))
-            .where(AdapterNotebook.id == nb_uuid)
-            .with_for_update(read=True, key_share=True)
-        )
+async def lock_notebooks(session, ids: Select | list[uuid.UUID]) -> list[uuid.UUID]:
+    """Those of them that are there, and stay until the caller commits. To be called before
+    anything locks a document, see `database/locks.py`."""
+    return list(await session.scalars(
+        select(AdapterNotebook.id)
+        .where(AdapterNotebook.id.in_(ids))
+        .order_by(AdapterNotebook.id)
+        .with_for_update(**STAYS)
+    ))
+
+
+async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str]) -> list[str]:
+    """Returns those it is linked to. One can be gone: deleted while its upload is ingested."""
+    there = await lock_notebooks(session, [uuid.UUID(n) for n in notebook_ids])
+    if there:
         await session.execute(
             insert(adapter_notebook_sources)
-            .from_select(["notebook_id", "document_id"], notebook)
+            .values([{"notebook_id": n, "document_id": doc_id} for n in there])
             .on_conflict_do_nothing()
         )
+    return [str(n) for n in there]
 
 
 async def move_document_links(session, from_id: uuid.UUID, to_id: uuid.UUID) -> dict[str, list]:

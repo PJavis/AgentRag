@@ -1,6 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError
+from src.agentrag.adapter.db import adapter_notebook_sources
 from src.agentrag.database.models import Document, Segment, Project
 from typing import Awaitable, Callable, List, Dict
 import uuid
@@ -100,6 +101,14 @@ class PostgresStore:
                 await session.flush()
                 project_id = project.id
 
+            from src.agentrag.ingestion.upload_jobs import lock_notebooks, move_document_links
+
+            if document_id is None:
+                # The links of copies are moved below: their notebooks before the documents.
+                await lock_notebooks(session, select(adapter_notebook_sources.c.notebook_id).join(
+                    Document, Document.id == adapter_notebook_sources.c.document_id
+                ).where(Document.source_id == doc_data["source_id"]))
+
             # 1. Tìm tất cả documents có cùng source_id
             # Locked: a delete, or the picture job of the old version, comes before this
             # save or after it, not in between.
@@ -164,8 +173,6 @@ class PostgresStore:
                     # another user's document can match: leave it alone.
                     if getattr(extra, "user_id", None) != owner:
                         continue
-                    from src.agentrag.ingestion.upload_jobs import move_document_links
-
                     await move_document_links(session, extra.id, keep.id)
                     await session.execute(
                         delete(Segment).where(Segment.document_id == extra.id)

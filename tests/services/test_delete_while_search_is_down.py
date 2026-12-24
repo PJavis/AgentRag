@@ -29,6 +29,7 @@ from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.services import document_service
+from tests.locks import somebody_waits_for
 from tests.search_index import SearchIndex
 
 pytestmark = pytest.mark.needs_postgres
@@ -193,10 +194,10 @@ async def test_two_documents_of_one_name_that_are_deleted_at_once_leave_nothing(
 async def test_a_notebook_can_be_deleted_while_one_of_its_sources_is(ui, db, ids, index):
     """Neither may hold what the other one waits for: Postgres then ends one of them, a bare 500."""
     async with db() as deleting:
-        source = await deleting.get(Document, ids["document"], with_for_update=True)
+        await deleting.get(Document, ids["document"], with_for_update=True)
         notebook = asyncio.create_task(ui.delete(f"/on/api/notebooks/{ids['notebook']}?delete_exclusive_sources=true"))
-        await asyncio.sleep(0.3)
-        await document_service.delete_documents_in_session(deleting, [source])
+        await somebody_waits_for(deleting)
+        await document_service.delete_documents_in_session(deleting, [ids["document"]])
         await deleting.commit()
     assert (await notebook).status_code == 200
     assert await _left(db, ids) == {"user"}

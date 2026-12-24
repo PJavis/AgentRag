@@ -47,7 +47,7 @@ def test_upload_route_uses_the_ingest_key():
     src = inspect.getsource(sources)
     assert "content_hash = content_cache_key(raw, os.path.splitext(filename)[1])" in src
     # dedupe looks up the raw-bytes hash, owner-scoped
-    assert "find_existing_document(bytes_sha, owner_uuid)" in src
+    assert "find_existing_document(session, bytes_sha, owner_uuid)" in src
     assert "source_bytes_sha=bytes_sha" in src
 
 
@@ -101,16 +101,16 @@ def _patch_session(monkeypatch, module, results):
     return sess
 
 
-def test_upload_dedupe_is_owner_scoped_and_needs_segments(monkeypatch):
+def test_upload_dedupe_is_owner_scoped_and_needs_segments():
     import asyncio
     import uuid as _uuid
 
     from src.agentrag.adapter import upload_dedupe
 
     owner = _uuid.uuid4()
-    sess = _patch_session(monkeypatch, upload_dedupe, [None, None])
-    asyncio.run(upload_dedupe.find_existing_document("abc", owner))
-    asyncio.run(upload_dedupe.find_existing_document("abc", None))
+    sess = _Session([None, None])
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", owner))
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", None))
     mine, anon = sess.sql
     assert "documents.source_bytes_sha = 'abc'" in mine
     assert f"documents.user_id = '{owner}'" in mine  # never another user's file
@@ -201,8 +201,8 @@ def test_dedupe_lookups_require_a_searchable_copy(monkeypatch):
 
     from src.agentrag.adapter import upload_dedupe
 
-    sess = _patch_session(monkeypatch, upload_dedupe, [None])
-    asyncio.run(upload_dedupe.find_existing_document("abc", None))
+    sess = _Session([None])
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", None))
     sess2 = _patch_session(monkeypatch, pipeline, [None, None])
     asyncio.run(pipeline._indexed_duplicate_of("abc", "new.pdf"))
     for q in (sess.sql[0], sess2.sql[1]):
@@ -247,6 +247,9 @@ def test_skeleton_populated_despite_hash_drift_but_not_an_inflight_run(monkeypat
 
             async def execute(self, stmt):
                 return _R()
+
+            async def scalars(self, _notebooks):
+                return []
 
             async def flush(self):
                 pass

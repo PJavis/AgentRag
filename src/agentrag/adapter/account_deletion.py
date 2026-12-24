@@ -39,11 +39,11 @@ async def delete_user_data(user_id: str) -> dict[str, int]:
     )
 
     async with AsyncSessionLocal() as s:
-        docs = (await s.execute(select(Document).where(Document.user_id == user_id))).scalars().all()
-        counts["documents"] = len(docs)
+        docs = (await s.scalars(select(Document.id).where(Document.user_id == user_id))).all()
         counts["segments"] = await s.scalar(
-            select(func.count()).select_from(Segment).where(Segment.document_id.in_([d.id for d in docs])))
+            select(func.count()).select_from(Segment).where(Segment.document_id.in_(docs)))
         refs = await delete_documents_in_session(s, docs)
+        counts["documents"] = len(refs)
 
         conv_ids = (
             await s.execute(select(Conversation.id).where(Conversation.user_id == user_id))

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.models import Limit, Offset, SourceResponse, SourceStatusResponse, SourceUpdate
@@ -20,6 +20,7 @@ from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_byte
 from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import CHANGES
 from src.agentrag.database.models import Document, Project, Segment
 from src.agentrag.ingestion.connectors.folder import (
     SOURCE_TYPE_BY_EXT,
@@ -27,6 +28,7 @@ from src.agentrag.ingestion.connectors.folder import (
 )
 from src.agentrag.ingestion.upload_jobs import (
     link_to_notebooks,
+    lock_notebooks,
     run_upload_ingest,
     staging_dir,
     upload_job_id,
@@ -407,13 +409,13 @@ async def create_source(
 
     # Dedupe: the same owner already has these bytes indexed → link + return it.
     if settings.UPLOAD_DEDUPE_BY_HASH:
-        existing = await find_existing_document(bytes_sha, owner_uuid)
-        if existing is not None:
-            async with AsyncSessionLocal() as session:
-                await link_to_notebooks(session, existing.id, all_notebooks)
+        async with AsyncSessionLocal() as session:
+            await lock_notebooks(session, [uuid.UUID(n) for n in all_notebooks])
+            doc = await find_existing_document(session, bytes_sha, owner_uuid)
+            if doc is not None:
+                linked = await link_to_notebooks(session, doc.id, all_notebooks)
+                payload = await _doc_to_source(session, doc, linked)
                 await session.commit()
-                doc = await session.get(Document, existing.id)
-                payload = await _doc_to_source(session, doc, all_notebooks)
                 payload["deduplicated"] = True
                 return payload
 
@@ -456,10 +458,10 @@ async def create_source(
         )
         session.add(skeleton)
         await session.flush()
-        await link_to_notebooks(session, skeleton.id, all_notebooks)
-        await session.commit()
+        linked = await link_to_notebooks(session, skeleton.id, all_notebooks)
         await session.refresh(skeleton)
-        payload = await _doc_to_source(session, skeleton, all_notebooks)
+        payload = await _doc_to_source(session, skeleton, linked)
+        await session.commit()
 
     # S6 — record activity event for the upload
     from src.agentrag.observability.activity import record_event as _record_event
@@ -568,7 +570,7 @@ async def get_source(source_id: str):
 @router.put("/{source_id}")
 async def update_source(source_id: str, body: SourceUpdate):
     async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, _parse_source_id(source_id))
+        doc = await session.get(Document, _parse_source_id(source_id), with_for_update=CHANGES)
         if not doc:
             raise HTTPException(404, "Source not found")
         title = (body.title or "").strip()
@@ -580,9 +582,11 @@ async def update_source(source_id: str, body: SourceUpdate):
                 raise HTTPException(
                     503, "The search index did not take the new name. The source keeps its old one; try again."
                 ) from None
-        await session.commit()
+        await session.flush()
         await session.refresh(doc)
-        return await _doc_to_source(session, doc)
+        payload = await _doc_to_source(session, doc)
+        await session.commit()
+        return payload
 
 
 @router.delete("/{source_id}")
@@ -673,30 +677,28 @@ async def progress_stream(request: Request):
 async def retry_source(source_id: str, background_tasks: BackgroundTasks):
     """Ingest a failed upload again from its stored original. Keeps its id."""
     async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, _parse_source_id(source_id))
+        # Of two quick clicks the second waits here, and then finds nothing to retry.
+        doc = await session.get(Document, _parse_source_id(source_id), with_for_update=CHANGES)
         if not doc:
             raise HTTPException(404, "Source not found")
-        if doc.graph_status == "failed":
-            original = _original_path(doc)
-            if original is None:
-                raise HTTPException(
-                    409, "The original file is no longer stored. Delete this source and upload the file again."
-                )
-            # Only one of two quick clicks gets past this.
-            claimed = await session.execute(
-                update(Document)
-                .where(Document.id == doc.id, Document.graph_status == "failed")
-                .values(graph_status="pending", graph_last_error=None)
+        if doc.graph_status != "failed":
+            return await _doc_to_source(session, doc)
+        original = _original_path(doc)
+        if original is None:
+            raise HTTPException(
+                409, "The original file is no longer stored. Delete this source and upload the file again."
             )
-            await session.commit()
-            if claimed.rowcount:
-                await _start_ingest(
-                    background_tasks,
-                    _stage_upload(Path(original).read_bytes(), doc.source_id),
-                    str(doc.user_id or "anonymous"),
-                    [],
-                    doc.content_hash,
-                    str(doc.id),
-                )
-            await session.refresh(doc)
-        return await _doc_to_source(session, doc)
+        doc.graph_status, doc.graph_last_error = "pending", None
+        await session.flush()
+        await session.refresh(doc)
+        payload = await _doc_to_source(session, doc)
+        await session.commit()
+    await _start_ingest(
+        background_tasks,
+        _stage_upload(Path(original).read_bytes(), doc.source_id),
+        str(doc.user_id or "anonymous"),
+        [],
+        doc.content_hash,
+        str(doc.id),
+    )
+    return payload

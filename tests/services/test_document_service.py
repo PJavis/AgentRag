@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.agentrag.database.models import Document
 from src.agentrag.services import document_service
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,9 +38,6 @@ class FakeSession:
     async def __aexit__(self, *exc):
         return False
 
-    async def get(self, _model, key):
-        return self.docs.get(key)
-
     async def execute(self, stmt):
         self.executed.append(stmt)
 
@@ -47,8 +45,10 @@ class FakeSession:
     def emptied(self) -> list[str]:
         return [stmt.table.name for stmt in self.executed if stmt.is_delete]
 
-    async def scalars(self, _stmt):  # its older names, and who else has one of them: none
-        return []
+    async def scalars(self, stmt):
+        asked = getattr(stmt, "column_descriptions", [{}])[0].get("expr")
+        # Its older names, and who else has one of them: none.
+        return list(self.docs.values()) if asked is Document else []
 
     async def delete(self, obj):
         self.deleted.append(obj)
@@ -150,8 +150,8 @@ async def test_es_failure_is_reported_not_raised(monkeypatch, bumps):
 async def test_in_session_delete_returns_refs_without_purging(es_calls):
     docs = [SimpleNamespace(id=uuid.uuid4(), title="A", source_id="a.pdf"),
             SimpleNamespace(id=uuid.uuid4(), title=None, source_id=None)]
-    session = FakeSession({})
-    refs = await document_service.delete_documents_in_session(session, docs)
+    session = FakeSession({d.id: d for d in docs})
+    refs = await document_service.delete_documents_in_session(session, list(session.docs))
     assert refs == [document_service.PurgeRef(str(docs[0].id), "A", "a.pdf"),
                     document_service.PurgeRef(str(docs[1].id), None, None)]
     assert session.deleted == docs and session.emptied == ["segments"] * 2

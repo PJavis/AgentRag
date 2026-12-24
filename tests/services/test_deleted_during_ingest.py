@@ -28,6 +28,7 @@ from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.services.document_service import delete_document, delete_documents_in_session, purge_if_deleted
+from tests.locks import somebody_waits_for
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
 from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
 
@@ -167,10 +168,9 @@ async def test_what_is_indexed_while_the_delete_is_open_is_removed(ui, db, patie
 @pytest.mark.parametrize("ends", ["commit", "rollback"])
 async def test_the_question_whether_it_is_deleted_waits_for_an_open_delete(db, indexed, ends):
     async with db() as deleting:
-        await delete_documents_in_session(deleting, [await deleting.get(Document, indexed)])
+        await delete_documents_in_session(deleting, [indexed])
         asked = asyncio.create_task(purge_if_deleted(indexed, "benh-an"))
-        await asyncio.sleep(0.3)
-        assert not asked.done()
+        await somebody_waits_for(deleting)
         await getattr(deleting, ends)()
     assert await asked is (ends == "commit")
 
@@ -180,13 +180,13 @@ async def test_a_file_sent_again_while_it_is_deleted_is_read_again(db, indexed):
     async with db() as s:
         (await s.get(Document, indexed)).source_bytes_sha = sha = uuid.uuid4().hex
         await s.commit()
-    assert (await find_existing_document(sha, None)).id == indexed
-    async with db() as deleting:
-        await delete_documents_in_session(deleting, [await deleting.get(Document, indexed)])
-        asked = asyncio.create_task(find_existing_document(sha, None))
-        await asyncio.sleep(0.3)
+        assert (await find_existing_document(s, sha, None)).id == indexed
+    async with db() as deleting, db() as upload:
+        await delete_documents_in_session(deleting, [indexed])
+        asked = asyncio.create_task(find_existing_document(upload, sha, None))
+        await somebody_waits_for(deleting)
         await deleting.commit()
-    assert await asked is None
+        assert await asked is None
 
 
 async def test_pictures_taken_from_a_deleted_file_are_removed(ui, db, patient, jobs, monkeypatch, tmp_path):  # noqa: F811

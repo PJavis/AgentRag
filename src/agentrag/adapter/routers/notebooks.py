@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select
 from src.agentrag.adapter.db import AdapterNotebook, AdapterNote, adapter_notebook_sources
 from src.agentrag.adapter.models import NotebookCreate, NotebookResponse, NotebookUpdate
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import CHANGES, STAYS
 from src.agentrag.database.models import Document
 from src.agentrag.ingestion.upload_jobs import link_to_notebooks
 
@@ -86,7 +87,7 @@ async def get_notebook(notebook_id: str):
 @router.put("/{notebook_id}")
 async def update_notebook(notebook_id: str, body: NotebookUpdate):
     async with AsyncSessionLocal() as session:
-        nb = await session.get(AdapterNotebook, uuid.UUID(notebook_id))
+        nb = await session.get(AdapterNotebook, uuid.UUID(notebook_id), with_for_update=CHANGES)
         if not nb:
             raise HTTPException(404, "Notebook not found")
         if body.name is not None:
@@ -95,14 +96,10 @@ async def update_notebook(notebook_id: str, body: NotebookUpdate):
             nb.description = body.description
         if body.archived is not None:
             nb.archived = body.archived
-        await session.commit()
+        await session.flush()
         await session.refresh(nb)
+        await session.commit()
         return _fmt(nb)
-
-
-#: How to read a row that something new will point at. While a delete is under way the row
-#: is still there: this waits for its end, and a later delete waits for the caller's commit.
-STAYS = {"read": True, "key_share": True}
 
 
 async def notebook_stays(session, notebook_id: uuid.UUID) -> None:
@@ -150,12 +147,11 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
     async with AsyncSessionLocal() as session:
         nb_uuid = uuid.UUID(notebook_id)
         if delete_exclusive_sources:
-            # Locked first, as for an upload into it: no document is linked from here on.
+            # Before its documents, as an upload into it does. None is linked from here on.
             await session.get(AdapterNotebook, nb_uuid, with_for_update=True)
             # Shared documents are only unlinked (the link rows cascade).
             doc_ids, _shared = await _linked_documents(session, nb_uuid)
-            docs = [d for d in [await session.get(Document, i) for i in doc_ids] if d]
-            refs = await document_service.delete_documents_in_session(session, docs)
+            refs = await document_service.delete_documents_in_session(session, doc_ids)
         await session.execute(
             delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
         )

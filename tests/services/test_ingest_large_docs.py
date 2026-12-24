@@ -153,6 +153,9 @@ async def test_a_skeleton_showing_progress_is_still_populated():
             self.n += 1
             return Result([skeleton] if self.n == 1 else None)
 
+        async def scalars(self, _notebooks):
+            return []
+
         async def flush(self):
             pass
 
@@ -198,6 +201,9 @@ async def test_an_interrupted_run_is_repopulated_on_retry():
         async def execute(self, stmt):
             return Result()
 
+        async def scalars(self, _notebooks):
+            return []
+
         async def flush(self):
             pass
 
@@ -235,6 +241,9 @@ async def test_a_finished_document_is_still_skipped():
     class Session:
         async def execute(self, stmt):
             return Result()
+
+        async def scalars(self, _notebooks):
+            return []
 
     _, status = await PostgresStore().save_document_and_segments(
         Session(), {"source_id": "a.pdf", "content_hash": "h"}, [], project_id="p"

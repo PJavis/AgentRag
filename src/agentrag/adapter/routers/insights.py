@@ -15,8 +15,9 @@ from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
 from src.agentrag.adapter.models import InsightCreate, InsightToNote
-from src.agentrag.adapter.routers.notebooks import STAYS, notebook_stays
+from src.agentrag.adapter.routers.notebooks import notebook_stays
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Document, Segment
 
 router = APIRouter()

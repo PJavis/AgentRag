@@ -30,6 +30,7 @@ from src.agentrag.chat.history import CHAT_UPLOADS
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Document, Segment
 
 logger = logging.getLogger(__name__)
@@ -272,7 +273,7 @@ async def purge_if_deleted(
     async with AsyncSessionLocal() as session:
         # The lock waits for a delete that is under way: it has cleared the index already,
         # and the row is there until it commits.
-        alive = select(Document.id).where(Document.id == document_id).with_for_update(read=True, key_share=True)
+        alive = select(Document.id).where(Document.id == document_id).with_for_update(**STAYS)
         if await session.scalar(alive):
             return False
     logger.info("document %s was deleted while it was being worked on; purged", document_id)
@@ -298,15 +299,14 @@ async def delete_document(document_id: uuid.UUID) -> dict[str, Any] | None:
     """Delete one document everywhere. Returns None when it does not exist. Raises
     SearchIndexDown, and deletes nothing, when it would stay searchable."""
     async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, document_id)
-        if doc is None:
+        refs = await delete_documents_in_session(session, [document_id])
+        if not refs:
             return None
-        ref, = await delete_documents_in_session(session, [doc])
-        purged = await commit_delete(session, [ref])
-    return {"document_id": str(document_id), "title": ref.title, "purged": purged.get(ref.document_id, {})}
+        purged = await commit_delete(session, refs)
+    return {"document_id": str(document_id), "title": refs[0].title, "purged": purged.get(str(document_id), {})}
 
 
-async def delete_documents_in_session(session, docs: list[Document]) -> list[PurgeRef]:
+async def delete_documents_in_session(session, document_ids: list[uuid.UUID]) -> list[PurgeRef]:
     """Delete Document rows (and their segments) inside a caller's transaction.
 
     Returns the refs for `commit_delete`, or, where the rows have to go whatever the
@@ -314,9 +314,13 @@ async def delete_documents_in_session(session, docs: list[Document]) -> list[Pur
     """
     # The rows first: an ingest that is saving passages for one of them comes before
     # this, so that they are deleted too, or after it, and finds no row any more.
-    await session.execute(
-        select(Document.id).where(Document.id.in_([d.id for d in docs])).order_by(Document.id).with_for_update()
-    )
+    docs = list(await session.scalars(
+        select(Document)
+        .where(Document.id.in_(document_ids))
+        .order_by(Document.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ))
     refs: list[PurgeRef] = []
     for doc in docs:
         folders = await session.scalars(

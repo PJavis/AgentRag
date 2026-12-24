@@ -13,9 +13,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from src.agentrag.adapter.db import AdapterTransformation
+from src.agentrag.adapter.db import AdapterSourceInsight, AdapterTransformation
 from src.agentrag.adapter.models import OptionalId
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
+from src.agentrag.database.models import Document
 from src.agentrag.services.llm_gateway import LLMGateway
 
 router = APIRouter(prefix="/transformations")
@@ -205,19 +207,19 @@ async def execute_transformation(body: TransformationExecuteRequest):
 
     # Optionally persist as a SourceInsight if source-derived
     if body.source_id:
-        from src.agentrag.adapter.db import AdapterSourceInsight
-        raw = body.source_id.removeprefix("source:")
         try:
-            sid = uuid.UUID(raw)
-            async with AsyncSessionLocal() as session:
+            sid = uuid.UUID(body.source_id.removeprefix("source:"))
+        except ValueError:
+            sid = None
+        async with AsyncSessionLocal() as session:
+            # Not when it was deleted while the model was writing.
+            if sid and await session.get(Document, sid, with_for_update=STAYS):
                 session.add(AdapterSourceInsight(
                     source_id=sid,
                     insight_type=transformation.name,
                     content=text,
                 ))
                 await session.commit()
-        except (ValueError, TypeError):
-            pass
 
     return {
         "output": text,

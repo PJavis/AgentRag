@@ -154,6 +154,9 @@ async def google_callback(request: Request, code: str | None = None, state: str 
     profile = await auth_svc.google_exchange(code, redirect_uri)
     if not profile:
         raise HTTPException(401, "Google authentication failed")
+    # upsert_google_user creates an account for an address that has none.
+    if not settings.AUTH_ALLOW_SIGNUP and await auth_svc.get_user_by_email(profile.get("email") or "") is None:
+        raise HTTPException(403, "Signup is disabled")
     user = await auth_svc.upsert_google_user(profile)
     await auth_svc.update_last_login(user.id)
     token = auth_svc.issue_token(user, ttl_seconds=settings.JWT_TTL_DAYS * 86400)

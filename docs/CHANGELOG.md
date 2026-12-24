@@ -22,11 +22,15 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
    passages of replaced document versions, which were still found and cited.
 4. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google
    accounts only; for the others: `make admin EMAIL=...`.
-5. Postgres, Elasticsearch and Valkey listen on this machine only.
-6. Rename a document once more if it was renamed before: search knew only its first name.
+5. Google sign-in with an empty `GOOGLE_REDIRECT_URI`: Google returned to the API,
+   `http://localhost:8000/on/api/auth/google/callback`, and returns to the web app now,
+   `<FRONTEND_URL>/api/auth/google/callback`. Register the new address at Google, or write
+   the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`.
+6. Postgres, Elasticsearch and Valkey listen on this machine only.
+7. Rename a document once more if it was renamed before: search knew only its first name.
    Documents of the same name could share pictures, and page numbers could be one page off;
    delete and ingest those again.
-7. New values in `.env.example` do not reach an existing `.env`. Worth copying:
+8. New values in `.env.example` do not reach an existing `.env`. Worth copying:
    `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
 
 **New**

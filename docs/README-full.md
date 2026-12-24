@@ -1453,6 +1453,8 @@ GOOGLE_REDIRECT_URI=http://localhost:8000/on/api/auth/google/callback
 FRONTEND_URL=http://localhost:3000
 ```
 
+`GOOGLE_REDIRECT_URI` để trống = `<FRONTEND_URL>/api/auth/google/callback`. Địa chỉ nào được dùng thì phải đăng ký đúng địa chỉ đó ở Google.
+
 ### Endpoints
 
 | Endpoint | Mô tả |

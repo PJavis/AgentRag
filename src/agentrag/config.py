@@ -468,7 +468,7 @@ class Settings(BaseSettings):
     # Google OAuth — leave blank to disable Google sign-in
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
-    GOOGLE_REDIRECT_URI: str | None = None      # e.g. http://localhost:8000/on/api/auth/google/callback
+    GOOGLE_REDIRECT_URI: str | None = None      # blank: <FRONTEND_URL>/api/auth/google/callback
     FRONTEND_URL: str = "http://localhost:3000"
 
     # ── Rate limit & dedupe ────────────────────────────────────────────────────

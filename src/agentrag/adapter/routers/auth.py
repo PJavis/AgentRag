@@ -110,21 +110,21 @@ async def me(request: Request):
 # ── Google OAuth ──────────────────────────────────────────────────────────────
 
 
-def _google_redirect_uri(request: Request) -> str:
-    if settings.GOOGLE_REDIRECT_URI:
-        return settings.GOOGLE_REDIRECT_URI
-    # Build from request: scheme://host/on/api/auth/google/callback
-    base = str(request.base_url).rstrip("/")
-    return f"{base}/on/api/auth/google/callback"
+def _google_redirect_uri() -> str:
+    # Not from the request: the web app passes it on, and the host it names then is
+    # that of the API inside the compose network. The browser cannot open that.
+    return settings.GOOGLE_REDIRECT_URI or (
+        f"{settings.FRONTEND_URL.rstrip('/')}/api/auth/google/callback"
+    )
 
 
 @router.get("/google/start")
-async def google_start(request: Request):
+async def google_start():
     """Redirect user to Google's consent screen."""
     if not (settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET):
         raise HTTPException(400, "Google sign-in is not configured")
     state = auth_svc.random_state()
-    redirect_uri = _google_redirect_uri(request)
+    redirect_uri = _google_redirect_uri()
     url = auth_svc.google_auth_url(state, redirect_uri)
     if not url:
         raise HTTPException(500, "Google OAuth misconfigured")
@@ -150,7 +150,7 @@ async def google_callback(request: Request, code: str | None = None, state: str 
     cookie_state = request.cookies.get("agentrag_oauth_state")
     if not state or not cookie_state or state != cookie_state:
         raise HTTPException(400, "Invalid OAuth state")
-    redirect_uri = _google_redirect_uri(request)
+    redirect_uri = _google_redirect_uri()
     profile = await auth_svc.google_exchange(code, redirect_uri)
     if not profile:
         raise HTTPException(401, "Google authentication failed")

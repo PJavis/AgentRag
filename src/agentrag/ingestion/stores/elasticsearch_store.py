@@ -139,6 +139,12 @@ class ElasticsearchStore:
         await self.client.indices.delete(index=index_name)
         return True
 
+    async def exact_field(self, index: str, field: str) -> str:
+        """The field that holds an id as a whole. In an index that was made by
+        scripts/migrate_structmem_indices.py the ids are text, with a keyword field below."""
+        found = await self.client.indices.get_field_mapping(index=index, fields=f"{field}.keyword")
+        return f"{field}.keyword" if any(i["mappings"] for i in found.values()) else field
+
     async def delete_document(
         self,
         titles: Collection[str],

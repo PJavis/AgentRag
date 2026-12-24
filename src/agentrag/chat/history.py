@@ -243,7 +243,8 @@ class ConversationStore:
                 conflicts="proceed", refresh=True, ignore_unavailable=True,
             )
         except Exception as exc:  # noqa: BLE001 — the chat itself is already deleted
-            logger.warning("chat memory purge failed for %s: %s", conversation_ids, exc)
+            logger.warning("What was remembered of the deleted chats %s is still there (%s). When Elasticsearch "
+                           "works again, run scripts/ops/purge_orphan_segments.py --apply", conversation_ids, exc)
 
     async def list_conversations(self, limit: int = 20) -> list[dict[str, Any]]:
         async with AsyncSessionLocal() as session:

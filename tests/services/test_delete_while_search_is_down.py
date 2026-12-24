@@ -7,6 +7,7 @@ when it answered but could not delete, just restarted or with a full disk."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import uuid
 from types import SimpleNamespace
@@ -20,9 +21,10 @@ import main
 from scripts.ops import purge_orphan_segments
 from src.agentrag.adapter.account_deletion import delete_user_data
 from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.chat.history import ConversationStore
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
-from src.agentrag.database.models import Document, Project, Segment, User
+from src.agentrag.database.models import Conversation, Document, Project, Segment, User
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
 from src.agentrag.ingestion.stores import elasticsearch_store
@@ -174,15 +176,15 @@ async def test_a_delete_waits_for_an_ingest_that_is_saving(db, ids, index):
 async def test_two_documents_of_one_name_that_are_deleted_at_once_leave_nothing(ui, db, ids, index):
     """The web app deletes a selection all at once. What is known by the name only belongs to
     both, so it stays with the other document: each of the two left it to the other."""
-    name, copy = f"Phác đồ {uuid.uuid4()}", uuid.uuid4()
+    name, second = f"Phác đồ {uuid.uuid4()}", uuid.uuid4()
     async with db() as s:
         first = await s.get(Document, ids["document"])
         first.title = name
-        s.add(Document(id=copy, project_id=first.project_id, source_type="pdf", source_id=first.source_id, title=name))
+        s.add(Document(id=second, project_id=first.project_id, source_type="pdf", source_id=first.source_id, title=name))
         await s.commit()
     index.rows["seg"].append({"document_title": name})  # from before passages had a document id
 
-    answers = await asyncio.gather(*(ui.delete(f"/on/api/sources/{i}") for i in (ids["document"], copy)))
+    answers = await asyncio.gather(*(ui.delete(f"/on/api/sources/{i}") for i in (ids["document"], second)))
 
     assert [a.status_code for a in answers] == [200, 200]
     assert index.rows["seg"] == [{"document_id": "other"}] and index.rows["mem"] == [{"group_id": "other"}]
@@ -230,7 +232,7 @@ async def test_removing_duplicates_stops_when_a_copy_cannot_be_deleted(db, ids, 
 
     assert stats["deleted"] == 0 and len(stats["errors"]) == 1
     async with db() as s:
-        assert [await s.get(Document, copy) is not None for copy in copies] == [True, True]
+        assert [await s.get(Document, i) is not None for i in copies] == [True, True]
 
 
 async def test_the_backup_of_a_copy_keeps_what_a_refused_delete_has_removed(db, ids, tmp_path):
@@ -252,43 +254,77 @@ async def test_the_backup_of_a_copy_keeps_what_a_refused_delete_has_removed(db, 
 # ── what an operator runs afterwards ─────────────────────────────────────────
 
 
-class _Index:
-    """As much of Elasticsearch as the script uses."""
-
-    def __init__(self, **rows: list[dict]):
-        self.rows = rows
-        self.indices = SimpleNamespace(exists=self._exists)
-
-    async def _exists(self, *, index):
-        return index in self.rows
-
-    async def search(self, *, index, aggs, **_kw):
-        by = aggs["docs"]["composite"]["sources"][0]["id"]["terms"]["field"]
-        keys = sorted({row[by] for row in self.rows[index]})
-        return {"aggregations": {"docs": {"buckets": [
-            {"key": {"id": key}, "doc_count": sum(row[by] == key for row in self.rows[index]),
-             "title": {"hits": {"hits": [{"_source": {"document_title": "x"}}]}}} for key in keys]}}}
-
-    async def delete_by_query(self, *, index, body, **_kw):
-        (by, key), = body["query"]["term"].items()
-        kept = [row for row in self.rows[index] if row[by] != key]
-        deleted, self.rows[index] = len(self.rows[index]) - len(kept), kept
-        return {"deleted": deleted}
+@pytest.fixture
+async def left_over(db, ids, index, monkeypatch):
+    """What the index holds of a document, a file and a chat that are gone, next to those that are not."""
+    chat = uuid.uuid4()
+    async with db() as s:
+        s.add(Conversation(id=chat))
+        await s.commit()
+    index.rows["seg"] = [{"document_id": str(ids["document"])}, {"document_id": "gone", "document_title": "Liều cũ"}]
+    index.rows["mem"][1]["group_id"] = "gone_pdf"
+    index.rows["chat"] = [{"conversation_id": str(chat)}, {"conversation_id": "gone"}, {"conversation_id": "gone"}]
+    monkeypatch.setattr(settings, "CHAT_MEMORY_INDEX", "chat")
+    return index
 
 
-@pytest.mark.parametrize("apply", [False, True])
-async def test_the_script_finds_passages_and_facts_without_a_document(db, ids, monkeypatch, apply):
-    mine, gone = str(ids["document"]), str(uuid.uuid4())
-    group, lost = StructMemService.normalize_group_id(f"{mine}/x.pdf"), "a_deleted_document_x_pdf"
-    index = _Index(seg=[{"document_id": mine}, {"document_id": gone}],
-                   mem=[{"group_id": group}, {"group_id": lost}, {"group_id": lost}])
-    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore",
-                        lambda: SimpleNamespace(client=index, index_name="seg"))
-    monkeypatch.setattr(settings, "STRUCTMEM_INDEX", "mem")
+async def test_the_script_only_lists_what_belongs_to_nobody(left_over):
+    before = copy.deepcopy(left_over.rows)
+    report = await purge_orphan_segments.purge(apply=False)
+    assert {name: list(report[name]["orphans"]) for name in ("seg", "mem", "chat")} == {
+        "seg": ["gone"], "mem": ["gone_pdf"], "chat": ["gone"]}
+    assert left_over.rows == before
 
-    report = await purge_orphan_segments.purge(apply)
 
-    assert [list(report[name]["orphans"]) for name in ("seg", "mem")] == [[gone], [lost]]
-    left = {name: [next(iter(row.values())) for row in rows] for name, rows in index.rows.items()}
-    assert left == ({"seg": [mine], "mem": [group]} if apply else
-                    {"seg": [mine, gone], "mem": [group, lost, lost]})
+async def test_the_script_removes_what_belongs_to_nobody(left_over):
+    report = await purge_orphan_segments.purge(apply=True)
+    assert "error" not in report and [report[name]["deleted"] for name in ("seg", "mem", "chat")] == [1, 1, 2]
+    assert [len(left_over.rows[name]) for name in ("seg", "mem", "chat")] == [1, 1, 1]
+    again = await purge_orphan_segments.purge(apply=True)
+    assert not any(again[name]["orphans"] for name in ("seg", "mem", "chat"))
+
+
+@pytest.mark.parametrize("wrong", ["seg", "mem", "chat"])
+async def test_an_index_that_looks_wrong_does_not_keep_the_script_from_the_others(left_over, wrong):
+    """Most of it belonging to nobody is what a wrong database looks like. Facts of documents
+    that were deleted long ago look like that too, and nothing was cleaned at all."""
+    key = next(iter(left_over.rows[wrong][0]))
+    left_over.rows[wrong] += [{key: f"gone {i}"} for i in range(3)]
+    before = copy.deepcopy(left_over.rows)
+
+    report = await purge_orphan_segments.purge(apply=True)
+
+    assert "4 of 5" in report[wrong]["refused"] and wrong in report["error"]  # the error is the exit code 1
+    others = {"seg", "mem", "chat"} - {wrong}
+    assert left_over.rows[wrong] == before[wrong] and all(len(left_over.rows[name]) == 1 for name in others)
+    assert not any("refused" in report[name] for name in others)
+    await purge_orphan_segments.purge(apply=True, force=True)
+    assert len(left_over.rows[wrong]) == 1
+
+
+async def test_the_script_reads_an_index_whose_ids_are_text(left_over):
+    """scripts/migrate_structmem_indices.py makes such indexes."""
+    left_over.as_text = {"mem", "chat"}
+    await purge_orphan_segments.purge(apply=True)
+    assert [len(left_over.rows[name]) for name in ("seg", "mem", "chat")] == [1, 1, 1]
+
+
+async def test_passages_without_an_id_are_removed_when_no_document_ever_had_their_title(db, ids, left_over):
+    present, first, gone = (f"{name} {uuid.uuid4()}" for name in ("Phác đồ suy tim", "scan_0412", "Warfarin"))
+    async with db() as s:
+        (await s.get(Document, ids["document"])).title = present
+        s.add(Segment(document_id=ids["document"], content="Liều", extra_metadata={"document_title": first}))
+        await s.commit()
+    left_over.rows["seg"] += [{"document_title": t} for t in (present, first, gone, gone)]
+
+    report = await purge_orphan_segments.purge(apply=True)
+
+    assert report["seg"]["orphans"]["gone"] == {"entries": 1, "title": "Liều cũ"}
+    assert report["seg"]["orphans_without_id"] == {gone: 2}
+    assert [row.get("document_title") for row in left_over.rows["seg"]] == [None, present, first]
+
+
+async def test_what_is_remembered_of_a_chat_and_stays_is_logged_with_the_script(db, search_is_down, caplog):
+    chat = uuid.uuid4()
+    await ConversationStore().purge_artifacts([str(chat)])
+    assert str(chat) in caplog.text and "purge_orphan_segments.py" in caplog.text

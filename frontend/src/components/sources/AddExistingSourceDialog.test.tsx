@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { sourcesApi } from '@/lib/api/sources'
 import { AddExistingSourceDialog } from './AddExistingSourceDialog'
 
 const add = vi.hoisted(() => vi.fn().mockResolvedValue({}))
@@ -27,4 +28,14 @@ it('finds sources by name and by text, and adds the one that was ticked', async 
   fireEvent.click(screen.getByRole('button', { name: /add ?selected/i }))
 
   await vi.waitFor(() => expect(add).toHaveBeenCalledWith({ notebookId: 'n', sourceIds: ['b2'] }))
+})
+
+it('finds a file name whose accents are letters of their own, as a Mac writes them', async () => {
+  const title = 'Phác đồ gan.pdf'.normalize('NFD')
+  vi.mocked(sourcesApi.list).mockResolvedValueOnce([{ id: 'm', title, created: '2025-01-01' }] as never)
+  render(<AddExistingSourceDialog open onOpenChange={vi.fn()} notebookId="n" />)
+  await screen.findByText(title)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'phác đồ' } })
+  await screen.findByText('Dược thư')
+  expect(screen.queryByText(title)).toBeInTheDocument()
 })

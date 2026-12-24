@@ -92,8 +92,10 @@ export function AddExistingSourceDialog({
       })
 
       // The search reads the text; the box also promises names.
-      const words = debouncedSearchQuery.toLowerCase().split(/\s+/).filter(Boolean)
-      const named = allSources.filter(s => words.every(w => (s.title ?? '').toLowerCase().includes(w)))
+      // File names from a Mac have their accents as letters of their own.
+      const plain = (text: string) => text.normalize('NFC').toLowerCase()
+      const words = plain(debouncedSearchQuery).split(/\s+/).filter(Boolean)
+      const named = allSources.filter(s => words.every(w => plain(s.title ?? '').includes(w)))
       const known = new Map(allSources.map(s => [s.id, s]))
       const containing = response.results.filter(r => !named.some(s => s.id === r.id)).map(r => known.get(r.id) ?? ({
         id: r.id,

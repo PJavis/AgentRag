@@ -130,6 +130,10 @@ export function useConversations<Session extends BaseChatSession>(
   const deleteMutation = useMutation({
     mutationFn: api.remove,
     onSuccess: (_, deletedId) => {
+      // An answer that is still being written could not be saved any more.
+      useChatTurnsStore.getState().turns
+        .filter(t => t.scope === scope && t.sessionId === deletedId)
+        .forEach(t => t.controller.abort())
       // Out of the list at once: the latest one of it is opened next.
       queryClient.setQueryData<Session[]>(listQuery.queryKey, list => list?.filter(s => s.id !== deletedId))
       reloadList()

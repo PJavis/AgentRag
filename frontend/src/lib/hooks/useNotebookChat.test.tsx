@@ -47,6 +47,7 @@ vi.mock('@/lib/api/chat', () => ({
 /** A stream the test writes, one for each question that is asked. */
 interface Stream {
   asked: Record<string, unknown>
+  signal: AbortSignal
   send: (event: string, data: object) => Promise<void>
   end: () => Promise<void>
   lose: () => Promise<void>
@@ -67,7 +68,7 @@ const openStream = vi.fn(async (_url: string, init: RequestInit) => {
     await send('done', { reasoning_path: 'semantic' })
     await end()
   }
-  streams.push({ asked, send, end, lose, finish })
+  streams.push({ asked, signal: init.signal!, send, end, lose, finish })
   return new Response(body)
 })
 
@@ -516,6 +517,17 @@ describe('the conversation of a question', () => {
     act(() => chat.current.deleteSession('later'))
     await waitFor(() => expect(onScreen(chat)).toEqual(OLD))
     expect((await ask(chat, 'next question')).asked.session_id).toBe('s')
+  })
+
+  it('takes the answer that is being written with it when it is deleted', async () => {
+    server.chats.set('later', [])
+    const chat = render()
+    await waitFor(() => expect(chat.current.currentSessionId).toBe('later'))
+    const stream = await ask(chat, 'new question')
+    await stream.send('token', { text: 'half an answer' })
+    act(() => chat.current.deleteSession('later'))
+    await waitFor(() => expect(onScreen(chat)).toEqual(OLD))
+    expect(stream.signal.aborted).toBe(true)
   })
 
   it('counts as empty only when that is known', async () => {

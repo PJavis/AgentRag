@@ -15,10 +15,12 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from src.agentrag.common.logs import log_lines
 from src.agentrag.services.knowledge_service import KnowledgeService
 from src.agentrag.services.security_service import SecurityService
 
 
+log_lines()  # before FastMCP does it: its handler breaks lines at 80 columns, also in a file
 mcp = FastMCP("AgentRag")
 
 # Lazy-initialized singletons — avoids DB/ES connections at import time

@@ -9,10 +9,13 @@ Or with uvicorn + worker in separate terminals:
 """
 from __future__ import annotations
 
+import logging
+
 from arq import cron
 from arq.connections import RedisSettings
 
 from src.agentrag.common.build_info import log_build_banner
+from src.agentrag.common.logs import log_lines
 from src.agentrag.config import settings as app_settings
 from src.agentrag.worker.functions import (
     chat_memory,
@@ -24,6 +27,9 @@ from src.agentrag.worker.functions import (
     vision_extract,
 )
 from src.agentrag.worker.pool import set_pool
+
+log_lines()
+logging.getLogger("arq").propagate = False  # the arq command gives it a handler of its own
 
 
 async def _on_startup(ctx: dict) -> None:

@@ -30,12 +30,12 @@ python cli.py conversations list
 ## Data flow
 1. `chat` command → `_chat_loop(conversation_id, document_title)`.
 2. `_chat_loop` tạo `ConversationStore` (từ `src.agentrag.chat.history`), resolve active conversation qua `state`, và lấy agent qua `get_agent_service()` (từ `src.agentrag.agent.factory`; luồng do `AGENT_BACKEND` chọn).
-3. Mỗi lượt: lưu user message (`store.append_message`), lấy lịch sử (`store.list_messages(limit=settings.CHAT_HISTORY_WINDOW)`), rồi gọi `agent.chat_stream(question, document_title, chat_history)`.
+3. Mỗi lượt: lấy lịch sử (`chat.turns.load_history`, giống các route API) **trước khi** lưu user message (`store.append_message`), để câu hỏi không nằm trong lịch sử của chính nó; rồi gọi `agent.chat_stream(question, document_title, chat_history)`.
 4. `chat_stream` yield các dòng SSE; `_stream_turn` parse bằng `_parse_sse` và render trong một `rich.live.Live` block với `Spinner`.
 5. Sau khi xong: render answer (`rich.markdown.Markdown`), citations table, và nếu có thì in `SQL: ...` / `path: ...`; cuối cùng lưu assistant message kèm citations.
 
 Upstream caller: người dùng / file root `cli.py`.
-Downstream deps: `agent.factory.get_agent_service`, `chat.history.ConversationStore`, `config.settings`.
+Downstream deps: `agent.factory.get_agent_service`, `chat.history.ConversationStore`, `chat.turns.load_history`.
 
 ### SSE events mà `_stream_turn` xử lý
 Khớp với các event do `chat_stream` phát ra (`event: <type>\ndata: <json>\n\n`):
@@ -43,8 +43,8 @@ Khớp với các event do `chat_stream` phát ra (`event: <type>\ndata: <json>\
 | Event | Xử lý trong CLI |
 |---|---|
 | `status` | Cập nhật spinner text `"{step}…"` (vd. `chitchat`, `retrieve`, `decide`, `tool`, `answer`). |
-| `token` | Append vào buffer; hiển thị dần trong Live block. |
-| `done` | Đọc `citations`; lưu `done_data` (gồm `reasoning_path`, `sql_query` nếu có). |
+| `token` | Append vào buffer; hiển thị dần trong Live block. Đây là bản nháp. |
+| `done` | Đọc `answer` — văn bản cuối cùng, được in ra và lưu lại thay cho bản nháp — và `citations`; lưu `done_data` (gồm `reasoning_path`, `sql_query` nếu có). |
 | `error` | In ra `err_console` (stderr, đỏ). |
 
 `reasoning_path` có thể là `chitchat` / `semantic`. CLI chỉ in badge `path:` khi path khác `semantic`; in `SQL:` khi `done` có `sql_query`.
@@ -78,7 +78,7 @@ Khớp với các event do `chat_stream` phát ra (`event: <type>\ndata: <json>\
 ## Config
 | Setting | Dùng ở đâu |
 |---|---|
-| `settings.CHAT_HISTORY_WINDOW` (mặc định `10`) | `chat.py` — số message lịch sử nạp vào mỗi lượt (`store.list_messages(limit=...)`). |
+| `settings.CHAT_HISTORY_WINDOW` (mặc định `10`) | `chat.py`, qua `load_history` — số message lịch sử nạp vào mỗi lượt. |
 
 Không có biến môi trường HTTP nào (vd. `AGENTRAG_API_URL`): CLI chạy agent in-process, không gọi server. Storage/DB do `ConversationStore` và cấu hình của nó quyết định, không phải module này.
 

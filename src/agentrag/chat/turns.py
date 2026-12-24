@@ -15,6 +15,8 @@ Regenerate deliberately does NOT record memory: the original turn was already
 recorded and StructMem has no delete-by-turn, so recording again would store
 both answers.
 
+The chat in the terminal (cli/chat.py) takes its history from here as well.
+
 Each helper here is the one place that behaviour lives. They are best-effort
 where a failure must not cost the user an answer they already received.
 """

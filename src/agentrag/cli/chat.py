@@ -16,11 +16,11 @@ from rich.text import Text
 
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.chat.history import ConversationStore
+from src.agentrag.chat.turns import load_history
 from src.agentrag.cli.state import (
     get_active_conversation,
     set_active_conversation,
 )
-from src.agentrag.config import settings
 
 if TYPE_CHECKING:
     from src.agentrag.agent.graph_service import GraphAgentService
@@ -106,7 +106,8 @@ async def _stream_turn(
             elif event == "error":
                 err_console.print(f"\n[red]Error:[/red] {data.get('message', 'unknown error')}")
 
-    return "".join(tokens), citations, done_data
+    # The tokens are a draft; `answer` is the final text and fits the citations.
+    return done_data.get("answer") or "".join(tokens), citations, done_data
 
 
 async def _chat_loop(
@@ -198,17 +199,15 @@ async def _chat_loop(
             agent = get_agent_service()
             continue
 
+        # Before the question is saved: it is not its own history.
+        history = await load_history(store, cid)
+
         # Save user message
         await store.append_message(
             conversation_id=cid,
             role="user",
             content=question,
             extra_metadata={"document_title": document_title},
-        )
-
-        history = await store.list_messages(
-            conversation_id=cid,
-            limit=settings.CHAT_HISTORY_WINDOW,
         )
 
         # Stream answer

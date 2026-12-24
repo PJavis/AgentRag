@@ -855,17 +855,27 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
 source_router = APIRouter()
 
 
+async def _source_document(source_id: str) -> Document:
+    """The document a chat is about. Its id may come as `source:<uuid>`;
+    conversations are stored and found under the plain one."""
+    async with AsyncSessionLocal() as session:
+        doc = await session.get(Document, _parse_source_uuid(source_id))
+    if doc is None:
+        raise HTTPException(404, "Source not found")
+    return doc
+
+
 @source_router.post("/sources/{source_id}/chat/sessions")
 async def create_source_session(source_id: str, body: CreateSourceChatSessionRequest, request: Request):
     store = ConversationStore()
-    doc_title = await _get_document_title(source_id)
+    doc = await _source_document(source_id)
     identity = get_identity(request)
     conv = await store.create_conversation(
-        title=body.title or doc_title,
+        title=body.title or doc.title,
         user_id=identity.user_id if identity else None,
         extra_metadata={
-            "source_id": source_id,
-            "document_title": doc_title,
+            "source_id": str(doc.id),
+            "document_title": doc.title,
             "model_override": body.model_override,
             _SESSION_META_KEY: True,
         },
@@ -883,12 +893,14 @@ async def create_source_session(source_id: str, body: CreateSourceChatSessionReq
 
 @source_router.get("/sources/{source_id}/chat/sessions")
 async def list_source_sessions(source_id: str):
-    chats = await ConversationStore().list_conversations_of("source_id", source_id)
+    doc = await _source_document(source_id)
+    chats = await ConversationStore().list_conversations_of("source_id", str(doc.id))
     return [_conv_to_session(chat, messages) for chat, messages in chats]
 
 
 @source_router.get("/sources/{source_id}/chat/sessions/{session_id}")
 async def get_source_session(source_id: str, session_id: str):
+    await _source_document(source_id)
     store = ConversationStore()
     conv = await store.get_conversation(session_id)
     if not conv:
@@ -934,6 +946,7 @@ async def send_message(
     request: Request,
 ):
     """SSE streaming chat using direct RAG — strictly filtered to the source document."""
+    doc = await _source_document(source_id)
     store = ConversationStore()
     conv = await store.get_conversation(session_id)
     if not conv:
@@ -947,7 +960,7 @@ async def send_message(
     admin = is_admin(request)
 
     # The document this session chats with, by id: titles are not unique and change.
-    scope_doc = meta.get("source_id") or source_id
+    scope_doc = meta.get("source_id") or doc.id
 
     async def event_stream():
         from src.agentrag.retrieval.context import set_document_scope
@@ -999,7 +1012,7 @@ async def send_message(
             payload={
                 "message": body.message[:200],
                 "message_id": appended.get("message_id") if isinstance(appended, dict) else None,
-                "source_id": source_id,
+                "source_id": str(doc.id),
             },
         )
 

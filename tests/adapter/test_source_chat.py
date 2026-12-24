@@ -5,15 +5,19 @@ import asyncio
 import json
 import uuid
 
+import httpx
 import pytest
 from starlette.requests import Request
 
+import main
 from src.agentrag.adapter.models import SendMessageRequest, UpdateSessionRequest
 from src.agentrag.adapter.routers import chat
 from src.agentrag.agent.service import ANTI_INJECTION_RULE, BUSY_MESSAGE, LOW_RELEVANCE_RULE
 from src.agentrag.chat.history import ConversationStore
 from src.agentrag.config import settings
+from src.agentrag.database.models import Document, Project
 from src.agentrag.retrieval import elasticsearch_retriever
+from src.agentrag.retrieval.context import get_document_scope
 from src.agentrag.services import llm_gateway
 
 QUESTION = "Liều metformin tối đa là bao nhiêu?"
@@ -102,13 +106,66 @@ async def test_the_picked_length_decides_how_much_is_read_and_written(ask):
     assert ["DETAILED request" in c["system_prompt"] for c in ask.calls] == [False, True]
 
 
+@pytest.fixture
+async def source(db):
+    """Id of a document."""
+    async with db() as s:
+        project = Project(name="p")
+        s.add(project)
+        await s.flush()
+        document = Document(project_id=project.id, title="Metformin.pdf", source_type="pdf")
+        s.add(document)
+        await s.commit()
+        return str(document.id)
+
+
+@pytest.fixture
+async def ui(monkeypatch):
+    """The API as the web app calls it. `ui.searched` are the documents each question was limited to."""
+    async def answered(**_kw):
+        ui.searched.append(get_document_scope())
+        return "500 mg.", [], [], []
+
+    monkeypatch.setattr(chat, "_direct_rag", answered)
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t/on/api/sources") as ui:
+        ui.searched = []
+        yield ui
+
+
 @pytest.mark.needs_postgres
-async def test_a_reader_who_leaves_at_the_first_word_finds_the_answer(db, monkeypatch):
+@pytest.mark.parametrize("prefix", ["", "source:", "source%3A"])
+async def test_a_source_has_one_list_of_chats_however_its_id_is_written(ui, source, prefix):
+    chats = f"/{prefix}{source}/chat/sessions"
+    made = await ui.post(chats, json={})
+    assert (made.status_code, made.json()["title"]) == (200, "Metformin.pdf")
+
+    session = f"{chats}/{made.json()['id']}"
+    assert (await ui.post(f"{session}/messages", json={"message": QUESTION})).status_code == 200
+    assert ui.searched == [[source]]
+    assert [m["content"] for m in (await ui.get(session)).json()["messages"]] == [QUESTION, "500 mg."]
+    for written in (source, f"source:{source}"):
+        assert [c["id"] for c in (await ui.get(f"/{written}/chat/sessions")).json()] == [made.json()["id"]]
+
+
+@pytest.mark.needs_postgres
+@pytest.mark.parametrize("unknown", [str(uuid.uuid4()), f"source:{uuid.uuid4()}", "abc"])
+async def test_a_source_that_does_not_exist_has_no_chat(ui, source, unknown):
+    session = f"/{unknown}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"
+    answers = [await ui.post(f"/{unknown}/chat/sessions", json={}), await ui.get(f"/{unknown}/chat/sessions"),
+               await ui.get(session), await ui.post(f"{session}/messages", json={"message": QUESTION})]
+    assert [a.status_code for a in answers] == [404] * 4
+    assert ui.searched == []
+
+
+@pytest.mark.needs_postgres
+async def test_a_reader_who_leaves_at_the_first_word_finds_the_answer(db, monkeypatch, source):
     async def answered(**_kw):
         return "500 mg mỗi ngày.", [], [], []
 
     monkeypatch.setattr(chat, "_direct_rag", answered)
-    store, source = ConversationStore(), str(uuid.uuid4())
+    store = ConversationStore()
     sid = (await store.create_conversation(extra_metadata={"source_id": source}))["conversation_id"]
 
     sent = await chat.send_message(source, sid, SendMessageRequest(message=QUESTION), Request({"type": "http", "headers": []}))

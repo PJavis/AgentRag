@@ -155,8 +155,27 @@ async def test_the_pictures_of_a_long_scan_do_not_use_up_the_limit(monkeypatch):
         for path in ("/on/api/images", "/images"):
             pictures = [(await page.get(f"{path}/none-{n}.png")).status_code for n in range(10)]
             assert pictures == [404] * 10
-        others = [(await page.get("/on/api/ontology/none")).status_code for _ in range(4)]
+        others = [(await page.post("/on/api/ontology/none")).status_code for _ in range(4)]
     assert others == [404] * 3 + [429]
+
+
+async def test_waiting_for_documents_does_not_use_up_the_questions(monkeypatch):
+    """The page asks for its documents again while they are read. With ten of them the
+    minute's 120 requests were gone after 13 seconds, and the next question was refused."""
+    import main
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MIN_DEFAULT", 2)
+    monkeypatch.setattr(rate_limit, "_client", lambda valkey=_Valkey(): valkey)
+    monkeypatch.setattr(rate_limit.time, "time", lambda: 1_000_000.0)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as page:
+        reads = [(await page.get("/ontology/none")).status_code for _ in range(21)]
+        assert reads == [404] * 20 + [429]
+        assert (await page.post("/ontology/none")).status_code == 404
+        # The questions a chat starts with are written by a model, so they count as one.
+        starters = [(await page.get("/sources/none/chat/starters")).status_code for _ in range(2)]
+        assert starters == [404, 429]
 
 
 @pytest.mark.parametrize("peer,forwarded,expected", [

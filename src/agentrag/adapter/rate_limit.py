@@ -1,7 +1,8 @@
-"""Per-user rate limiter backed by Redis (sliding-window counter).
+"""Per-user rate limiter backed by Redis (fixed one-minute windows).
 
-We classify endpoints into buckets:
+We classify requests into buckets:
   - "upload"  → POST /api/sources, /api/sources/json   (RATE_LIMIT_UPLOAD_PER_MIN)
+  - "read"    → GET, unless a model answers it         (10 × RATE_LIMIT_PER_MIN_DEFAULT)
   - "default" → everything else                        (RATE_LIMIT_PER_MIN_DEFAULT)
 Pictures and health / config probes are not counted.
 
@@ -29,17 +30,21 @@ _UPLOAD_PATHS = (
 
 
 def _bucket_for(request: Request) -> str:
-    if request.method == "POST" and any(
-        request.url.path.endswith(p) for p in _UPLOAD_PATHS
-    ):
+    path = request.url.path
+    if request.method == "POST" and any(path.endswith(p) for p in _UPLOAD_PATHS):
         return "upload"
+    # A page asks for its lists again while documents are read; that must not use up
+    # the questions. The questions a chat starts with are written by a model, and
+    # Google's sign-in is open to everybody: both stay strict.
+    if request.method == "GET" and not path.endswith("/starters") and "/api/auth/" not in path:
+        return "read"
     return "default"
 
 
 def _limit_for(bucket: str) -> int:
     if bucket == "upload":
         return settings.RATE_LIMIT_UPLOAD_PER_MIN
-    return settings.RATE_LIMIT_PER_MIN_DEFAULT
+    return settings.RATE_LIMIT_PER_MIN_DEFAULT * (10 if bucket == "read" else 1)
 
 
 def _actor_key(request: Request) -> str:

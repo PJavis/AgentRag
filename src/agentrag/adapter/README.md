@@ -19,7 +19,7 @@ maps each request onto AgentRag's `AgentService`, retrieval, ingestion, and
 | `app.py` | Builds the `adapter` FastAPI sub-app: CORS → RateLimit → Auth middleware, includes every router under `/api`, mounts stored images at `/api/images`, exposes `/` and `/health`. |
 | `auth.py` | `OpenNotebookAuthMiddleware` — resolves `Authorization: Bearer …` to an `AuthIdentity` (JWT first, legacy password fallback), attaches it to `request.state.auth_identity`. Public-prefix allowlist + `is_admin()` / `get_identity()` helpers. |
 | `auth_service.py` | Auth domain logic: bcrypt password hashing, JWT issue/decode (`HS256`), `authenticate()`, signup/`create_user`, Google OAuth (`google_auth_url`/`google_exchange`/`upsert_google_user`), `ensure_user_row` self-heal, `ADMIN_EMAILS` auto-promotion. |
-| `rate_limit.py` | `RateLimitMiddleware` — per-user (or per-IP) fixed-window counter in Redis. Two buckets: `upload` vs `default`. Fails **open** on any Redis error. |
+| `rate_limit.py` | `RateLimitMiddleware` — per-user (or per-IP) fixed-window counter in Redis. Three buckets: `upload`, `read` (GET, unless a model answers it) and `default`. Fails **open** on any Redis error. |
 | `db.py` | SQLAlchemy models auto-created on startup: `AdapterNotebook`, `AdapterNote`, `AdapterTransformation`, `AdapterSourceInsight`, `AdapterChatFeedback`, the `adapter_notebook_sources` M-N table, and `create_adapter_tables()`. |
 | `models.py` | Pydantic request/response schemas matching the open-notebook contract (notebooks, notes, sources, chat, search, activity). |
 | `upload_dedupe.py` | `hash_bytes()` + `find_existing_document()` — SHA-256 content-hash lookup to skip re-ingesting identical uploads. |
@@ -39,7 +39,7 @@ maps each request onto AgentRag's `AgentService`, retrieval, ingestion, and
 | `routers/auth.py` | `/auth/status|signup|login|me|logout` + Google `/auth/google/start|callback`. Issues JWTs as the bearer token. |
 
 ## Public interface
-The module is consumed **only** by the root app (`/home/nguyenquocdung/AgentRag/main.py`),
+The module is consumed **only** by the root app (`main.py`),
 not imported by other backend modules. Mount wiring:
 
 ```python
@@ -125,7 +125,7 @@ Read directly by this module (real names from `src/agentrag/config.py`):
 | `ADAPTER_ADMIN_TOKEN` | `None` | `X-Admin-Token` for `/admin/api/*` and admin activity |
 | `ADAPTER_VERSION` | `"0.7.0"` | reported to `/api/config` |
 | `RATE_LIMIT_ENABLED` | `True` | `rate_limit.py` master switch |
-| `RATE_LIMIT_PER_MIN_DEFAULT` | `120` | default bucket / user / min |
+| `RATE_LIMIT_PER_MIN_DEFAULT` | `120` | default bucket / user / min; reading: ten times that |
 | `RATE_LIMIT_UPLOAD_PER_MIN` | `20` | upload bucket / user / min |
 | `REDIS_URL` | `redis://…` | rate-limit counters + ingest-progress pub/sub |
 | `IMAGE_STORAGE_DIR` | `data/images` | static image mount + chat-upload + per-doc image purge on delete |

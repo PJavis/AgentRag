@@ -93,8 +93,8 @@ class SourceResponse(BaseModel):
     insights_count: int = 0
     created: str
     updated: str
-    command_id: str | None = None
     status: str | None = None
+    message: str = ""  # why it failed
     notebooks: list[str] | None = None
     # Granular ingest progress for the live status chip (Phase 2/3).
     # ingest_stage: queued|parsing|searchable|enriching|done|done_partial|failed

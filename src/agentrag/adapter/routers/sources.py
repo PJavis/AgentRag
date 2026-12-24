@@ -186,6 +186,7 @@ async def _doc_to_source(
         created=doc.created_at.isoformat() if doc.created_at else "",
         updated=(doc.updated_at or doc.created_at).isoformat() if (doc.updated_at or doc.created_at) else "",
         status=status,
+        message=doc.graph_last_error or "",
         notebooks=notebook_ids,
         ingest_stage=doc.graph_status,
         parse_total_pages=doc.parse_total_pages,

@@ -32,10 +32,8 @@ export interface SourceListResponse {
   created: string
   updated: string
   file_available?: boolean
-  // ADD: Async processing fields from Python API
-  command_id?: string
-  status?: string
-  processing_info?: Record<string, unknown>
+  status?: string    // processing | completed | failed
+  message?: string   // why it failed
   // Granular ingest progress (Phase 2/3): live status chip.
   ingest_stage?: string | null   // queued|parsing|searchable|enriching|done|done_partial|failed
   parse_total_pages?: number | null
@@ -50,13 +48,6 @@ export interface SourceDetailResponse extends SourceListResponse {
 }
 
 export type SourceResponse = SourceDetailResponse
-
-export interface SourceStatusResponse {
-  status?: string
-  message: string
-  processing_info?: Record<string, unknown>
-  command_id?: string
-}
 
 export interface CreateNotebookRequest {
   name: string

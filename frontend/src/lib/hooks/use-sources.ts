@@ -5,7 +5,7 @@ import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import { CreateSourceRequest, SourceResponse, SourceStatusResponse, SourceListResponse } from '@/lib/types/api'
+import { CreateSourceRequest, SourceResponse, SourceListResponse } from '@/lib/types/api'
 
 const PAGE_SIZE = 30
 
@@ -35,6 +35,9 @@ function useSourcePages(queryKey: QueryKey, which: Parameters<typeof sourcesApi.
     enabled,
     staleTime: 5 * 1000,
     refetchOnWindowFocus: true,
+    // Live updates (useIngestProgress) need Redis and can break off; this does not.
+    refetchInterval: ({ state }) =>
+      state.data?.pages.some((page) => page.sources.some((s) => s.status === 'processing')) ? 3000 : false,
   })
 
   // Flatten all pages into a single array (memoized to prevent infinite re-renders)
@@ -124,33 +127,6 @@ export function useDeleteSource() {
   })
 }
 
-export function useSourceStatus(sourceId: string, enabled = true) {
-  return useQuery({
-    queryKey: ['sources', sourceId, 'status'],
-    queryFn: () => sourcesApi.status(sourceId),
-    enabled: !!sourceId && enabled,
-    refetchInterval: (query) => {
-      // Auto-refresh every 2 seconds if processing
-      // The query.state.data contains the SourceStatusResponse
-      const data = query.state.data as SourceStatusResponse | undefined
-      if (data?.status === 'processing' || data?.status === 'running' || data?.status === 'queued' || data?.status === 'new') {
-        return 2000
-      }
-      // No auto-refresh if completed, failed, or unknown
-      return false
-    },
-    staleTime: 0, // Always consider status data stale for real-time updates
-    retry: (failureCount, error) => {
-      // Don't retry on 404 (source not found)
-      const axiosError = error as { response?: { status?: number } }
-      if (axiosError?.response?.status === 404) {
-        return false
-      }
-      return failureCount < 3
-    },
-  })
-}
-
 export function useRetrySource() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
@@ -159,10 +135,6 @@ export function useRetrySource() {
   return useMutation({
     mutationFn: (sourceId: string) => sourcesApi.retry(sourceId),
     onSuccess: (result, sourceId) => {
-      // Invalidate status query to refetch latest status
-      queryClient.invalidateQueries({
-        queryKey: ['sources', sourceId, 'status']
-      })
       // Invalidate ALL sources queries to refresh the UI
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })

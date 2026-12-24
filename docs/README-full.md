@@ -1470,7 +1470,7 @@ FRONTEND_URL=http://localhost:3000
 ### Rate limit + upload hardening
 
 Khi `RATE_LIMIT_ENABLED=true`:
-- `RATE_LIMIT_PER_MIN_DEFAULT=120` per-user/min cho chat + search
+- `RATE_LIMIT_PER_MIN_DEFAULT=120` per-user/min cho chat + search; các request chỉ đọc (GET) có hạn mức riêng, gấp 10 lần
 - `RATE_LIMIT_UPLOAD_PER_MIN=20` per-user/min cho upload
 - `UPLOAD_MAX_BYTES=104857600` (100 MB)
 - `UPLOAD_DEDUPE_BY_HASH=true` — skip re-ingest nếu đã thấy bytes
@@ -1543,9 +1543,8 @@ npm run e2e            # = playwright test
 - `e2e/full-ui.spec.ts` smokes all routes; `e2e/deep.spec.ts` drives chat + RAG.
 - The login credentials + `baseURL` (`:3001` in config) are set for the local dev
   stack — adjust to your ports/user.
-- ⚠ The burst of page loads + activity/cost polling can trip
-  `RATE_LIMIT_PER_MIN_DEFAULT` (429 → logout); lower the test burst or raise the
-  limit for the test session to get a clean pass.
+- ⚠ The burst of page loads can trip `RATE_LIMIT_PER_MIN_DEFAULT` (429); lower the
+  test burst or raise the limit for the test session to get a clean pass.
 
 ---
 

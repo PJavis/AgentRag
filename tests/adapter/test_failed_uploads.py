@@ -105,7 +105,9 @@ async def test_the_reason_of_a_failure_is_shown(ui, monkeypatch):
     async with ui:
         source, _ = await _upload(ui, f"{uuid.uuid4().hex}.md")
         status = (await ui.get(f"/sources/{source}/status")).json()
-    assert (status["status"], "embedding server is down" in status["message"]) == ("failed", True)
+        [listed] = [row for row in (await ui.get("/sources")).json() if row["id"] == source]
+    for seen in (status, listed):
+        assert (seen["status"], "embedding server is down" in seen["message"]) == ("failed", True)
 
 
 async def test_an_upload_keeps_the_title_it_was_given_and_its_original(ui):

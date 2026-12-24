@@ -20,7 +20,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **Auto-refetch on return**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh
 - **SSE streaming pattern**: `useAsk` manually parses newline-delimited JSON from `/api/search/ask`; handles incomplete buffers
-- **Status polling**: `useSourceStatus` auto-refetches every 2s while `status === 'running' | 'queued' | 'new'`
+- **Following an upload**: a list of sources asks again every 3s while one of its sources is `processing` (one request for the whole list), and `useIngestProgress` refreshes the lists after live events, at most once a second. Both count towards the user's request limit, so no card asks for itself
 - **What a question searches**: `useNotebookChat` sends the un-ticked sources; the server searches the rest of the notebook, also what the page has not loaded. A quick summary sends the id of its source instead. Notes are not searched
 - **i18n pattern**: `useTranslation` returns standard react-i18next `t` function; access translations via `t('section.key')`
 
@@ -46,7 +46,6 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **SSE buffer handling**: `useAsk` keeps incomplete lines in buffer between reads; incomplete JSON silently skipped
 - **Model override timing**: `useNotebookChat` stores pending model override if no session exists; applied on session creation
 - **Pagination cursor**: `useNotebookSources` uses offset-based pagination; `nextOffset` calculated from page size
-- **Status polling race**: `useSourceStatus` may refetch stale data before server catches up; retry logic has 3-attempt limit
 - **Keyboard trap in dialogs**: Some hooks manage modal state; ensure Dialog/Modal components handle escape key properly
 - **Form data handling**: source creation converts JSON fields to strings in FormData
 - **useTranslation**: Thin wrapper preserving `setLanguage` with language change events for `LanguageLoadingOverlay`

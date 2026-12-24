@@ -5,7 +5,6 @@ import {
   SourceListResponse, 
   SourceDetailResponse, 
   SourceResponse,
-  SourceStatusResponse,
   CreateSourceRequest, 
   UpdateSourceRequest 
 } from '@/lib/types/api'
@@ -65,11 +64,6 @@ export const sourcesApi = {
 
   delete: async (id: string) => {
     await apiClient.delete(`/sources/${id}`)
-  },
-
-  status: async (id: string) => {
-    const response = await apiClient.get<SourceStatusResponse>(`/sources/${id}/status`)
-    return response.data
   },
 
   retry: async (id: string) => {

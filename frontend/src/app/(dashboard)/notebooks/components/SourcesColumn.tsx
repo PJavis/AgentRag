@@ -205,7 +205,6 @@ export function SourcesColumn({
                     onDelete={handleDeleteClick}
                     onRetry={handleRetry}
                     onRemoveFromNotebook={handleRemoveFromNotebook}
-                    onRefresh={onRefresh}
                     onQuickSummary={onQuickSummary}
                     showRemoveFromNotebook={true}
                     contextMode={contextSelections?.[source.id]}

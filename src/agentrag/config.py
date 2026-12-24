@@ -473,7 +473,7 @@ class Settings(BaseSettings):
 
     # ── Rate limit & dedupe ────────────────────────────────────────────────────
     RATE_LIMIT_ENABLED: bool = True
-    RATE_LIMIT_PER_MIN_DEFAULT: int = 120       # per-user per-min for chat/search
+    RATE_LIMIT_PER_MIN_DEFAULT: int = 120       # per-user per-min for chat/search; reading: ten times that
     RATE_LIMIT_UPLOAD_PER_MIN: int = 20         # per-user per-min for uploads
     UPLOAD_MAX_BYTES: int = 100 * 1024 * 1024   # 100 MB
     UPLOAD_DEDUPE_BY_HASH: bool = True

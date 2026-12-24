@@ -2,7 +2,7 @@
 
 - `AddSourceDialog` — a short wizard that adds one source or a batch: files or
   pasted text, a title, and the notebooks they belong to. Reading and embedding
-  happen on the server afterwards; `useSourceStatus()` follows the status.
+  happen on the server afterwards; the lists follow the status.
 - `AddExistingSourceDialog` — links sources that are in the library already.
 - `SourceCard` — one source in a list, with its status, menu and tick box.
 

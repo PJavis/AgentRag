@@ -27,7 +27,12 @@ from src.agentrag.ingestion import pipeline, raptor
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 from src.agentrag.ingestion.stores import elasticsearch_store
-from src.agentrag.services.document_service import delete_document, delete_documents_in_session, purge_if_deleted
+from src.agentrag.services.document_service import (
+    SearchIndexDown,
+    delete_document,
+    delete_documents_in_session,
+    purge_if_deleted,
+)
 from tests.locks import somebody_waits_for
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
 from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
@@ -410,6 +415,23 @@ async def test_facts_of_a_document_deleted_during_the_extraction_are_removed(db,
     _Extractor.meanwhile = lambda: delete_document(indexed)
     assert await _extract_facts(db, indexed, tmp_path) == []
     assert memory.facts == []
+
+
+async def test_facts_do_not_hide_that_a_delete_was_refused(db, indexed, memory, monkeypatch, tmp_path):
+    """Its passages may be gone, and the source was listed as completed again."""
+    async def _refused(*_args, **_kw):
+        return {"seg": 2, "mem": "error:ApiError"}
+
+    async def _delete():
+        with pytest.raises(SearchIndexDown):
+            await delete_document(indexed)
+
+    monkeypatch.setattr(memory, "delete_document", _refused)
+    _Extractor.meanwhile = _delete
+    await _extract_facts(db, indexed, tmp_path)
+    async with db() as s:
+        doc = await s.get(Document, indexed)
+    assert doc.graph_status == "failed" and "not completely deleted" in doc.graph_last_error
 
 
 @pytest.mark.parametrize("changed", ["before the job", "during the extraction", "not at all"])

@@ -144,7 +144,7 @@ Vision (`config.py`):
   `graph_status="done_partial"` rồi return (không raise).
 - **Scan không mô tả được → `failed`, và `graph_ingest` không ghi đè**: scan không có text,
   chỉ có mô tả ảnh. `graph_ingest` và `vision_extract` chạy cạnh nhau, job nào xong trước
-  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed` không có segment.
+  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed`.
 - **`_get_structmem_service()` cache global**: `StructMemService` được khởi tạo lần
   đầu rồi reuse trong process worker — provider/model đổi runtime sẽ không có hiệu lực
   cho tới khi restart worker.

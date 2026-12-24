@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import select, update
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Document, Segment
+from src.agentrag.database.models import Document
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
@@ -70,18 +70,12 @@ async def _outdated(job: GraphIngestJob) -> bool:
 
 
 async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
-    """A scan whose pictures nobody could describe is "failed" and has no passages. That
-    can be known before this job, which runs next to the vision job, has ended. It stays."""
+    """What is "failed" stays that way. While this job runs, the vision job can find that nobody
+    can describe the pictures of a scan, and a delete that not all of the search index lets go."""
     async with AsyncSessionLocal() as session:
         await session.execute(
             update(Document)
-            .where(
-                Document.id == document_id,
-                or_(
-                    Document.graph_status.is_distinct_from("failed"),
-                    exists().where(Segment.document_id == Document.id),
-                ),
-            )
+            .where(Document.id == document_id, Document.graph_status.is_distinct_from("failed"))
             .values(**values)
         )
         await session.commit()

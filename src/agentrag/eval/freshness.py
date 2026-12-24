@@ -33,22 +33,31 @@ def _rank_of(hits: list[dict[str, Any]], needle: str) -> int | None:
     return None
 
 
+async def ingest_all(folder: str) -> None:
+    """For an evaluation: the ingest reports a file that failed and goes on, but on a
+    corpus that lacks documents the scores measure the gap."""
+    from src.agentrag.ingestion.pipeline import ingest_folder
+
+    report = await ingest_folder(folder)
+    if report["failed"]:
+        raise RuntimeError(f"{report['failed']} of {report['total']} documents could not be ingested; see the log")
+
+
 async def run_freshness_check() -> dict[str, Any]:
     """Ingest v1 (stale) → v2 (fresh), then query. Pass if fresh out-ranks stale.
 
     Returns {"pass": bool, "fresh_rank", "stale_rank", "detail"}.
     """
-    from src.agentrag.ingestion.pipeline import ingest_folder
     from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
 
     tmp = Path(tempfile.mkdtemp(prefix="freshness_"))
     try:
         # v1 — stale.
         _write_doc(tmp, _STALE_DOSE)
-        await ingest_folder(str(tmp))
+        await ingest_all(str(tmp))
         # v2 — fresh (same title, updated dose).
         _write_doc(tmp, _FRESH_DOSE)
-        await ingest_folder(str(tmp))
+        await ingest_all(str(tmp))
 
         retriever = ElasticsearchRetriever()
         try:

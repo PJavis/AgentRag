@@ -38,7 +38,7 @@ from src.agentrag.config_validation import validate_settings
 from src.agentrag.eval.benchmark_datasets import load_suite
 from src.agentrag.eval.deepeval_metrics import CaseInput, METRIC_TARGETS, build_judge, score_cases
 from src.agentrag.eval.ragas_eval import extract_context_texts
-from src.agentrag.eval.freshness import run_freshness_check
+from src.agentrag.eval.freshness import ingest_all, run_freshness_check
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.observability.cost import clear_shared_ledger, recent_calls
 
@@ -62,7 +62,6 @@ async def _ingest_gold(examples, group_size: int = 0) -> None:
     > 0 merges that many unique contexts per doc, producing multi-chunk docs
     that activate RAPTOR and introduce distractors.
     """
-    from src.agentrag.ingestion.pipeline import ingest_folder
     from src.agentrag.eval.refusal import group_contexts
 
     tmp = Path(tempfile.mkdtemp(prefix="bench_corpus_"))
@@ -83,7 +82,7 @@ async def _ingest_gold(examples, group_size: int = 0) -> None:
             f"[INFO] ingesting {len(docs)} docs from {len(unique_contexts)} unique "
             f"gold contexts (group_size={group_size})..."
         )
-        await ingest_folder(str(tmp))
+        await ingest_all(str(tmp))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -3,7 +3,7 @@
 Drives the existing vision_extract worker (process_vision_job) over each Document,
 adding segment_type=image segments ONLY (text segments untouched). NOT a re-ingest.
 
-The worker is not idempotent (appends, never dedups), so we DELETE existing image
+The worker skips a picture that has a segment already, so we DELETE existing image
 segments for a doc (Postgres + Elasticsearch) before (re)processing it — making the
 script safe to re-run and resumable.
 

@@ -119,12 +119,15 @@ async def _linked_documents(session, notebook_id: uuid.UUID) -> tuple[list[uuid.
 
 @router.get("/{notebook_id}/delete-preview")
 async def delete_preview(notebook_id: str):
+    nb_uuid = uuid.UUID(notebook_id)
     async with AsyncSessionLocal() as session:
-        exclusive, shared = await _linked_documents(session, uuid.UUID(notebook_id))
+        exclusive, shared = await _linked_documents(session, nb_uuid)
+        notes = await session.scalar(select(func.count()).where(AdapterNote.notebook_id == nb_uuid))
         return {
             "source_count": len(exclusive) + len(shared),
             "exclusive_source_count": len(exclusive),
             "shared_source_count": len(shared),
+            "note_count": notes,
         }
 
 

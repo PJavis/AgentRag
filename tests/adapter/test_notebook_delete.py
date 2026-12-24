@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
-from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
+from src.agentrag.adapter.db import AdapterNote, AdapterNotebook, adapter_notebook_sources
 from src.agentrag.adapter.routers import notebooks
 from src.agentrag.database.models import Document, Project
 from src.agentrag.services import document_service
@@ -48,8 +48,22 @@ async def _documents(db, ids) -> set[str]:
 async def test_preview_counts_exclusive_and_shared_separately(db, two_notebooks):
     ids, _ = two_notebooks
     assert await notebooks.delete_preview(str(ids["a"])) == {
-        "source_count": 2, "exclusive_source_count": 1, "shared_source_count": 1,
+        "source_count": 2, "exclusive_source_count": 1, "shared_source_count": 1, "note_count": 0,
     }
+
+
+async def test_preview_counts_the_notes_and_the_delete_keeps_them(db, two_notebooks):
+    """The dialog said "No notes to delete" for every notebook."""
+    ids, _ = two_notebooks
+    async with db() as s:
+        notes = [AdapterNote(notebook_id=ids[nb], title=nb) for nb in ("a", "a", "b")]
+        s.add_all(notes)
+        await s.commit()
+    assert (await notebooks.delete_preview(str(ids["a"])))["note_count"] == 2
+    await notebooks.delete_notebook(str(ids["a"]), delete_exclusive_sources=True)
+    async with db() as s:
+        kept = [(await s.get(AdapterNote, n.id)).notebook_id for n in notes]
+    assert kept == [None, None, ids["b"]]
 
 
 async def test_delete_exclusive_sources_keeps_the_shared_document(db, two_notebooks):

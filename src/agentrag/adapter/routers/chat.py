@@ -117,11 +117,12 @@ async def _get_document_title(source_id: str) -> str | None:
 
 
 # How a question or a title names a document: "lec10", "Lec. 10", "Bài12",
-# "chuong_03", "file 3". The number is required: "bài", "chương" and "file" alone
-# are ordinary words ("theo bài này"). `more` is a second number ("bài 1 và 2").
+# "chuong_03", "bài số 3". The number is required: "bài", "chương" and "file" alone
+# are ordinary words ("theo bài này"). `more` is a second number ("bài 1 và 2",
+# "bài 1 tới 3") or a part of the first ("bài 2.3").
 _DOCUMENT_NAME_RE = re.compile(
-    r"(?<![^\W_])(?P<kind>chương|chuong|chapter|bài|bai|file|lecture|lec)[\s._-]*(?P<num>\d{1,3})(?!\d)"
-    r"(?P<more>\s*(?:[,&/–-]|và|với|đến|and)\s*\d)?",
+    r"(?<![^\W_])(?P<kind>chương|chuong|chapter|bài|bai|file|lecture|lec)[\s._-]*(?:số\s*)?(?P<num>\d{1,3})(?!\d)"
+    r"(?P<more>\s*(?:[,;&+/.–-]|và|với|đến|tới|hoặc|hay|cùng|and|or|to)?\s*(?:số\s*)?\d)?",
     re.IGNORECASE,
 )
 _SAME_KIND = {"chuong": "chương", "chapter": "chương", "bai": "bài", "lecture": "lec"}

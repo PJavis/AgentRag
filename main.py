@@ -35,7 +35,7 @@ from src.agentrag.adapter.app import adapter
 from src.agentrag.adapter import admin as adapter_admin
 from src.agentrag.adapter.auth import RootAuthMiddleware
 from src.agentrag.adapter.auth_service import jwt_secret
-from src.agentrag.adapter.models import Limit, OptionalId
+from src.agentrag.adapter.models import Limit, OptionalId, OptionalTitle, PassageLimit, Question
 from src.agentrag.common.build_info import log_build_banner
 
 
@@ -220,10 +220,10 @@ async def delete_document(document_id: str):
 
 
 class SearchQuery(BaseModel):
-    query: str = Field(min_length=1)
+    query: Question
     mode: str = "hybrid_kg"
-    top_k: int | None = Field(None, ge=1)
-    document_title: str | None = None
+    top_k: PassageLimit | None = None
+    document_title: OptionalTitle = None
     rerank: bool | None = None
 
 
@@ -267,8 +267,8 @@ async def graph_status(document_id: str):
 
 
 class ChatQuestion(BaseModel):
-    question: str = Field(min_length=1)
-    document_title: str | None = None
+    question: Question
+    document_title: OptionalTitle = None
     conversation_id: OptionalId = None  # none, or an unknown one: a new conversation
     conversation_title: str | None = None
 

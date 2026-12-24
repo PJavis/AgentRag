@@ -936,7 +936,7 @@ curl http://127.0.0.1:8000/ingest/queue
 |---|---|---|
 | `query` | Câu truy vấn | bắt buộc |
 | `mode` | `sparse` / `dense` / `hybrid` / `hybrid_kg` | `hybrid_kg` |
-| `top_k` | Số kết quả | `RETRIEVAL_TOP_K` |
+| `top_k` | Số kết quả, từ 1 đến 500 | `RETRIEVAL_TOP_K` |
 | `document_title` | Lọc theo tài liệu | tất cả |
 | `rerank` | Bật reranking | `RETRIEVAL_RERANK_ENABLED` |
 

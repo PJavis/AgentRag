@@ -83,6 +83,14 @@ async def test_search_lists_each_document_once_with_the_id_that_opens_it(db, fou
 
 
 @pytest.mark.needs_postgres
+@pytest.mark.parametrize("limit", [1, 500])
+async def test_search_returns_as_many_passages_as_it_is_asked_for(db, found, limit):
+    asked = found([])
+    assert (await _post("/search", query="metformin", limit=limit)).status_code == 200
+    assert [a["top_k"] for a in asked] == [limit]
+
+
+@pytest.mark.needs_postgres
 async def test_segments_indexed_before_they_carried_an_id_are_found_by_title(db, found):
     title = f"Cũ {uuid.uuid4()}"
     doc = await _document(db, title)

@@ -5,11 +5,20 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import Query
-from pydantic import AliasChoices, BaseModel, BeforeValidator, Field
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, StringConstraints
 
 # An optional id in a request body. A malformed one is refused with the name of
 # the field; "" means none, as an empty form field sends it.
 OptionalId = Annotated[uuid.UUID | None, BeforeValidator(lambda value: value or None)]
+# The same for a title. One that says something is left as it is: documents are
+# found by their exact title.
+OptionalTitle = Annotated[
+    str | None, BeforeValidator(lambda value: None if isinstance(value, str) and not value.strip() else value)
+]
+# What somebody asks or searches for. Nothing but spaces is not a question.
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# How many passages a search returns. Elasticsearch refuses more than 10,000.
+PassageLimit = Annotated[int, Field(ge=1, le=500)]
 
 # How many rows of a list, and from which one on. Postgres fails on a negative
 # or a huge number.
@@ -150,7 +159,7 @@ class ChatSessionWithMessagesResponse(ChatSessionResponse):
 
 class ExecuteChatRequest(BaseModel):
     session_id: str
-    message: str
+    message: Question
     # What this turn may search: only these documents, or all but these.
     source_ids: list[str] | None = None
     excluded_source_ids: list[str] | None = None
@@ -194,7 +203,7 @@ class ChatFeedback(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
-    message: str
+    message: Question
     model_override: str | None = None
     verbosity: Literal["concise", "detailed"] | None = None
 
@@ -218,9 +227,9 @@ class InsightToNote(BaseModel):
 # ── Search ────────────────────────────────────────────────────────────────────
 
 class SearchRequest(BaseModel):
-    query: str
+    query: Question
     type: str = "text"
-    limit: int = 10
+    limit: PassageLimit = 10
     search_sources: bool = True
     search_notes: bool = True
     minimum_score: float = 0.0
@@ -244,7 +253,7 @@ class SearchResponse(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str
+    question: Question
 
 
 # ── S6: Activity panel ────────────────────────────────────────────────────────

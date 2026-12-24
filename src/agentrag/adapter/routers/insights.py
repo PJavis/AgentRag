@@ -15,7 +15,7 @@ from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
 from src.agentrag.adapter.models import InsightCreate, InsightToNote
-from src.agentrag.adapter.routers.notebooks import notebook_stays
+from src.agentrag.adapter.routers.notebooks import STAYS, notebook_stays
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document, Segment
 
@@ -81,6 +81,8 @@ async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dic
     )
 
     async with AsyncSessionLocal() as session:
+        if not await session.get(Document, sid, with_for_update=STAYS):
+            raise HTTPException(404, "Source not found")  # deleted while the model was writing
         # Upsert by (source_id, insight_type). Merged copies of a source can have left two.
         existing = await session.execute(
             select(AdapterSourceInsight).where(

@@ -12,7 +12,7 @@ import main
 from src.agentrag.adapter.db import AdapterSourceInsight, AdapterTransformation
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project, Segment
-from src.agentrag.services import llm_gateway
+from src.agentrag.services import document_service, llm_gateway
 
 pytestmark = pytest.mark.needs_postgres
 
@@ -84,3 +84,22 @@ async def test_the_newest_of_two_insights_of_one_type_is_renewed(db, ui, prompts
     listed = (await ui.get(f"/sources/{source}/insights")).json()
     assert [i["content"] for i in listed] == ["Kết quả của: Nêu các ý chính.", "bản cũ"]
     assert renewed.json()["id"] == listed[0]["id"]
+
+
+async def test_a_source_that_is_deleted_while_the_model_writes(ui, monkeypatch, picked):
+    """The answer was a bare 500."""
+    source, transformation = picked
+
+    class _Gateway:
+        async def text_response(self, **_kw):
+            assert (await ui.delete(f"/sources/{source}")).status_code == 200
+            return "Tóm tắt"
+
+    monkeypatch.setattr(llm_gateway, "LLMGateway", _Gateway)
+    monkeypatch.setattr(document_service, "_clear_search_index", _nothing_left)
+    answer = await ui.post(f"/sources/{source}/insights", json={"transformation_id": str(transformation.id)})
+    assert (answer.status_code, answer.json()["detail"]) == (404, "Source not found")
+
+
+async def _nothing_left(_refs, _others, *, must):
+    return {}

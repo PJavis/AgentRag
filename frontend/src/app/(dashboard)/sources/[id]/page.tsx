@@ -56,18 +56,15 @@ export default function SourceDetailPage() {
         <div className="overflow-y-auto px-4 pb-6">
           <ChatPanel
             messages={chat.messages}
-            isStreaming={chat.isStreaming}
+            isStreaming={chat.isSending}
+            streamingStep={chat.streamingStep}
             onCancelStreaming={chat.cancelStreaming}
             onSendMessage={(message, model, _domain, verbosity) => chat.sendMessage(message, model, verbosity)}
-            modelOverride={chat.currentSession?.model_override}
-            onModelChange={(model) => {
-              if (chat.currentSessionId) {
-                chat.updateSession(chat.currentSessionId, { model_override: model ?? null })
-              }
-            }}
+            modelOverride={chat.modelOverride}
+            onModelChange={(model) => chat.setModelOverride(model ?? null)}
             sessions={chat.sessions}
             currentSessionId={chat.currentSessionId}
-            onCreateSession={(title) => chat.createSession({ title })}
+            onCreateSession={chat.createSession}
             onSelectSession={chat.switchSession}
             onUpdateSession={(sessionId, title) => chat.updateSession(sessionId, { title })}
             onDeleteSession={chat.deleteSession}

@@ -52,27 +52,3 @@ export function retryQuestionFor(messages: ChatLikeMessage[], index: number) {
   const asked = messages.slice(0, index).findLast(m => m.type === 'human')
   return asked ? { text: asked.content, sourceIds: asked.source_ids ?? undefined } : null
 }
-
-interface IdentifiedMessage {
-  id: string
-  type: 'human' | 'ai'
-  error?: string | null
-}
-
-/**
- * Reconcile local messages with a fresh server copy without losing a
- * client-side failure. When the answer failed, the server has only the
- * question, and a plain `setMessages(server)` (run whenever a send finishes)
- * erased the error bubble and its Retry one tick after it rendered. It is kept
- * after the question. An answer at the end means that only the connection was
- * lost: the server saves all of it before it sends the first word.
- */
-export function mergeServerMessages<T extends IdentifiedMessage>(server: T[], local: T[]): T[] {
-  const failures = server.at(-1)?.type === 'ai' ? [] : local.filter(m => m.error)
-  return failures.length ? [...server, ...failures] : server
-}
-
-/** A new turn supersedes an earlier failed one (it would sort after it otherwise). */
-export function dropClientFailures<T extends IdentifiedMessage>(messages: T[]): T[] {
-  return messages.some(m => m.error) ? messages.filter(m => !m.error) : messages
-}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { Citation, NotebookChatMessage } from './api'
+import type { Citation, ChatMessage } from './api'
 
 describe('RAG signal type fields', () => {
   it('Citation accepts node_level, context_text, raptor_summary segment_type', () => {
@@ -10,8 +10,8 @@ describe('RAG signal type fields', () => {
     expect(c.node_level).toBe(1)
     expect(c.segment_type).toBe('raptor_summary')
   })
-  it('NotebookChatMessage accepts domain_route + retrieval_mode', () => {
-    const m: NotebookChatMessage = {
+  it('ChatMessage accepts domain_route + retrieval_mode', () => {
+    const m: ChatMessage = {
       id: '1', type: 'ai', content: 'a',
       domain_route: 'tim_mach', retrieval_mode: 'hybrid_kg',
     }

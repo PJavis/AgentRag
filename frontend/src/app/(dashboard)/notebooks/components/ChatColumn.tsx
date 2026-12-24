@@ -80,13 +80,13 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       streamingStep={chat.streamingStep}
       onCancelStreaming={chat.cancelStreaming}
       onSendMessage={chat.sendMessageStreaming}
-      onRegenerateMessage={(messageId, domainFilter, verbosity) => chat.regenerateMessage(messageId, domainFilter, verbosity)}
-      onSendImageMessage={(message, file) => chat.sendImageMessage(message, file)}
-      modelOverride={chat.currentSession?.model_override ?? chat.pendingModelOverride ?? undefined}
+      onRegenerateMessage={chat.regenerateMessage}
+      onSendImageMessage={chat.sendImageMessage}
+      modelOverride={chat.modelOverride}
       onModelChange={(model) => chat.setModelOverride(model ?? null)}
       sessions={chat.sessions}
       currentSessionId={chat.currentSessionId}
-      onCreateSession={(title) => chat.createSession(title)}
+      onCreateSession={chat.createSession}
       onSelectSession={chat.switchSession}
       onUpdateSession={(sessionId, title) => chat.updateSession(sessionId, { title })}
       onDeleteSession={chat.deleteSession}

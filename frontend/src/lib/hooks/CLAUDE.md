@@ -6,7 +6,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 
 - **Query hooks** (`useNotebookSources`, `useSources`): TanStack Query wrappers for source data with infinite scroll and refetch strategies
 - **Mutation hooks** (`useCreateSource`, `useDeleteSource`, `useRetrySource`): Server mutations with toast notifications and cache invalidation
-- **Chat hooks** (`useNotebookChat`, `useSourceChat`): Complex session management and message streaming
+- **Chat hooks** (`useNotebookChat`, `useSourceChat`): how each chat sends a question and reads its answer. The conversations, the running answer, Stop and Retry are the same in both and live in `useConversations`
 - **Streaming hooks** (`useAsk`): SSE parsing for multi-stage Ask workflows (strategy → answers → final answer)
 - **Model hooks** (`useModels`, `useModelDefaults`): the models in use, read only; `useTransformations`: the saved prompts
 - **Utility hooks** (`useToast`, `useAuth`): UI state and auth checking
@@ -15,7 +15,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 ## Important Patterns
 
 - **TanStack Query integration**: All data hooks use `useQuery`/`useMutation` with `QUERY_KEYS` for cache consistency
-- **Local turn**: `useNotebookChat` keeps the last question of each conversation and its answer in `chat-turns-store` until the server's list has them; `messagesOnScreen` joins the two. Not in the component: an answer goes on, with Stop, while the reader is in another conversation or on another page
+- **Local turn**: `useConversations` keeps the last question of each conversation and its answer in `chat-turns-store` until the server's list has them; `messagesOnScreen` joins the two. Not in the component: an answer goes on, with Stop, while the reader is in another conversation or on another page
 - **Cache invalidation**: Broad invalidation of query keys on mutations (e.g., `['sources']` catches all source queries)
 - **Auto-refetch on return**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh
@@ -42,9 +42,9 @@ React hooks for API data fetching, state management, and complex workflows (chat
 ## Important Quirks & Gotchas
 
 - **Cache invalidation breadth**: Invalidating `['sources']` affects ALL source queries; be precise if performance matters
-- **Late results in chat**: Bring them to the screen through the `update` that `startTurn` returns; it ignores a turn that another one has replaced
+- **Late results in chat**: Bring them to the screen through what `ask` hands to the request, or the `update` that `startTurn` returns; both ignore a turn that another one has replaced
 - **SSE buffer handling**: `useAsk` keeps incomplete lines in buffer between reads; incomplete JSON silently skipped
-- **Model override timing**: `useNotebookChat` stores pending model override if no session exists; applied on session creation
+- **Model override timing**: `useConversations` keeps a model that is picked before there is a conversation, and gives it to the first one
 - **Pagination cursor**: `useNotebookSources` uses offset-based pagination; `nextOffset` calculated from page size
 - **Keyboard trap in dialogs**: Some hooks manage modal state; ensure Dialog/Modal components handle escape key properly
 - **Form data handling**: source creation converts JSON fields to strings in FormData

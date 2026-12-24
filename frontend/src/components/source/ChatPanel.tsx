@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Bot, Send, Loader2, Clock, RefreshCcw, Paperclip, X, Square, AlertTriangle } from 'lucide-react'
 import {
-  SourceChatMessage,
+  ChatMessage,
   BaseChatSession,
   DomainFilterValue,
   Citation,
@@ -27,14 +27,14 @@ import { FollowupChips } from '@/components/source/FollowupChips'
 import { AnswerMarkdown, useReferenceClicks } from '@/components/source/AnswerMarkdown'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { chatFailure, retryQuestionFor } from '@/lib/utils/chat-errors'
-import type { StreamingStep } from '@/lib/hooks/useNotebookChat'
+import type { StreamingStep } from '@/lib/stores/chat-turns-store'
 
 // Stable empty list: `?? []` inline would be a new array every render and
 // defeat AnswerMarkdown's memo for every message without citations.
 const EMPTY_CITATIONS: Citation[] = []
 
 interface ChatPanelProps {
-  messages: SourceChatMessage[]
+  messages: ChatMessage[]
   isStreaming: boolean
   onSendMessage: (
     message: string,
@@ -108,7 +108,7 @@ export function ChatPanel({
   const [attachedImage, setAttachedImage] = useState<File | null>(null)
   const attachedPreview = attachedImage ? URL.createObjectURL(attachedImage) : null
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const [traceMessage, setTraceMessage] = useState<SourceChatMessage | null>(null)
+  const [traceMessage, setTraceMessage] = useState<ChatMessage | null>(null)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const { handleReferenceClick, handleCitationClick } = useReferenceClicks()

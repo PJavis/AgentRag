@@ -3,11 +3,9 @@
 import { Zap, Brain, Database, RotateCcw, Hospital } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { NotebookChatMessage, SourceChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 
-type ChatMsg = NotebookChatMessage | SourceChatMessage
-
-export function deriveCritiqueState(message: ChatMsg): 'verified' | 'corrected' | null {
+export function deriveCritiqueState(message: ChatMessage): 'verified' | 'corrected' | null {
   const ranCritique = (message.timings_ms?.critique ?? 0) > 0
   if (!ranCritique) return null
   const corrected = (message.tool_trace ?? []).some(
@@ -22,7 +20,7 @@ const PATH_META: Record<string, { labelKey: string; icon: typeof Zap }> = {
   structured: { labelKey: 'ragSignals.structured', icon: Database },
 }
 
-export function MessageSignals({ message }: { message: ChatMsg }) {
+export function MessageSignals({ message }: { message: ChatMessage }) {
   const { t } = useTranslation()
   const path = message.reasoning_path || ''
   const pathMeta = PATH_META[path]

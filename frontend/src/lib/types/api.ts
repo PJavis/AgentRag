@@ -143,7 +143,7 @@ export interface Citation {
   image_url?: string | null
 }
 
-export interface SourceChatMessage {
+export interface ChatMessage {
   id: string
   type: 'human' | 'ai'
   content: string
@@ -166,7 +166,7 @@ export interface SourceChatMessage {
 }
 
 export interface SourceChatSessionWithMessages extends SourceChatSession {
-  messages: SourceChatMessage[]
+  messages: ChatMessage[]
 }
 
 export interface CreateSourceChatSessionRequest {
@@ -212,30 +212,8 @@ export interface ChatTimings {
   [stage: string]: number | undefined
 }
 
-export interface NotebookChatMessage {
-  id: string
-  type: 'human' | 'ai'
-  content: string
-  timestamp?: string
-  citations?: Array<Record<string, unknown>>
-  tool_trace?: ToolTraceEntry[]
-  reasoning_path?: string | null
-  timings_ms?: ChatTimings
-  plan_subqueries?: unknown[]
-  sql_query?: string | null
-  follow_ups?: string[]
-  domain_route?: string | null
-  retrieval_mode?: string | null
-  /** Client-only: the stream broke after some output. Never sent by the server. */
-  error?: string | null
-  /** Client-only, with `error`: what was asked, for Retry. */
-  question?: string
-  /** Of a question that names its sources (a quick summary). */
-  source_ids?: string[] | null
-}
-
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {
-  messages: NotebookChatMessage[]
+  messages: ChatMessage[]
 }
 
 export interface CreateNotebookChatSessionRequest {

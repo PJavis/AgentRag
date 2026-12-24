@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { ChevronRight, Activity, Clock, ListTree, RotateCcw } from 'lucide-react'
 import type {
-  NotebookChatMessage,
+  ChatMessage,
   ChatTimings,
   ToolTraceEntry,
 } from '@/lib/types/api'
@@ -20,7 +20,7 @@ import type {
 interface TraceDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
-  message: NotebookChatMessage | null
+  message: ChatMessage | null
 }
 
 type StageKey =

@@ -1,13 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MessageSignals, deriveCritiqueState } from './MessageSignals'
-import type { NotebookChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({ t: (k: string) => k }),
 }))
 
-function msg(over: Partial<NotebookChatMessage>): NotebookChatMessage {
+function msg(over: Partial<ChatMessage>): ChatMessage {
   return { id: '1', type: 'ai', content: 'a', ...over }
 }
 

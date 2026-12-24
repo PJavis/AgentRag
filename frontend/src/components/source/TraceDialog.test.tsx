@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { TraceDialog, tagCorrective } from './TraceDialog'
-import type { NotebookChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 
 describe('tagCorrective', () => {
   it('flags corrective entries', () => {
@@ -14,7 +14,7 @@ describe('tagCorrective', () => {
 })
 
 describe('TraceDialog', () => {
-  const base: NotebookChatMessage = {
+  const base: ChatMessage = {
     id: '1', type: 'ai', content: 'a',
     timings_ms: { total: 100, answer: 50 },
   }

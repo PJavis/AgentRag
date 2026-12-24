@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SourceChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 import { ChatPanel } from './ChatPanel'
 
 vi.mock('@/lib/hooks/use-modal-manager', () => ({
@@ -12,7 +12,7 @@ vi.mock('@/lib/hooks/use-modal-manager', () => ({
 // jsdom doesn't implement scrollIntoView, which ChatPanel calls in an effect.
 Element.prototype.scrollIntoView = vi.fn()
 
-const turn = (answer: Partial<SourceChatMessage>): SourceChatMessage[] => [
+const turn = (answer: Partial<ChatMessage>): ChatMessage[] => [
   { id: 'q', type: 'human', content: 'Nguyên nhân là gì?' },
   { id: 'a', type: 'ai', content: 'Nguyên nhân gồm', ...answer },
 ]

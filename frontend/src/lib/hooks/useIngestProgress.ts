@@ -25,7 +25,9 @@ export function useIngestProgress(enabled: boolean = true) {
     const refresh = () => {
       timer ??= setTimeout(() => {
         timer = undefined
-        queryClient.invalidateQueries({ queryKey: ['sources'] })
+        // Not into a list that is loading page by page: it would begin again with the first.
+        if (queryClient.isFetching({ queryKey: ['sources'] })) refresh()
+        else queryClient.invalidateQueries({ queryKey: ['sources'] })
       }, 1000)
     }
 

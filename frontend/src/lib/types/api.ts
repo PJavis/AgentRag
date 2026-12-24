@@ -170,6 +170,8 @@ export interface SourceChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
+  /** Client-only, with `error`: what was asked, for Retry. */
+  question?: string
 }
 
 export interface SourceChatSessionWithMessages extends SourceChatSession {
@@ -235,6 +237,8 @@ export interface NotebookChatMessage {
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
+  /** Client-only, with `error`: what was asked, for Retry. */
+  question?: string
 }
 
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {

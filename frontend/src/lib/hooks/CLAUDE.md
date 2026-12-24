@@ -15,7 +15,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 ## Important Patterns
 
 - **TanStack Query integration**: All data hooks use `useQuery`/`useMutation` with `QUERY_KEYS` for cache consistency
-- **Optimistic updates**: Mutations add local state before server response (e.g., notebook chat messages)
+- **Local turn**: `useNotebookChat` keeps the last question and its answer in state until the server's list has them; `messagesOnScreen` joins the two
 - **Cache invalidation**: Broad invalidation of query keys on mutations (e.g., `['sources']` catches all source queries)
 - **Auto-refetch on return**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh
@@ -42,7 +42,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 ## Important Quirks & Gotchas
 
 - **Cache invalidation breadth**: Invalidating `['sources']` affects ALL source queries; be precise if performance matters
-- **Optimistic updates + error handling**: `useNotebookChat` removes optimistic messages on error; ensure cleanup
+- **Late results in chat**: Bring them to the screen through the `update` that `startTurn` returns; it ignores a turn that another one has replaced
 - **SSE buffer handling**: `useAsk` keeps incomplete lines in buffer between reads; incomplete JSON silently skipped
 - **Model override timing**: `useNotebookChat` stores pending model override if no session exists; applied on session creation
 - **Pagination cursor**: `useNotebookSources` uses offset-based pagination; `nextOffset` calculated from page size

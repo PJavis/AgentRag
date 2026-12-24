@@ -39,6 +39,11 @@ describe('retryQuestionFor', () => {
     expect(retryQuestionFor(messages, 3)).toBe('câu 2')
   })
 
+  it('returns the question that the failed answer carries', () => {
+    const failed = { type: 'ai' as const, content: '', error: 'offline', question: 'câu 3' }
+    expect(retryQuestionFor([...messages, failed], 4)).toBe('câu 3')
+  })
+
   it('returns null when there is no earlier question', () => {
     expect(retryQuestionFor([{ type: 'ai' as const, content: 'x' }], 0)).toBeNull()
   })

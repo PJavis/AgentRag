@@ -15,6 +15,7 @@ interface ChatLikeMessage {
   content: string
   reasoning_path?: string | null
   error?: string | null
+  question?: string
 }
 
 export interface ChatFailure {
@@ -42,6 +43,7 @@ export function chatFailure(message: ChatLikeMessage): ChatFailure {
 
 /** The user question that produced the AI message at `index`, for Retry. */
 export function retryQuestionFor(messages: ChatLikeMessage[], index: number): string | null {
+  if (messages[index].question) return messages[index].question
   for (let i = index - 1; i >= 0; i--) {
     if (messages[i].type === 'human') return messages[i].content
   }

@@ -73,12 +73,12 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 1. **Page** (`notebooks/[id]/page.tsx`) fetches initial data, passes `notebookId` to `ChatColumn` component
 2. **Hook call** (`useNotebookChat()`):
    - Queries sessions for notebook via TanStack Query
-   - Sets up message state and works out which sources to leave out
+   - Shows what the server has of the conversation and works out which sources to leave out
    - Returns `{ messages, sendMessageStreaming(), setModelOverride() }`
 3. **Component renders**: `ChatColumn` displays messages, text input
 4. **User sends message**: Component calls `sendMessageStreaming()`
 5. **Hook execution**:
-   - Client-side optimistic update: adds message to local state before response
+   - Shows the question and its answer as a local turn (`lib/utils/chat-turn.ts`) until the server has them
    - Posts to `/api/chat/execute-stream` with the un-ticked sources (`excluded_source_ids`); the list loads in pages, so the ticked ones are not all known here
    - Falls back to `chatApi.sendMessage()` when no stream starts
 6. **Backend response** arrives, TanStack Query updates cache
@@ -143,7 +143,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 - **Token storage**: Stored in localStorage under `auth-storage` key (Zustand persist); consumed by API interceptor
 - **Base URL discovery**: API client fetches base URL from runtime config on first request (async; can be slow on startup)
-- **Optimistic updates**: Chat messages added to state before server confirmation; removed on error
+- **Local chat turn**: Notebook chat never copies the server's messages into state. A question, and an answer that is running, stopped or broken, is one local turn that is joined to the server's list on render, so it stays on screen when a request fails
 - **Modal lifecycle**: Dialogs not auto-reset; parent must clear form state after submit
 - **Focus management**: Dialog auto-focuses first input; can cause layout shifts if inputs are conditional
 - **Cache invalidation breadth**: Trade-off between precision + simplicity; broad invalidation simpler but may over-fetch

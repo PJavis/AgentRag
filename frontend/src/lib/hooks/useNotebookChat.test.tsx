@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContextMode } from '@/app/(dashboard)/notebooks/[id]/page'
 import { chatApi } from '@/lib/api/chat'
+import { queryClient } from '@/lib/api/query-client'
 import { useChatTurnsStore } from '@/lib/stores/chat-turns-store'
 import { retryQuestionFor } from '@/lib/utils/chat-errors'
 import { useNotebookChat } from './useNotebookChat'
@@ -107,7 +108,8 @@ beforeEach(() => {
   server.say('s', 'human', 'old question')
   server.say('s', 'ai', 'old answer')
   streams.length = 0
-  client = new QueryClient({ defaultOptions: { queries: { staleTime: 5 * 60 * 1000, retry: false } } })
+  const { queries, mutations } = queryClient.getDefaultOptions()
+  client = new QueryClient({ defaultOptions: { queries: { ...queries, retry: false }, mutations } })
   useChatTurnsStore.setState({ turns: [] })
   vi.mocked(chatApi).regenerate.mockResolvedValue({ session_id: 's', messages: [] })
   vi.stubGlobal('fetch', openStream)
@@ -241,6 +243,15 @@ describe('an answer that breaks off', () => {
     await stream.lose()
     await waitFor(() => expect(chat.current.isSending).toBe(false))
     expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !apiErrors.genericError'])
+  })
+
+  it('leaves the chat free at once, however long the server takes to say what it has', async () => {
+    const chat = await open()
+    const stream = await ask(chat, 'new question')
+    vi.mocked(chatApi).getSession.mockReturnValueOnce(new Promise(() => {}))
+    await stream.lose()
+    await waitFor(() => expect(onScreen(chat).at(-1)).toBe('A:  !apiErrors.failedToSendMessage'))
+    expect(chat.current.isSending).toBe(false)
   })
 
   it('is not asked for again when the connection is lost before it begins', async () => {
@@ -381,7 +392,7 @@ describe('without a connection', () => {
     const chat = await open()
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
     vi.mocked(chatApi).getSession.mockRejectedValue(new Error('Network Error'))
-    onlineManager.setOnline(false)
+    act(() => onlineManager.setOnline(false))
     for (let round = 0; round < 2; round++) {
       await act(() => chat.current.sendMessageStreaming('new question'))
       expect(chat.current.isSending).toBe(false)

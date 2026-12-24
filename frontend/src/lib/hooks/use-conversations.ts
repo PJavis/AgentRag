@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { keepPreviousData, onlineManager, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -164,16 +164,12 @@ export function useConversations<Session extends BaseChatSession>(
 
   // The conversation a turn belongs to, opened if there is none yet.
   const openSession = async (question: string, { update, signal }: TurnHandle) => {
-    // What is loaded already, else one request; Stop ends the waiting for it. Without a
-    // connection it would wait for that: the question is to fail at once, with Retry.
-    const load = <T,>(query: { queryKey: readonly unknown[]; queryFn: () => Promise<T> }) => {
-      const loaded = () => queryClient.getQueryData<T>(query.queryKey)
-      if (!onlineManager.isOnline()) return loaded()
-      return Promise.race([
-        queryClient.fetchQuery({ ...query, staleTime: Infinity, retry: false }).catch(loaded),
-        new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
-      ])
-    }
+    // What is loaded already, else one request. Stop ends the waiting for it.
+    const load = <T,>(query: { queryKey: readonly unknown[]; queryFn: () => Promise<T> }) => Promise.race([
+      queryClient.fetchQuery({ ...query, staleTime: Infinity, retry: false })
+        .catch(() => queryClient.getQueryData<T>(query.queryKey)),
+      new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+    ])
     let sessionId = currentSessionId
     if (!sessionId) {
       // The list may still be on its way. Without it, a quick question would open
@@ -253,7 +249,7 @@ export function useConversations<Session extends BaseChatSession>(
         // doubled the wait: show the failure under what there is, with Retry.
         console.warn('no complete answer:', err)
         const error = getApiErrorMessage(err, (key) => t(key), started ? 'apiErrors.genericError' : 'apiErrors.failedToSendMessage')
-        update({ answer: { ...answer, error, question, source_ids: sourceIds }, ended: true })
+        update({ answer: { ...answer, error, question, source_ids: sourceIds }, ended: true, running: false })
         toast.error(started ? t('chat.answerFailed') : error)
       }
     }

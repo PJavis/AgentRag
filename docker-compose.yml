@@ -285,7 +285,7 @@ services:
   # Keys are bootstrapped headlessly via LANGFUSE_INIT_* (see below) — no manual
   # UI signup needed. Copy the same public/secret keys into .env
   # (LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY), set LANGFUSE_ENABLED=true +
-  # LANGFUSE_HOST=http://localhost:3000. Override the dev defaults for any shared
+  # LANGFUSE_HOST=http://localhost:3002. Override the dev defaults for any shared
   # deployment.
   langfuse-db:
     image: postgres:16-alpine
@@ -315,7 +315,7 @@ services:
     ports:
       # Host 3002 (NOT 3000) — 3000 is the Next.js frontend's port. Langfuse UI
       # at http://localhost:3002. Set LANGFUSE_HOST=http://localhost:3002 in .env.
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     environment:
       DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
       NEXTAUTH_URL: http://localhost:3002
@@ -336,15 +336,18 @@ services:
   # Local trace + eval UI. Bring up with the observability profile, then set
   # PHOENIX_ENABLED=true in .env. UI at http://localhost:6006.
   phoenix:
-    image: arizephoenix/phoenix:latest
+    image: arizephoenix/phoenix:23
     container_name: agentrag-phoenix
     profiles: ["observability"]
     restart: unless-stopped
     ports:
-      - "6006:6006"   # UI + OTLP HTTP collector
-      - "4317:4317"   # OTLP gRPC collector
+      # No login, and traces can hold questions: this machine only.
+      - "127.0.0.1:6006:6006"   # UI + OTLP HTTP collector
+      - "127.0.0.1:4317:4317"   # OTLP gRPC collector
     environment:
       PHOENIX_WORKING_DIR: /data
+      # Otherwise this version answers every trace that comes without an API key with 401.
+      PHOENIX_ENABLE_AUTH: "false"
     volumes:
       - phoenix_data:/data
 

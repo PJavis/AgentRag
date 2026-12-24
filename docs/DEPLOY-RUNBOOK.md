@@ -131,9 +131,9 @@ job (~2h/100 docs of graph extraction) — size the ceiling for ingest bursts.
 ## 6. Observability (optional)
 
 > ⚠️ **PHI WARNING:** keep `LANGFUSE_ENABLED=false` on a corpus containing PHI until the live
-> check in **`docs/ops/langfuse-observability.md`** has passed. The leak found on 2026-07-18
-> (question and passages in per-LLM **generation** records) is fixed in code and tested against
-> a local stand-in, not yet against a real Langfuse server.
+> check in **`docs/ops/langfuse-observability.md`** has passed there. The leak found on 2026-07-18
+> (question and passages in per-LLM **generation** records) is fixed, and was checked with real
+> Langfuse and Phoenix servers on 2026-12-24.
 
 `docker compose --profile observability up -d` → Langfuse at `:3002`, Phoenix at its port.
 Set in `.env`: `LANGFUSE_ENABLED=true`, `LANGFUSE_HOST=http://localhost:3002`, the project

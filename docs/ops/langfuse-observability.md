@@ -2,7 +2,7 @@
 
 Self-hosted Langfuse v2 tracing for prod chat turns + user-feedback scores.
 
-## STATUS: NOT enabled in prod — redaction fixed in code, live check still to do
+## STATUS: off by default — redaction fixed, and checked with real servers (2026-12-24)
 
 `config.py` ships `LANGFUSE_ENABLED=False`. Keep it that way in any environment
 holding medical data until the generation check below has passed there.
@@ -19,15 +19,24 @@ mask, before anything is traced: at API startup and in `make_async_openai()`, wh
 covers the worker. When it cannot, LLM calls are not traced. Phoenix follows the same
 switch, also for the text and the vectors of embeddings, which Langfuse never gets.
 `tests/observability/test_trace_privacy.py` checks the bytes sent to a local
-stand-in for both servers (langfuse 2.60.10); no real Langfuse server has been checked yet.
+stand-in for both servers.
+
+**Checked (2026-12-24)** with the images of `docker-compose.yml`: every route that calls a model,
+both chat flows, and an upload read by the worker.
+- Langfuse (server 2.95.11, SDK 2.60.10): all 61 generations were `[redacted]`, and none of the test
+  texts was anywhere in the server's database; with `OBSERVABILITY_CAPTURE_CONTENT=true` the same
+  search found them. A rating reached the trace of its answer.
+- Phoenix (server 23.3.0): the same result, for 28 model calls and 5 embeddings of the API. The worker
+  does not send to Phoenix.
+- With either server stopped, chat goes on at its usual speed.
 
 **Not redacted:** error messages (`status_message` in Langfuse, the exception and the status
 of the span in Phoenix). A provider that quotes the prompt in its error text would put that
 quote in the trace.
 
 ## What IS verified working (2026-07-18)
-- Tracing: a chat turn produces a Langfuse trace (metadata: latency, tokens, tool
-  trace, rerank scores) — the trace-level span honours `OBSERVABILITY_CAPTURE_CONTENT`.
+- Tracing: a chat turn produces one Langfuse trace with the time and tokens of each model
+  call; the turns of a chat share a session. The text honours `OBSERVABILITY_CAPTURE_CONTENT`.
 - Feedback: `POST /on/api/feedback {turn_id, rating:+1}` (and `score_trace(...)`)
   attach a `user_feedback` NUMERIC score to the turn's trace.
 - Graceful degradation: with the `langfuse` container stopped, a chat turn still

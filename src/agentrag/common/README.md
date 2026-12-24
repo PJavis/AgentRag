@@ -52,7 +52,7 @@ Các flag từ `src/agentrag/config.py` mà module này đọc (tất cả defau
 |---|---|---|
 | `LANGFUSE_ENABLED` | `False` | `langfuse_client.py` (init / make / flush đều no-op khi OFF) |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | `None` | `init_langfuse()` |
-| `LANGFUSE_HOST` | `http://localhost:3000` | `init_langfuse()` |
+| `LANGFUSE_HOST` | `http://localhost:3002` | `init_langfuse()` |
 | `PHOENIX_ENABLED` | `False` | `phoenix_client.py` |
 | `PHOENIX_COLLECTOR_ENDPOINT` | `http://localhost:6006/v1/traces` | `init_phoenix()` |
 | `PHOENIX_PROJECT` | `agentrag` | `init_phoenix()` |

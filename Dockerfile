@@ -16,10 +16,12 @@ COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
 
 WORKDIR /app
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --frozen --no-install-project || uv sync --no-install-project
+# observability: the Langfuse client. docker-compose.yml points the containers at its
+# server, and without the client LANGFUSE_ENABLED=true did nothing but log a warning.
+RUN uv sync --frozen --no-install-project --extra observability || uv sync --no-install-project --extra observability
 
 COPY . .
-RUN uv sync --frozen || uv sync
+RUN uv sync --frozen --extra observability || uv sync --extra observability
 
 FROM python:3.11-slim AS runtime
 # PYTHONPATH: `python scripts/…` finds `src`, as it does through the Makefile.

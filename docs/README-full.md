@@ -715,8 +715,9 @@ with your real index. Report → `data/eval/benchmark_<suite>.json`.
 ### 5.6f Phoenix tracing (optional)
 
 Arize Phoenix — local OTEL trace + eval UI, runs alongside Langfuse. OpenInference
-auto-instruments the OpenAI client, so every LLM call is traced with no per-call code.
-Prompts and answers are hidden unless `OBSERVABILITY_CAPTURE_CONTENT=true`.
+auto-instruments the OpenAI client, so every LLM call of the API is traced with no per-call
+code. Prompts and answers are hidden unless `OBSERVABILITY_CAPTURE_CONTENT=true`. For an API that
+runs on the host: the Docker image does not contain the `phoenix` extra.
 
 ```bash
 uv sync --extra phoenix

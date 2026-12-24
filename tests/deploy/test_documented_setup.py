@@ -124,3 +124,14 @@ async def test_the_health_check_asks_an_address_that_exists():
     assert addresses
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t") as probe:
         assert [(a, (await probe.get(a)).status_code) for a in addresses] == [(a, 200) for a in addresses]
+
+
+@pytest.mark.parametrize("service, setting, port", [("langfuse", "LANGFUSE_HOST", 3000), ("phoenix", "PHOENIX_COLLECTOR_ENDPOINT", 6006)])
+def test_a_tracing_server_is_looked_for_where_compose_publishes_it(service, setting, port):
+    """Langfuse was looked for on port 3000, where the web app is. And both were open to the
+    network, Phoenix without a login and Langfuse with the password that this file shows."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    published = {inside: outside for outside, inside in (p.rsplit(":", 1) for p in compose["services"][service]["ports"])}
+    assert all(outside.startswith("127.0.0.1:") for outside in published.values())
+    for address in (Settings.model_fields[setting].default, EXAMPLE[setting]):
+        assert re.match(r"http://localhost:(\d+)", address).group(1) == published[str(port)].split(":")[-1]

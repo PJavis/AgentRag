@@ -3,6 +3,7 @@ visit shows the saved message, so that is where the final text, the citations,
 the suggestions and the trace id have to be."""
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from types import SimpleNamespace
@@ -105,10 +106,84 @@ async def test_the_answer_is_safe_before_anything_slow_happens(turn):
         "saved", "shown done", "asked for suggestions", "suggestions saved", "remembered"]
 
 
-async def test_a_broken_answer_is_kept_but_not_remembered(turn):
+async def test_a_broken_answer_is_kept_and_marked_but_not_remembered(turn):
     saved = await turn(_frame("token", text="500"), _frame("error", message="reset"))
-    assert [content for _, _, content, _ in saved] == ["500"]
-    assert not [entry for entry in turn.log if entry[0] in ("asked for suggestions", "remembered")]
+    # The web app shows this word as "the answer is not complete".
+    assert [(content, kw["extra_metadata"]["reasoning_path"]) for _, _, content, kw in saved] == [("500", "interrupted")]
+    # Saved first: the web app reads the conversation again as soon as it sees the error.
+    assert [entry[:2] for entry in turn.log[-3:]] == [("shown", "token"), ("saved", "assistant"), ("shown", "error")]
+
+
+# ── a reader who leaves in the middle (Stop, a closed tab) ───────────────────
+
+
+@pytest.fixture
+def leave(turn, monkeypatch):
+    """leave(frames, at): what is saved once the request is over, as (text, reasoning_path).
+    The reader leaves while the server is
+      waiting: all frames are sent, the model is busy with the next one;
+      sending: the last frame is still on its way;
+      saving:  the answer is being written to the database."""
+
+    async def run(frames: list[str], at: str) -> list[tuple[str, str]]:
+        left, saved = asyncio.Event(), []
+
+        class _Store:
+            async def get_conversation(self, _id):
+                return {"extra_metadata": {}}
+
+            async def append_message(self, conversation_id, role, content, extra_metadata=None, **_kw):
+                if role == "user":
+                    return
+                if at == "saving":
+                    left.set()
+                await asyncio.sleep(0.02)  # the real one needs a moment as well
+                saved.append((content, extra_metadata["reasoning_path"]))
+                return {"message_id": "m1"}
+
+        class _Agent:
+            async def chat_stream(self, **_kw):
+                for frame in frames:
+                    yield frame
+                if at == "waiting":
+                    left.set()
+                await asyncio.sleep(30)
+
+        async def send(message):
+            if at == "sending" and message.get("body") == frames[-1].encode():
+                left.set()
+                await asyncio.sleep(30)
+
+        async def receive():
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        monkeypatch.setattr(chat, "ConversationStore", _Store)
+        monkeypatch.setattr(chat, "get_agent_service", _Agent)
+        request = ExecuteChatRequest(session_id=SESSION, message="Liều metformin?")
+        response = await chat.execute_chat_stream(request, SimpleNamespace())
+        await asyncio.wait_for(response({"type": "http"}, receive, send), 5)
+        assert not [entry for entry in turn.log if entry[0] in ("asked for suggestions", "remembered")]
+        return saved
+
+    return run
+
+
+@pytest.mark.parametrize("at", ["waiting", "sending"])
+async def test_what_was_said_is_kept_when_the_reader_leaves(leave, at):
+    said = [_frame("status", step="answer"), _frame("token", text="500 "), _frame("token", text="mg")]
+    assert await leave(said, at) == [("500 mg", "interrupted")]
+
+
+@pytest.mark.parametrize("at", ["waiting", "sending"])
+async def test_nothing_is_kept_when_nothing_was_said(leave, at):
+    assert await leave([_frame("status", step="retrieve")], at) == []
+
+
+@pytest.mark.parametrize("at", ["waiting", "sending", "saving"])
+async def test_a_finished_answer_is_saved_once(leave, at):
+    said = [_frame("token", text="500 mg"), _frame("done", reasoning_path="semantic")]
+    assert await leave(said, at) == [("500 mg", "semantic")]
 
 
 async def test_an_answer_that_quotes_the_protocol_is_saved_whole(turn):

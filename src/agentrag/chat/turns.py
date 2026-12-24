@@ -28,6 +28,8 @@ from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
+
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -97,49 +99,63 @@ async def save_streamed_turn(
     """Pass an agent's chat_stream on to the reader and save the turn it carries.
 
     The answer is written before `done` goes out and before suggestions are asked
-    for: a reader who leaves at that moment finds it on the next visit. A stream
-    that breaks off leaves the text it got to, but no memory and no suggestions.
+    for: a reader who leaves at that moment finds it on the next visit. When the
+    stream breaks off, or the reader leaves in the middle (Stop, a closed tab), the
+    text it got to is kept with the reasoning_path "interrupted", by which the web
+    app knows it is not complete. It gets no memory and no suggestions.
     """
 
     async def save(answer: str, done: dict[str, Any]) -> dict | None:
         try:
-            return await store.append_message(
-                conversation_id=conversation_id,
-                role="assistant",
-                content=answer,
-                citations=done.get("citations") or [],
-                tool_trace=done.get("tool_trace") or [],
-                timings_ms=done.get("timings_ms") or {},
-                extra_metadata={
-                    **(metadata or {}),
-                    "reasoning_path": done.get("reasoning_path") or "semantic",
-                    "langfuse_trace_id": done.get("langfuse_trace_id"),
-                },
-            )
+            # Leaving cancels the request, and every `await` in it again and again.
+            with anyio.CancelScope(shield=True):
+                return await store.append_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=answer,
+                    citations=done.get("citations") or [],
+                    tool_trace=done.get("tool_trace") or [],
+                    timings_ms=done.get("timings_ms") or {},
+                    extra_metadata={
+                        **(metadata or {}),
+                        "reasoning_path": done.get("reasoning_path") or "semantic",
+                        "langfuse_trace_id": done.get("langfuse_trace_id"),
+                    },
+                )
         except Exception:
             logger.exception("save_streamed_turn: saving the answer failed for %s", conversation_id)
             return None
 
-    said: list[str] = []
-    answer: str | None = None
+    async def save_unfinished() -> None:
+        text = "".join(said)
+        said.clear()
+        if text:
+            await save(text, {"reasoning_path": "interrupted"})
+
+    said: list[str] = []  # sent and not saved yet
+    answer = ""
     saved: dict | None = None
     done: dict[str, Any] = {}
     async with aclosing(frames):
-        async for frame in frames:
-            event, data = read_frame(frame)
-            if event == "token":
-                said.append(str(data.get("text") or ""))
-            elif event == "done":
-                # `answer` is the final text; the tokens were a draft of it.
-                done, answer = data, data.get("answer") or "".join(said)
-                if answer:
-                    saved = await save(answer, done)
-            yield frame
-    if answer is None:
-        if any(said):
-            await save("".join(said), {})
+        try:
+            async for frame in frames:
+                event, data = read_frame(frame)
+                if event == "token":
+                    said.append(str(data.get("text") or ""))
+                elif event == "done":
+                    # `answer` is the final text; the tokens were a draft of it.
+                    done, answer = data, data.get("answer") or "".join(said)
+                    said.clear()
+                    if answer:
+                        saved = await save(answer, done)
+                elif event == "error":
+                    await save_unfinished()
+                yield frame
+        finally:
+            await save_unfinished()
+    if not answer:
         return
-    if suggest and answer:
+    if suggest:
         await attach_follow_ups(
             store, conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
         )

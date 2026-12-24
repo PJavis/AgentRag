@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 
 import pytest
+from starlette.requests import Request
 
-from src.agentrag.adapter.models import UpdateSessionRequest
+from src.agentrag.adapter.models import SendMessageRequest, UpdateSessionRequest
 from src.agentrag.adapter.routers import chat
 from src.agentrag.agent.service import ANTI_INJECTION_RULE, BUSY_MESSAGE, LOW_RELEVANCE_RULE
 from src.agentrag.chat.history import ConversationStore
@@ -98,6 +100,24 @@ async def test_the_picked_length_decides_how_much_is_read_and_written(ask):
     assert (await ask(0.9, verbosity="detailed"))[0] == "dài"  # not the cached short one
     assert [s["top_k"] for s in ask.searches] == [12, 30]
     assert ["DETAILED request" in c["system_prompt"] for c in ask.calls] == [False, True]
+
+
+@pytest.mark.needs_postgres
+async def test_a_reader_who_leaves_at_the_first_word_finds_the_answer(db, monkeypatch):
+    async def answered(**_kw):
+        return "500 mg mỗi ngày.", [], [], []
+
+    monkeypatch.setattr(chat, "_direct_rag", answered)
+    store, source = ConversationStore(), str(uuid.uuid4())
+    sid = (await store.create_conversation(extra_metadata={"source_id": source}))["conversation_id"]
+
+    sent = await chat.send_message(source, sid, SendMessageRequest(message=QUESTION), Request({"type": "http", "headers": []}))
+    async for line in sent.body_iterator:
+        if json.loads(line)["type"] == "ai":
+            break
+    await sent.body_iterator.aclose()
+
+    assert [m["content"] for m in await store.list_messages(sid)] == [QUESTION, "500 mg mỗi ngày."]
 
 
 @pytest.mark.needs_postgres

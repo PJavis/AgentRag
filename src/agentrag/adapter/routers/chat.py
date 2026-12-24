@@ -8,6 +8,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from contextlib import aclosing
 
 from cachetools import TTLCache
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -830,10 +831,11 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
                 model_override=_picked_model(body.model_override),
                 verbosity=forced_verbosity,
             )
-            async for frame in save_streamed_turn(
+            async with aclosing(save_streamed_turn(
                 frames, store, body.session_id, body.message, suggest=True
-            ):
-                yield frame
+            )) as turn:
+                async for frame in turn:
+                    yield frame
         except Exception as exc:
             _log.exception("execute_chat_stream: error")
             yield _sse("error", {"detail": f"{type(exc).__name__}: {str(exc)[:200]}"})
@@ -959,18 +961,12 @@ async def send_message(
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
             return
 
-        # Stream answer word-by-word so the UI sees streaming
-        words = answer.split(" ")
-        for i, word in enumerate(words):
-            chunk = word if i == len(words) - 1 else word + " "
-            yield json.dumps({"type": "ai", "content": chunk}) + "\n"
-            await asyncio.sleep(0)  # yield control
-
         # _direct_rag bypasses the graph's ground node, which is where
         # citations get their source_id; without it [n] could not open anything.
         from src.agentrag.agent.service import _attach_source_ids
 
         await _attach_source_ids(citations)
+        # Saved before it is shown: a reader who leaves meanwhile finds it later.
         appended = await store.append_message(
             session_id,
             role="assistant",
@@ -978,6 +974,14 @@ async def send_message(
             citations=citations,
             tool_trace=tool_trace,
         )
+
+        # Stream answer word-by-word so the UI sees streaming
+        words = answer.split(" ")
+        for i, word in enumerate(words):
+            chunk = word if i == len(words) - 1 else word + " "
+            yield json.dumps({"type": "ai", "content": chunk}) + "\n"
+            await asyncio.sleep(0)  # yield control
+
         # S6 — activity event for source chat turn
         identity_src = get_identity(request)
         await record_event(

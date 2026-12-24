@@ -89,7 +89,9 @@ Inbound the adapter calls into:
    NotebookLM-style; prevents cross-notebook leakage.
 7. `agent.chat()` / `agent.chat_stream()`; append the assistant turn with
    `citations`, `tool_trace`, `timings_ms`, `reasoning_path`, etc.; generate +
-   persist `follow_ups`; emit a `chat_turn` activity event.
+   persist `follow_ups`; emit a `chat_turn` activity event. A streamed answer that
+   breaks off, or whose reader leaves, is kept as far as it got with
+   `reasoning_path: "interrupted"` and without `follow_ups`.
 
 **Source-isolated chat** (`POST /on/api/sources/{id}/chat/sessions/{sid}/messages`):
 Bypasses the agent and uses `_direct_rag()` — `ElasticsearchRetriever.search()`

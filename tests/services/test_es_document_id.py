@@ -40,18 +40,19 @@ def store():
 
 async def test_delete_by_id_also_takes_this_titles_legacy_segments(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    await store.delete_document("report", document_id="D1", group_id="G1")
+    await store.delete_document({"report", "scan_0412"}, document_id="D1", group_id="G1")
     seg = store.client.deletes["seg"]["bool"]
     assert seg["minimum_should_match"] == 1
     assert {"term": {"document_id": "D1"}} in seg["should"]
     legacy = [c for c in seg["should"] if "bool" in c][0]["bool"]
-    assert legacy["must_not"] == [{"exists": {"field": "document_id"}}]
+    assert legacy == {"filter": [{"terms": {"document_title.keyword": ["report", "scan_0412"]}}],
+                      "must_not": [{"exists": {"field": "document_id"}}]}
     assert store.client.deletes["mem"] == {"term": {"group_id": "G1"}}
 
 
 async def test_shared_title_deletes_only_by_id(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    await store.delete_document("report", document_id="D1", group_id="G1", title_shared=True)
+    await store.delete_document((), document_id="D1", group_id="G1")
     assert store.client.deletes["seg"] == {
         "bool": {"should": [{"term": {"document_id": "D1"}}], "minimum_should_match": 1}
     }
@@ -62,7 +63,7 @@ async def test_shared_title_deletes_only_by_id(store, monkeypatch):
 
 async def test_shared_title_without_id_deletes_nothing(store, monkeypatch):
     monkeypatch.setattr(es_mod.settings, "STRUCTMEM_INDEX", "mem", raising=False)
-    await store.delete_document("report", title_shared=True)
+    await store.delete_document(())
     assert store.client.deletes == {}
 
 

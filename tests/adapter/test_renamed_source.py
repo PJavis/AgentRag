@@ -26,10 +26,10 @@ def renamed(monkeypatch):
     log = _Log()
 
     class _Store:
-        async def rename_document(self, document_id, old_title, title):
+        async def rename_document(self, document_id, old_titles, title):
             if log.down:
                 raise ConnectionError("elasticsearch is down")
-            log.append((document_id, old_title, title))
+            log.append((document_id, old_titles, title))
 
     monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Store)
     monkeypatch.setattr(settings, "AUTH_ENABLED", False)
@@ -57,7 +57,7 @@ async def test_a_rename_reaches_the_search_index(db, renamed):
     name = f"scan_{uuid.uuid4().hex}"
     source, _ = await _documents(db, name, "khác")
     assert (await _rename(source, "Phác đồ 2026")).json()["title"] == "Phác đồ 2026"
-    assert renamed == [(source, name, "Phác đồ 2026")]
+    assert renamed == [(source, {name}, "Phác đồ 2026")]
 
 
 @pytest.mark.needs_postgres
@@ -66,7 +66,7 @@ async def test_old_segments_of_a_namesake_are_left_alone(db, renamed):
     source, _namesake = await _documents(db, name, name)
     await _rename(source, "Phác đồ 2026")
     # Segments without a document id can only be told apart by title.
-    assert renamed == [(source, None, "Phác đồ 2026")]
+    assert renamed == [(source, set(), "Phác đồ 2026")]
 
 
 @pytest.mark.needs_postgres

@@ -65,9 +65,8 @@ def es_calls(monkeypatch):
     calls: list[dict] = []
 
     class FakeES:
-        async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False, **_kw):
-            calls.append({"title": title, "document_id": document_id,
-                          "group_id": group_id, "title_shared": title_shared})
+        async def delete_document(self, titles, document_id=None, *, group_id=None, **_kw):
+            calls.append({"titles": titles, "document_id": document_id, "group_id": group_id})
             return {"segments": 3}
 
     import src.agentrag.ingestion.stores.elasticsearch_store as es_mod
@@ -96,7 +95,7 @@ def no_picture_shown_elsewhere(monkeypatch):
 
 @pytest.fixture
 def title_free(monkeypatch):
-    monkeypatch.setattr(document_service, "_titles_still_used", _free)
+    monkeypatch.setattr(document_service, "titles_of_others", _free)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
 
 
@@ -115,8 +114,8 @@ async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es
     assert session.deleted == [doc] and session.commits == 1
     assert session.emptied == ["segments"]
     assert es_calls == [{
-        "title": "Lec 10", "document_id": str(doc_id),
-        "group_id": document_service_group(f"{doc_id}/Lec 10.pdf"), "title_shared": False,
+        "titles": {"Lec 10"}, "document_id": str(doc_id),
+        "group_id": document_service_group(f"{doc_id}/Lec 10.pdf"),
     }]
     assert not img_dir.exists()
     assert bumps == [1]  # cached answers citing the doc are re-keyed
@@ -135,14 +134,14 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     async def _used(_session, titles):
         return set(titles)
 
-    monkeypatch.setattr(document_service, "_titles_still_used", _used)
+    monkeypatch.setattr(document_service, "titles_of_others", _used)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
     monkeypatch.setattr(document_service.settings, "IMAGE_STORAGE_DIR", str(tmp_path))
     (tmp_path / "Shared").mkdir()
     ref = document_service.PurgeRef("d1", "Shared", "d1/Shared.pdf")
     await document_service.purge_document_artifacts([ref])
-    assert es_calls == [{"title": "Shared", "document_id": "d1",
-                         "group_id": document_service_group("d1/Shared.pdf"), "title_shared": True}]
+    assert es_calls == [{"titles": set(), "document_id": "d1",
+                         "group_id": document_service_group("d1/Shared.pdf")}]
     assert (tmp_path / "Shared").exists()
     assert bumps == [1]
 
@@ -202,7 +201,7 @@ async def test_shared_structmem_group_is_not_purged(monkeypatch, es_calls, bumps
     async def _shared(_session, ids):
         return set(ids)
 
-    monkeypatch.setattr(document_service, "_titles_still_used", _free)
+    monkeypatch.setattr(document_service, "titles_of_others", _free)
     monkeypatch.setattr(document_service, "_source_ids_still_used", _shared)
     await document_service.purge_document_artifacts(
         [document_service.PurgeRef("d1", "report", "report.pdf")]

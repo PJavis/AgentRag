@@ -125,7 +125,7 @@ async def test_an_upload_deleted_while_it_is_indexed_leaves_nothing_behind(ui, d
 
 
 @pytest.fixture
-def open_delete(monkeypatch):
+async def open_delete(monkeypatch):
     """A delete clears the index before it commits. This one is held between the two for a
     moment. Returns a function that starts it and comes back when the index is cleared."""
     cleared, commit = asyncio.Event(), asyncio.Event()
@@ -145,7 +145,8 @@ def open_delete(monkeypatch):
         await asyncio.wait_for(cleared.wait(), 5)
         asyncio.get_running_loop().call_later(0.3, commit.set)
 
-    return start
+    yield start
+    await asyncio.gather(*running)
 
 
 async def test_what_is_indexed_while_the_delete_is_open_is_removed(ui, db, patient, jobs, monkeypatch, open_delete):  # noqa: F811
@@ -314,16 +315,16 @@ FACT = "Bệnh nhân Nguyễn Văn A có eGFR 11 và lọc máu chu kỳ."
 
 class _Memory(FakeES):
     """Also the facts taken from the documents. Without a group they are deleted by
-    the title, like in the real store."""
+    the titles, like in the real store."""
 
     facts: list[dict] = []
 
-    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False, **_kw):
+    async def delete_document(self, titles, document_id=None, *, group_id=None, **_kw):
         if group_id:
             _Memory.facts = [f for f in _Memory.facts if f["group_id"] != group_id]
-        elif not title_shared:
-            _Memory.facts = [f for f in _Memory.facts if f["document_title"] != title]
-        return await super().delete_document(title, document_id, group_id=group_id, title_shared=title_shared)
+        else:
+            _Memory.facts = [f for f in _Memory.facts if f["document_title"] not in titles]
+        return await super().delete_document(titles, document_id)
 
     async def index_entries(self, docs):
         _Memory.facts += docs

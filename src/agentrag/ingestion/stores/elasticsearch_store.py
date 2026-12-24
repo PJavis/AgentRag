@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Collection
 from hashlib import sha256
 from typing import Any
 
@@ -140,11 +141,10 @@ class ElasticsearchStore:
 
     async def delete_document(
         self,
-        document_title: str,
+        titles: Collection[str],
         document_id: str | None = None,
         *,
         group_id: str | None = None,
-        title_shared: bool = False,
         stop_at_error: bool = False,
     ) -> dict[str, Any]:
         """Purge every ES doc belonging to one document across the segment,
@@ -153,37 +153,32 @@ class ElasticsearchStore:
         that still holds the document.
 
         With `document_id`, segments are matched by id, plus legacy segments
-        (indexed before the id field existed) that carry the title and no id.
-        Memory is matched by StructMem `group_id` when given. Anything still
-        keyed only by title (legacy segments, memory without a group, entities,
-        relationships) is skipped when `title_shared` — another document carries
-        the same title and those hits are its too.
+        (indexed before the id field existed) that carry one of `titles` and no id.
+        Memory is matched by StructMem `group_id` when given. `titles` are those
+        that no other document is known by. Without one, whatever is keyed only
+        by title (legacy segments, memory without a group, entities,
+        relationships) is skipped: those hits may be the other document's.
 
         `stop_at_error` is for a caller that gives up then: an index that does
         not answer takes 10 s to say so, each of them."""
         from src.agentrag.config import settings as _settings
 
-        by_title = {"term": {"document_title.keyword": document_title}}
-        legacy = {"bool": {"filter": [by_title], "must_not": [{"exists": {"field": "document_id"}}]}}
+        by_title = {"terms": {"document_title.keyword": sorted(titles)}} if titles else None
+        seg_q = by_title
         if document_id:
-            seg_q = {"bool": {"should": [{"term": {"document_id": str(document_id)}}] + ([] if title_shared else [legacy]), "minimum_should_match": 1}}
-        else:
-            seg_q = None if title_shared else by_title
-        if group_id:
-            mem_q = {"term": {"group_id": group_id}}
-        else:
-            # No (unshared) group known: fall back to the title, unless another
-            # document carries it. Callers pass group_id=None when the group is
-            # shared with another document.
-            mem_q = None if title_shared else by_title
-        title_q = None if title_shared else by_title
+            should: list[dict[str, Any]] = [{"term": {"document_id": str(document_id)}}]
+            if by_title:
+                should.append({"bool": {"filter": [by_title], "must_not": [{"exists": {"field": "document_id"}}]}})
+            seg_q = {"bool": {"should": should, "minimum_should_match": 1}}
         plan = [
             (self.index_name, seg_q),
-            (_settings.STRUCTMEM_INDEX, mem_q),
+            # Callers pass no group_id when another document has the same one:
+            # then the title has to do.
+            (_settings.STRUCTMEM_INDEX, {"term": {"group_id": group_id}} if group_id else by_title),
             # Left by the retired Graphiti version. Nothing fills them any more,
             # but an old deployment may still hold document text in them.
-            (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, title_q),
-            (_settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME, title_q),
+            (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, by_title),
+            (_settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME, by_title),
         ]
         result: dict[str, Any] = {}
         for idx, q in plan:
@@ -205,23 +200,23 @@ class ElasticsearchStore:
                     raise RuntimeError("some entries could not be deleted")
                 result[idx] = deleted
             except Exception as exc:
-                logger.error("%s still holds document %s: %s", idx, document_id or document_title, exc)
+                logger.error("%s still holds document %s: %s", idx, document_id or sorted(titles), exc)
                 result[idx] = f"error:{type(exc).__name__}"
                 if stop_at_error:
                     break
         return result
 
-    async def rename_document(self, document_id: str, old_title: str | None, title: str) -> None:
+    async def rename_document(self, document_id: str, old_titles: Collection[str], title: str) -> None:
         """Give everything indexed for a document its new title.
 
-        `old_title` finds segments and memory without a document id. Pass None
-        when another document has that title: they may be its."""
+        `old_titles` find segments and memory without a document id. Leave out a
+        title that another document is known by: they may be its."""
         from src.agentrag.config import settings as _settings
 
         should: list[dict[str, Any]] = [{"term": {"document_id": document_id}}]
-        if old_title:
+        if old_titles:
             should.append({"bool": {
-                "filter": [{"term": {"document_title.keyword": old_title}}],
+                "filter": [{"terms": {"document_title.keyword": sorted(old_titles)}}],
                 "must_not": [{"exists": {"field": "document_id"}}],
             }})
         await self.client.update_by_query(

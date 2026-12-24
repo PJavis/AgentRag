@@ -29,7 +29,12 @@ from src.agentrag.graph.structmem_service import StructMemService
 
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
-from src.agentrag.services.document_service import current_title, purge_if_deleted
+from src.agentrag.services.document_service import (
+    current_title,
+    known_titles,
+    purge_if_deleted,
+    titles_of_others,
+)
 from src.agentrag.worker.pool import enqueue_once, get_pool, is_waiting
 
 # Định dạng parse qua PyMuPDF (page-aware, trả về page_data cho image extraction)
@@ -175,18 +180,6 @@ async def _kept_title(session: Any, doc: dict[str, Any]) -> str | None:
         .limit(1)
     )
     return rows.scalar()
-
-
-async def _title_shared(session: Any, title: str, document_id: Any) -> bool:
-    """Does another document carry this title? Then title-keyed ES data (legacy
-    segments without a document_id) is partly that document's and must not be
-    purged with this one."""
-    row = await session.execute(
-        select(Document.id)
-        .where(Document.title == title, Document.id != document_id)
-        .limit(1)
-    )
-    return row.first() is not None
 
 
 async def _indexed_duplicate_of(source_bytes_sha: str | None, source_id: str) -> str | None:
@@ -550,6 +543,10 @@ async def ingest_folder(
                 c["embedding"] = emb
             timings["embed_ms"] = (time.perf_counter() - t0) * 1000
 
+            # Before the save: the passages it replaces know what the document was first called.
+            titles = await known_titles(
+                session, Document.id == uuid.UUID(document_id) if document_id else Document.source_id == doc["source_id"]
+            )
             merged_ids: list[str] = []
             doc_id, status = await pg_store.save_document_and_segments(
                 session, doc, chunks_search, merged_ids=merged_ids,
@@ -569,21 +566,19 @@ async def ingest_folder(
                 # place and retrieval then serves both generations at once. Purge
                 # the document's ES docs first so a re-ingest replaces rather
                 # than accumulates.
+                titles.add(doc["title"])
                 try:
                     await es_store.delete_document(
-                        doc["title"],
+                        titles - await titles_of_others(session, titles, doc_id),
                         document_id=str(doc_id),
                         group_id=(
                             None
                             if await _source_id_shared(session, doc["source_id"], doc_id)
                             else StructMemService.normalize_group_id(doc["source_id"])
                         ),
-                        title_shared=await _title_shared(session, doc["title"], doc_id),
                     )
                     for merged_id in merged_ids:
-                        await es_store.delete_document(
-                            doc["title"], document_id=merged_id, title_shared=True
-                        )
+                        await es_store.delete_document((), document_id=merged_id)
                 except Exception:
                     logger.exception(
                         "ES purge before re-index failed for %r", doc["title"]

@@ -3,6 +3,7 @@ send, so that a test can look at what is left in it."""
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 
 from elasticsearch import ApiError
@@ -30,9 +31,28 @@ class SearchIndex:
         #: Indexes that can be searched but not changed: just restarted, or the disk is full.
         self.refuses: set[str] = set()
         self.asked: list[str] = []
+        self.indices = SimpleNamespace(exists=self._exists, put_mapping=self._put_mapping)
+
+    async def _exists(self, *, index) -> bool:
+        return index in self.rows
+
+    async def _put_mapping(self, **_kw) -> None:
+        pass
 
     async def close(self) -> None:
         pass
+
+    async def count(self, *, index, query):
+        return {"count": sum(_matches(row, query) for row in self.rows[index])}
+
+    async def update_by_query(self, *, index, body=None, query=None, script=None, **_kw):
+        script = script or body["script"]
+        field, param = re.fullmatch(r"ctx\._source\.(\w+) = params\.(\w+)", script["source"]).groups()
+        found = [row for name in index.split(",") for row in self.rows.get(name, [])
+                 if _matches(row, query or body["query"])]
+        for row in found:
+            row[field] = script["params"][param]
+        return {"updated": len(found)}
 
     async def delete_by_query(self, *, index, body, **_kw):
         self.asked.append(index)

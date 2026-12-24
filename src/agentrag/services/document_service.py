@@ -55,13 +55,19 @@ class PurgeRef:
     document_id: str
     title: str | None
     source_id: str | None = None
+    #: What its passages were called when they were ingested, see `known_titles`.
+    first_titles: tuple[str, ...] = ()
     #: Where its passages say its pictures are. Before 2026-12-23 the folder was
     #: the title at that time, which a rename does not change.
     picture_folders: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, doc: Any, picture_folders: Any = ()) -> "PurgeRef":
-        return cls(str(doc.id), doc.title, getattr(doc, "source_id", None), tuple(picture_folders))
+    def of(cls, doc: Any, first_titles: Any = (), picture_folders: Any = ()) -> "PurgeRef":
+        return cls(str(doc.id), doc.title, getattr(doc, "source_id", None), tuple(first_titles), tuple(picture_folders))
+
+    @property
+    def titles(self) -> set[str]:
+        return {t for t in (self.title, *self.first_titles) if t}
 
 
 SEARCH_INDEX_DOWN = "The search index does not answer, so nothing was deleted. Try again in a moment."
@@ -91,14 +97,41 @@ async def _picture_folders_still_used(session: Any, folders: set[str]) -> set[st
     ))
 
 
-async def _titles_still_used(session: Any, titles: list[str]) -> set[str]:
-    """Titles another document still carries. Segments are purged by
-    document_id, but legacy segments (indexed before that field), entities,
-    relationships and older picture folders are keyed by title only, and must
-    not be purged while another document uses the title. One query for all titles."""
+#: The title a passage was ingested under. A rename does not change it.
+_title_of_segment = Segment.extra_metadata["document_title"].as_string()
+
+
+async def known_titles(session: Any, *of: Any) -> set[str]:
+    """What these documents are called, and what they were called when they were ingested.
+
+    Segments are found by document_id, but those indexed before that field (2026-11-09),
+    entities, relationships and older picture folders have a title only. That is the present
+    one or the first one: before 2026-12-23 a rename did not change the index."""
+    first = select(_title_of_segment).join(Document, Document.id == Segment.document_id)
+    titles = await session.scalars(select(Document.title).where(*of).union(first.where(*of)))
+    return {t for t in titles if t}
+
+
+async def titles_of_others(session: Any, titles: Any, document_id: Any = None) -> set[str]:
+    """Those of `titles` by which a document other than `document_id` is known too. What has
+    only such a title may be that document's, and stays."""
     if not titles:
         return set()
-    return set(await session.scalars(select(Document.title).where(Document.title.in_(titles)).distinct()))
+    present = select(Document.title).where(Document.title.in_(titles), Document.id.is_distinct_from(document_id))
+    first = select(_title_of_segment).where(
+        _title_of_segment.in_(titles), Segment.document_id.is_distinct_from(document_id))
+    return set(await session.scalars(present.union(first)))
+
+
+async def owners_of_titles(session: Any) -> dict[str, list[str]]:
+    """Every title that a document is known by, and the ids of those documents."""
+    present = select(Document.title, Document.id)
+    first = select(_title_of_segment, Segment.document_id)
+    owners: dict[str, list[str]] = {}
+    for title, document_id in await session.execute(present.union(first)):
+        if title:
+            owners.setdefault(title, []).append(str(document_id))
+    return owners
 
 
 async def _source_ids_still_used(session: Any, source_ids: list[str]) -> set[str]:
@@ -112,26 +145,32 @@ async def _source_ids_still_used(session: Any, source_ids: list[str]) -> set[str
     ))
 
 
-async def _clear_search_index(session: Any, refs: list[PurgeRef], *, must: bool) -> dict[str, Any]:
-    """Take documents out of the search index, after their rows are deleted: `session` is asked
-    what belongs to others. Returns per-document results keyed by document id. A document that
-    stays searchable raises SearchIndexDown with `must`, and is only logged without."""
+async def _names_of_others(session: Any, refs: list[PurgeRef]) -> tuple[set[str], set[str]]:
+    """The titles and the source_ids of deleted documents that others still have."""
+    return (await titles_of_others(session, {t for r in refs for t in r.titles}),
+            await _source_ids_still_used(session, [r.source_id for r in refs if r.source_id]))
+
+
+async def _clear_search_index(
+    refs: list[PurgeRef], names_of_others: tuple[set[str], set[str]], *, must: bool,
+) -> dict[str, Any]:
+    """Take documents out of the search index. Returns per-document results keyed by
+    document id. One that stays searchable raises SearchIndexDown with `must`, and is
+    only logged without."""
     from src.agentrag.graph.structmem_service import StructMemService
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 
-    still_used = await _titles_still_used(session, [r.title for r in refs if r.title])
-    groups_used = await _source_ids_still_used(session, [r.source_id for r in refs if r.source_id])
+    titles_used, groups_used = names_of_others
     purged: dict[str, Any] = {}
     for ref in refs:
         try:
             purged[ref.document_id] = await ElasticsearchStore().delete_document(
-                ref.title or "",
+                ref.titles - titles_used,
                 document_id=ref.document_id,
                 group_id=(
                     StructMemService.normalize_group_id(ref.source_id)
                     if ref.source_id and ref.source_id not in groups_used else None
                 ),
-                title_shared=ref.title in still_used or not ref.title,
                 stop_at_error=must,
             )
         except Exception as exc:
@@ -145,22 +184,20 @@ async def _clear_search_index(session: Any, refs: list[PurgeRef], *, must: bool)
     return purged
 
 
-async def _clean_up(session: Any, refs: list[PurgeRef]) -> None:
+async def _clean_up(session: Any, refs: list[PurgeRef], names_of_others: tuple[set[str], set[str]]) -> None:
     """What else is left of documents whose rows are gone: their pictures, and cached answers
     that quote them. A new corpus version makes the cache forget those."""
     import asyncio
 
     if not refs:
         return
-    titles_used = await _titles_still_used(session, [r.title for r in refs if r.title])
-    sources_used = await _source_ids_still_used(session, [r.source_id for r in refs if r.source_id])
+    titles_used, sources_used = names_of_others
     folders: set[str] = set()
     for ref in refs:
         folders.update(ref.picture_folders)
         if ref.source_id and ref.source_id not in sources_used:
             folders.add(picture_folder(ref.source_id))
-        if ref.title and ref.title not in titles_used:
-            folders.add(legacy_picture_folder(ref.title))
+        folders.update(legacy_picture_folder(title) for title in ref.titles - titles_used)
     for folder in folders - await _picture_folders_still_used(session, folders):
         if folder.strip("."):  # "" and ".." would take everything with them
             shutil.rmtree(Path(settings.IMAGE_STORAGE_DIR) / folder, ignore_errors=True)
@@ -178,21 +215,24 @@ async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
     their Postgres rows are gone already. Bumps the corpus version once. Returns
     per-document results keyed by document id."""
     async with AsyncSessionLocal() as session:
-        purged = await _clear_search_index(session, refs, must=False)
-        await _clean_up(session, refs)
+        names = await _names_of_others(session, refs)
+        purged = await _clear_search_index(refs, names, must=False)
+        await _clean_up(session, refs, names)
     return purged
 
 
 async def commit_delete(session: Any, refs: list[PurgeRef]) -> dict[str, Any]:
     """Commit a transaction that has deleted the rows of documents, once the search index
     has let go of them. Raises SearchIndexDown, with nothing committed, when it does not."""
-    purged = await _clear_search_index(session, refs, must=True)
+    names = await _names_of_others(session, refs)
+    purged = await _clear_search_index(refs, names, must=True)
     await session.commit()
-    # What was left to another document of that name. If it was being deleted at the same
-    # moment, it left this to us as well: only now can one of the two see that the other is gone.
-    kept = [r for r in refs if any(str(part).startswith("kept") for part in purged[r.document_id].values())]
-    await _clear_search_index(session, kept, must=False)
-    await _clean_up(session, refs)
+    # Another document of such a name may have been deleted at the same moment, and have left
+    # what goes by the name to this one. Only now can one of the two see that the other is gone.
+    before, names = names, await _names_of_others(session, refs)
+    if names != before:
+        await _clear_search_index(refs, names, must=False)
+    await _clean_up(session, refs, names)
     return purged
 
 
@@ -225,11 +265,9 @@ async def rename_document(session: Any, doc: Document, title: str) -> None:
     name in Postgres only made the document impossible to find."""
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 
-    namesake = await session.scalar(
-        select(Document.id).where(Document.title == doc.title, Document.id != doc.id).limit(1)
-    )
+    titles = await known_titles(session, Document.id == doc.id)
     await ElasticsearchStore().rename_document(
-        str(doc.id), None if namesake else doc.title, title
+        str(doc.id), titles - await titles_of_others(session, titles, doc.id), title
     )
     doc.title = title
 
@@ -262,7 +300,7 @@ async def delete_documents_in_session(session, docs: list[Document]) -> list[Pur
         folders = await session.scalars(
             select(_picture_folder_of_segment).where(Segment.document_id == doc.id).distinct()
         )
-        refs.append(PurgeRef.of(doc, (f for f in folders if f)))
+        refs.append(PurgeRef.of(doc, await known_titles(session, Document.id == doc.id), (f for f in folders if f)))
         await session.execute(delete(Segment).where(Segment.document_id == doc.id))
         await session.delete(doc)
     await session.flush()  # a row that cannot go says so before the search index is touched

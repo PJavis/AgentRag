@@ -18,8 +18,8 @@ async def two_notebooks(db, monkeypatch):
     purged: list[str] = []
 
     class _Store:
-        async def delete_document(self, title, **_kw):
-            purged.append(title)
+        async def delete_document(self, _titles, document_id, **_kw):
+            purged.append(document_id)
             return {}
 
     monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Store)
@@ -71,7 +71,7 @@ async def test_delete_exclusive_sources_keeps_the_shared_document(db, two_notebo
     await notebooks.delete_notebook(str(ids["a"]), delete_exclusive_sources=True)
 
     assert await _documents(db, ids) == {"shared"}
-    assert purged == ["only_a"]
+    assert purged == [str(ids["only_a"])]
     async with db() as s:
         links = (await s.execute(select(adapter_notebook_sources.c.notebook_id).where(
             adapter_notebook_sources.c.document_id == ids["shared"]))).scalars().all()

@@ -20,10 +20,10 @@ import shutil
 import time
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.dialects.postgresql import insert
 
-from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
+from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
@@ -32,14 +32,16 @@ logger = logging.getLogger(__name__)
 
 
 async def link_to_notebooks(session, doc_id: uuid.UUID, notebook_ids: list[str]) -> None:
+    """Skips a notebook that is gone: it can be deleted while its upload is ingested."""
     for nb_id in notebook_ids:
         try:
             nb_uuid = uuid.UUID(nb_id)
         except (ValueError, TypeError):
             continue
+        notebook = select(AdapterNotebook.id, literal(doc_id)).where(AdapterNotebook.id == nb_uuid)
         await session.execute(
             insert(adapter_notebook_sources)
-            .values(notebook_id=nb_uuid, document_id=doc_id)
+            .from_select(["notebook_id", "document_id"], notebook)
             .on_conflict_do_nothing()
         )
 

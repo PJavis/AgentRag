@@ -5,12 +5,12 @@ import uuid
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import delete, func, select
-from sqlalchemy.dialects.postgresql import insert
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterNote, adapter_notebook_sources
 from src.agentrag.adapter.models import NotebookCreate, NotebookResponse, NotebookUpdate
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
+from src.agentrag.ingestion.upload_jobs import link_to_notebooks
 
 router = APIRouter(prefix="/notebooks")
 
@@ -154,12 +154,12 @@ async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = Fal
 @router.post("/{notebook_id}/sources/{source_id}")
 async def add_source_to_notebook(notebook_id: str, source_id: str):
     async with AsyncSessionLocal() as session:
-        await session.execute(
-            insert(adapter_notebook_sources).values(
-                notebook_id=uuid.UUID(notebook_id),
-                document_id=uuid.UUID(source_id),
-            ).on_conflict_do_nothing()
-        )
+        if not await session.get(AdapterNotebook, uuid.UUID(notebook_id)):
+            raise HTTPException(404, "Notebook not found")
+        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")))
+        if not doc:
+            raise HTTPException(404, "Source not found")
+        await link_to_notebooks(session, doc.id, [notebook_id])
         await session.commit()
         return {"message": "Source added to notebook"}
 
@@ -170,7 +170,7 @@ async def remove_source_from_notebook(notebook_id: str, source_id: str):
         await session.execute(
             delete(adapter_notebook_sources).where(
                 adapter_notebook_sources.c.notebook_id == uuid.UUID(notebook_id),
-                adapter_notebook_sources.c.document_id == uuid.UUID(source_id),
+                adapter_notebook_sources.c.document_id == uuid.UUID(source_id.removeprefix("source:")),
             )
         )
         await session.commit()

@@ -13,7 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Reque
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 
-from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
+from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse, SourceUpdate
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
 from src.agentrag.common.streaming import stream_response
@@ -138,6 +138,19 @@ def _refuse_unreadable(filename: str) -> None:
         )
     if kind == "image" and not settings.VISION_PROVIDER:
         raise HTTPException(415, "Pictures need a vision model, and none is set up (VISION_PROVIDER).")
+
+
+async def _existing_notebooks(ids: set[str]) -> list[str]:
+    """404 when one of them is gone, for example deleted in another tab."""
+    try:
+        wanted = {uuid.UUID(i) for i in ids}
+    except ValueError:
+        raise HTTPException(404, "Notebook not found") from None
+    async with AsyncSessionLocal() as session:
+        found = await session.execute(select(AdapterNotebook.id).where(AdapterNotebook.id.in_(wanted)))
+        if set(found.scalars()) != wanted:
+            raise HTTPException(404, "Notebook not found")
+    return [str(i) for i in wanted]
 
 
 async def _doc_to_source(
@@ -353,7 +366,7 @@ async def create_source(
             except json.JSONDecodeError:
                 pass
         flat_notebooks.append(s)
-    all_notebooks = list({n for n in ([notebook_id] + flat_notebooks) if n})
+    all_notebooks = await _existing_notebooks({n for n in ([notebook_id] + flat_notebooks) if n})
 
     if file is not None:
         raw = await file.read()
@@ -432,10 +445,10 @@ async def create_source(
             graph_status="pending",
         )
         session.add(skeleton)
-        await session.commit()
-        await session.refresh(skeleton)
+        await session.flush()
         await link_to_notebooks(session, skeleton.id, all_notebooks)
         await session.commit()
+        await session.refresh(skeleton)
         payload = await _doc_to_source(session, skeleton, all_notebooks)
 
     # S6 — record activity event for the upload

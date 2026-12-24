@@ -296,4 +296,4 @@ def test_pipeline_skips_inline_work_when_deferring():
 def test_worker_registers_the_job():
     from src.agentrag.worker.settings import WorkerSettings
 
-    assert "enrich_segments" in {f.__name__ for f in WorkerSettings.functions}
+    assert "enrich_segments" in {getattr(f, "name", None) or f.__name__ for f in WorkerSettings.functions}

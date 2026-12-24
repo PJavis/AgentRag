@@ -91,8 +91,8 @@ image_records → _describe_one / image_parser.describe_batch  (RPM bucket + ret
   → PG Segment rows (position = max(existing)+1, segment_type="image")
   [document không có segment nào] → Document.graph_status = failed (lý do + Retry trên UI)
 ```
-ES trước, PG sau: ảnh có dòng trong PG là ảnh đã tìm được. Job chạy lại (worker restart) bỏ
-qua những ảnh đó và làm tiếp phần còn lại.
+ES trước, PG sau: ảnh có dòng trong PG là ảnh đã tìm được. Job chạy lại (worker restart, hoặc hết
+`STRUCTMEM_JOB_TIMEOUT_SECONDS`) bỏ qua những ảnh đó và làm tiếp phần còn lại.
 
 **Downstream stores**: `ingestion/stores/elasticsearch_store.py`
 (`index_entries`, `index_synthesis`, `search_entries`,

@@ -1,6 +1,7 @@
 """ARQ Redis pool singleton — shared across the FastAPI app process."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from arq import ArqRedis, create_pool
@@ -9,6 +10,7 @@ from arq.constants import default_queue_name, result_key_prefix
 from redis.asyncio import ConnectionPool
 
 from src.agentrag.common.redis_options import REDIS_OPTIONS
+from src.agentrag.config import settings
 
 _pool: ArqRedis | None = None
 
@@ -53,3 +55,9 @@ async def enqueue_once(pool: Any, function: str, job_id: str, **kwargs: Any) -> 
 async def is_waiting(pool: Any, job_id: str) -> bool:
     """Queued or running: a job leaves the queue only when it has ended."""
     return await pool.zscore(default_queue_name, job_id) is not None
+
+
+def time_is_up(started: float) -> bool:
+    """For a job that is cancelled; `started` is the time.monotonic() of its start. Either its
+    time was up, and the queue gives it up, or the worker stops, and the queue runs it again."""
+    return time.monotonic() - started > settings.STRUCTMEM_JOB_TIMEOUT_SECONDS - 5

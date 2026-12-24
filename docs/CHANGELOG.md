@@ -107,8 +107,11 @@ it, run the `python` ones in the project folder with `uv run` in front.
   with stand-in models only and answer quality not at all. Compare before switching:
   `scripts/eval/compare_backends.py`.
 - The interface in Vietnamese, picked by the language of the browser.
-- An upload that a restart cut off is shown as failed after 10 to 20 minutes, with Retry. It used to
-  be "processing" for ever.
+- A file that the worker was reading when it was stopped is read again when it is back. An upload that
+  nobody reads any more is shown as failed after 10 to 20 minutes, with Retry. Both used to be
+  "processing" for ever.
+- A long scan is described to its end, over several jobs if one is not enough. It used to be shown as
+  completed with the pages that were done in the first hour.
 - An answer goes on being written while you look at another conversation or page, and is there, with
   Stop, when you come back. One that was stopped or broke off is kept and marked as incomplete.
 - The web app also works without internet when the server is on the same computer or in the building.

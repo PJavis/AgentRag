@@ -9,6 +9,7 @@ import asyncio
 import uuid
 from contextlib import AsyncExitStack
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -85,6 +86,7 @@ async def test_an_upload_nobody_works_on_is_failed_and_can_be_retried(ui, db, qu
 
         await fail_interrupted_uploads()
 
+        assert list(Path(settings.UPLOAD_STAGING_DIR).iterdir()) == []  # Retry takes the stored original
         status = (await ui.get(f"/sources/{source}/status")).json()
         assert (status["status"], "interrupted" in status["message"]) == ("failed", True)
         await ui.post(f"/sources/{source}/retry")

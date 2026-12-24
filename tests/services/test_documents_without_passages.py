@@ -12,6 +12,7 @@ import uuid
 
 import fitz
 import pytest
+from arq import Retry
 from sqlalchemy import func, select
 
 from src.agentrag.config import settings
@@ -79,12 +80,23 @@ class _Vision:
         return _Vision.answer, 1.0
 
 
+class _Extractor:
+    async def sync_chunks(self, **_kw):
+        return []
+
+
+async def _extractor():
+    return _Extractor()
+
+
 def _scan(pictures: int = 1, grey: int = 90) -> bytes:
     with fitz.open() as pdf:
         for n in range(pictures):
             pixels = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 60, 60))
             pixels.set_rect(pixels.irect, (grey, n, 0))
             pdf.new_page().insert_image(fitz.Rect(0, 0, 60, 60), pixmap=pixels)
+        # The rest of the file repeats every 512 seconds: a scan of an earlier run was "indexed already".
+        pdf.set_metadata({"title": uuid.uuid4().hex})
         return pdf.tobytes()
 
 
@@ -92,13 +104,6 @@ def _scan(pictures: int = 1, grey: int = 90) -> bytes:
 def queue(ingest, tmp_path, monkeypatch) -> _Queue:  # noqa: F811
     _Vision.answer, _Vision.asked = WORKS, 0
     jobs = _Queue()
-
-    class _Extractor:
-        async def sync_chunks(self, **_kw):
-            return []
-
-    async def _extractor():
-        return _Extractor()
 
     monkeypatch.setattr(pipeline, "get_pool", lambda: jobs)
     monkeypatch.setattr(pipeline, "HybridChunker", HybridChunker)
@@ -257,6 +262,77 @@ async def test_a_job_that_is_run_again_goes_on_where_it_stopped(db, folder, queu
 
     assert await _row(db, report["document_id"]) == ("searchable", 3)
     assert len(FakeES.rows) == 3
+
+
+def _stops_at(call: int):
+    """The vision model. The job is cancelled while it is asked for the `call`th time."""
+    async def _vision(**_kw):
+        _Vision.asked += 1
+        if _Vision.asked == call:
+            raise asyncio.CancelledError
+        return WORKS, 1.0
+
+    return staticmethod(_vision)
+
+
+async def test_a_worker_that_stops_does_not_make_a_scan_failed(db, folder, queue, monkeypatch):
+    """The queue runs the job again. A Retry read the file at the same time, removed what that
+    run had stored already, and the scan was "completed" with 10 of its 24 pages."""
+    report = await folder(_scan(pictures=2))
+    job = queue.waiting[-1]
+    monkeypatch.setattr(_Vision, "vision_response", _stops_at(1))
+    with pytest.raises(asyncio.CancelledError):
+        await queue.run("vision_extract")
+    assert await _row(db, report["document_id"]) == ("searchable", 0)
+
+    queue.waiting.append(job)
+    await queue.run("vision_extract")
+    assert await _row(db, report["document_id"]) == ("searchable", 2)
+
+
+async def test_a_scan_that_takes_longer_than_one_job_goes_on_in_the_next(db, folder, queue, monkeypatch):
+    """It stayed "completed" with the pages that were done when the time was up."""
+    monkeypatch.setattr(settings, "STRUCTMEM_JOB_TIMEOUT_SECONDS", 0)
+    report = await folder(_scan(pictures=3))
+    job = queue.waiting[-1]
+    monkeypatch.setattr(_Vision, "vision_response", _stops_at(3))
+    with pytest.raises(Retry):  # the queue runs it again
+        await queue.run("vision_extract")
+    assert await _row(db, report["document_id"]) == ("searchable", 2)
+
+    queue.waiting.append(job)
+    await queue.run("vision_extract")
+    assert await _row(db, report["document_id"]) == ("searchable", 3)
+
+
+async def test_a_scan_of_which_nothing_is_described_in_time_is_failed(db, folder, queue, monkeypatch):
+    monkeypatch.setattr(settings, "STRUCTMEM_JOB_TIMEOUT_SECONDS", 0)
+    report = await folder(_scan())
+    monkeypatch.setattr(_Vision, "vision_response", _stops_at(1))
+    with pytest.raises(asyncio.CancelledError):
+        await queue.run("vision_extract")
+    async with db() as s:
+        doc = await s.get(Document, uuid.UUID(report["document_id"]))
+    assert doc.graph_status == "failed"
+    assert "STRUCTMEM_JOB_TIMEOUT_SECONDS" in doc.graph_last_error
+
+
+@pytest.mark.parametrize("limit, status", [(3600, "enriching"), (0, "done_partial")],
+                         ids=["the worker stops", "the time is up"])
+async def test_facts_that_are_not_extracted_in_time(db, folder, queue, tmp_path, monkeypatch, limit, status):
+    """The document stayed "enriching" for ever, and a copy of its text on the disk. The queue
+    only repeats the job of a worker that stops."""
+    async def _stopped(_self, **_kw):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(settings, "STRUCTMEM_JOB_TIMEOUT_SECONDS", limit)
+    report = await folder(_scan())
+    await queue.run("vision_extract")
+    monkeypatch.setattr(_Extractor, "sync_chunks", _stopped)
+    with pytest.raises(asyncio.CancelledError):
+        await queue.run("graph_ingest")
+    assert await _row(db, report["document_id"]) == (status, 1)
+    assert len(list((tmp_path / "cache" / "parsed").iterdir())) == (1 if status == "enriching" else 0)
 
 
 async def test_a_scan_marked_failed_by_a_stopped_job_is_completed_by_the_next_run(db, folder, queue, monkeypatch):

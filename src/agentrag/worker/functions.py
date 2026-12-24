@@ -98,7 +98,7 @@ async def upload_ingest(
     from src.agentrag.ingestion.upload_jobs import run_upload_ingest
 
     return await run_upload_ingest(
-        file_path, user_id, notebook_ids or [], content_hash, skeleton_id=skeleton_id
+        file_path, user_id, notebook_ids or [], content_hash, skeleton_id=skeleton_id, queued=True
     )
 
 

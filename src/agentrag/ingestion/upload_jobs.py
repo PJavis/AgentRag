@@ -21,6 +21,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from pathlib import Path
 
 from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -30,12 +31,13 @@ from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
 from src.agentrag.ingestion.ingest_lock import ingest_lock
-from src.agentrag.worker.pool import get_pool, is_waiting
+from src.agentrag.worker.pool import get_pool, is_waiting, time_is_up
 
 logger = logging.getLogger(__name__)
 
 #: An upload whose row has not changed for this long is given up, if nobody works on it.
 INTERRUPTED_AFTER = timedelta(minutes=10)
+_INTERRUPTED = "The ingest of this file was interrupted, for example by a restart. Please retry."
 
 
 def upload_job_id(document_id: uuid.UUID | str) -> str:
@@ -146,9 +148,12 @@ async def fail_interrupted_uploads() -> int:
                 marked = await session.execute(
                     update(Document).where(Document.id == document_id, *abandoned).values(
                         graph_status="failed",
-                        graph_last_error="The ingest of this file was interrupted, for example by a restart. Please retry.",
+                        graph_last_error=_INTERRUPTED,
                     )
                 )
+                if marked.rowcount:  # Retry reads the stored original. It waits for this row
+                    for copy in Path(settings.UPLOAD_STAGING_DIR).glob(f"*/{document_id}"):
+                        shutil.rmtree(copy.parent, ignore_errors=True)
                 await session.commit()
             if marked.rowcount:
                 failed += 1
@@ -205,22 +210,24 @@ async def run_upload_ingest(
     *,
     skeleton_id: str | None = None,
     semaphore: asyncio.Semaphore | None = None,
+    queued: bool = False,
 ) -> str | None:
     """Ingest one staged upload. Returns the document id, or None on failure.
 
     Never raises: the caller is a background task or a worker job, and a
     failure is recorded on the document and in the activity log instead. A source
     that is deleted in the meantime is no failure: nothing is recorded for it.
+    `queued`: a job of the worker. The queue runs it again if the worker stops.
     """
     from src.agentrag.ingestion.pipeline import ingest_folder
     from src.agentrag.observability.activity import record_event
 
     parent_dir = staging_dir(file_path, skeleton_id)
-    started = time.perf_counter()
+    started = time.monotonic()
     doc_id: str | None = None
     segment_count: int | None = None
     error_msg: str | None = None
-    cancelled = False
+    run_again = False
     deleted = False
     try:
         async with _turn(semaphore, skeleton_id):
@@ -266,24 +273,26 @@ async def run_upload_ingest(
             await session.commit()
         return doc_id
     except asyncio.CancelledError:
-        # ARQ job_timeout (or worker shutdown) cancels the task. CancelledError
-        # is not an Exception, so this used to fall through to "ingest_done"
-        # with the doc stuck pending. Keep the staged file: ARQ retries the job.
-        cancelled = True
-        error_msg = "upload ingest cancelled (job timeout or worker shutdown)"
+        if not queued:
+            error_msg = _INTERRUPTED
+        elif time_is_up(started):
+            error_msg = (f"The file was not read within {settings.STRUCTMEM_JOB_TIMEOUT_SECONDS} seconds "
+                         "(STRUCTMEM_JOB_TIMEOUT_SECONDS).")
+        else:
+            run_again = True  # and needs the staged file
         raise
     except Exception as exc:
         logger.exception("upload ingest failed for %s", file_path)
-        error_msg = str(exc)[:500]
+        error_msg = (str(exc) or type(exc).__name__)[:500]
         return None
     finally:
-        if not cancelled:
+        if not run_again:
             shutil.rmtree(parent_dir, ignore_errors=True)
         if error_msg:
             await _mark_failed(doc_id or skeleton_id, error_msg)
-        duration_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        duration_ms = round((time.monotonic() - started) * 1000.0, 1)
         try:
-            if not deleted:
+            if not deleted and not run_again:
                 await record_event(
                     user_id=user_id,
                     event_type="ingest_failed" if error_msg else "ingest_done",

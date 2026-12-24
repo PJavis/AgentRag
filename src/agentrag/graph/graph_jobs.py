@@ -1,7 +1,9 @@
 """StructMem document ingest processing — called by the ARQ worker."""
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +23,7 @@ from src.agentrag.ingestion.parsers.markitdown_parser import MarkItDownParser
 from src.agentrag.ingestion.parsers.text_file import read_text
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.services.document_service import purge_if_deleted
+from src.agentrag.worker.pool import time_is_up
 
 if TYPE_CHECKING:
     from arq import ArqRedis
@@ -85,6 +88,7 @@ async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
 
 
 async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = None) -> None:
+    started = time.monotonic()
     # Set by pipeline.py: the whole text of the document.
     cache_path = Path(job.parsed_cache_path) if job.parsed_cache_path else None
     if await _outdated(job):
@@ -193,7 +197,14 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             except Exception as ce:
                 logger.warning("Failed to enqueue consolidation job: %s", ce)
 
-    except Exception as e:
+    except (Exception, asyncio.CancelledError) as e:
+        cancelled = isinstance(e, asyncio.CancelledError)
+        if cancelled and not time_is_up(started):
+            raise  # the worker stops, and the queue runs the job again
+        reason = str(e) or type(e).__name__
+        if cancelled:
+            reason = (f"The facts were not extracted within {settings.STRUCTMEM_JOB_TIMEOUT_SECONDS} seconds "
+                      "(STRUCTMEM_JOB_TIMEOUT_SECONDS).")
         logger.exception("Graph ingest failed for document %s", job.document_id)
         # The text segments were already indexed in the pipeline (status was
         # 'searchable'), so the doc stays usable for chat — mark done_partial,
@@ -201,12 +212,15 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
         await _update_row(
             job.document_id,
             graph_status="done_partial",
-            graph_last_error=str(e)[:8000],
+            graph_last_error=reason[:8000],
             graph_synced=False,
             graph_total_chunks=total_chunks,
             graph_failed_chunks=max(total_chunks, 1),
         )
         await publish_progress(owner_id, str(job.document_id), "done_partial")
+        _remove_parsed_copy(cache_path)
+        if cancelled:
+            raise
         return
 
     await _update_row(

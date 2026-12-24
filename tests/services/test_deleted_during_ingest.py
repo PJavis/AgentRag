@@ -236,9 +236,11 @@ async def indexed(db, monkeypatch) -> uuid.UUID:
 
 
 @pytest.mark.parametrize("pictures_per_call", [1, 2])
-@pytest.mark.parametrize("deleted", ["before the job", "while a picture is described", "before it is stored"])
+@pytest.mark.parametrize("deleted, stored_at_once", [
+    ("before the job", 1), ("while a picture is described", 1), ("while a picture is described", 10), ("before it is stored", 1),
+])
 async def test_pictures_of_a_deleted_document_are_not_indexed(
-    db, indexed, monkeypatch, tmp_path, deleted, pictures_per_call,
+    db, indexed, monkeypatch, tmp_path, deleted, stored_at_once, pictures_per_call,
 ):
     calls = 0
 
@@ -263,7 +265,7 @@ async def test_pictures_of_a_deleted_document_are_not_indexed(
     monkeypatch.setattr(vision_jobs, "LLMGateway", _Vision)
     monkeypatch.setattr(vision_jobs, "build_embedding_provider", lambda _s: _Late())
     for name, value in {"VISION_PROVIDER": "ollama", "VISUAL_EMBEDDING_ENABLED": False, "VISION_MAX_CONCURRENCY": 1,
-                        "VISION_DESCRIBE_BATCH": pictures_per_call, "VISION_FLUSH_BATCH_SIZE": 1}.items():
+                        "VISION_DESCRIBE_BATCH": pictures_per_call, "VISION_FLUSH_BATCH_SIZE": stored_at_once}.items():
         monkeypatch.setattr(settings, name, value)
     pictures = [tmp_path / f"p{n}_0.jpg" for n in range(20)]
     for picture in pictures:
@@ -491,8 +493,6 @@ async def test_conclusions_from_the_facts_of_a_deleted_document_are_not_kept(db,
         assert memory.facts == []
 
 
-async def test_facts_can_be_deleted_right_after_they_were_marked(monkeypatch):
-    """Elasticsearch deletes no entry that has changed since the last refresh of its index."""
 @pytest.mark.parametrize("deleted", ["before the job", "during the extraction"])
 async def test_the_fact_job_leaves_the_pictures_of_a_new_ingest_alone(db, indexed, memory, monkeypatch, tmp_path, deleted):
     """The document was deleted, and its file ingested again. That saves its row last: the job
@@ -551,6 +551,8 @@ async def test_a_delete_waits_for_pictures_that_are_being_stored(db, indexed, mo
     assert FakeES.rows == []
 
 
+async def test_facts_can_be_deleted_right_after_they_were_marked(monkeypatch):
+    """Elasticsearch deletes no entry that has changed since the last refresh of its index."""
     refreshed = []
 
     async def _bulk(**kw):

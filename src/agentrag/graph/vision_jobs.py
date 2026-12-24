@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from arq import Retry
 from sqlalchemy import exists, select, update
 
 from src.agentrag.common.progress import publish_progress
@@ -26,6 +27,7 @@ from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.image_parser import ImageParser
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.services.llm_gateway import LLMGateway
+from src.agentrag.worker.pool import time_is_up
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class VisionExtractJob:
     title: str
     image_records: list[dict[str, Any]]   # [{path, page, mime, url}]
     content_hash: str | None = None       # the version of the file they are from
+    stored: int = 0                       # how many this run has described so far
 
 
 class _RpmBucket:
@@ -169,22 +172,30 @@ async def _fail_if_empty(job: VisionExtractJob, reason: str) -> None:
 
 async def process_vision_job(job: VisionExtractJob) -> dict[str, Any]:
     """Job body: describe and index the pictures, then see whether the document has any passage."""
+    started = time.monotonic()
+    no_text = "This file has no text of its own, and "
     try:
         report = await _describe_and_index(job)
     except _Outdated:
         logger.info("vision_extract: document %s was deleted or replaced; stopped", job.document_id)
         return {"described": 0, "indexed": 0, "reason": "outdated"}
-    except BaseException as exc:  # cancelled, too: the time was up, or the worker stops
-        await _fail_if_empty(job, (
-            "This file has no text of its own, and the vision model could not describe its pictures: "
-            f"{exc or 'job timeout or worker shutdown'}"
-        ))
+    except asyncio.CancelledError:
+        # When the worker stops, the queue runs the job again. Not "failed" then: a Retry would
+        # read the file at the same time, and remove what that run has stored already.
+        if time_is_up(started):
+            if job.stored:
+                raise Retry from None  # a long scan: the next run goes on where this one stopped
+            await _fail_if_empty(job, no_text + "none of its pictures was described within "
+                                 f"{settings.STRUCTMEM_JOB_TIMEOUT_SECONDS} seconds (STRUCTMEM_JOB_TIMEOUT_SECONDS).")
         raise
-    await _fail_if_empty(job, (
-        "This file has no text of its own, and no vision model is set up to describe its pictures (VISION_PROVIDER)."
+    except Exception as exc:
+        await _fail_if_empty(
+            job, f"{no_text}the vision model could not describe its pictures: {str(exc) or type(exc).__name__}")
+        raise
+    await _fail_if_empty(job, no_text + (
+        "no vision model is set up to describe its pictures (VISION_PROVIDER)."
         if report.get("reason") == "vision_disabled" else
-        "This file has no text of its own, and the vision model described none of its pictures. "
-        "Check VISION_MODEL and its key, then retry."
+        "the vision model described none of its pictures. Check VISION_MODEL and its key, then retry."
     ))
     return report
 
@@ -281,11 +292,16 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
             await session.commit()
 
         total_indexed += len(pending)
+        job.stored = total_indexed
         logger.info(
             "vision_extract: flushed batch (cumulative indexed=%d) doc=%s",
             total_indexed, job.document_id,
         )
         pending.clear()
+
+    async def _stop_if_outdated() -> None:
+        async with AsyncSessionLocal() as session:
+            await _current_document(session, job)
 
     # Batch describe — group N images per LLM call to cut RPM cost. Set
     # VISION_DESCRIBE_BATCH=1 to disable (per-image). Default 4 keeps free
@@ -306,6 +322,8 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
                     pending.append(result)
                 if len(pending) >= batch_size:
                     await _flush()
+                else:
+                    await _stop_if_outdated()
         finally:
             for task in tasks:
                 task.cancel()
@@ -325,6 +343,7 @@ async def _describe_and_index(job: VisionExtractJob) -> dict[str, Any]:
                     continue
             if not loaded:
                 continue
+            await _stop_if_outdated()
             await bucket.acquire()
             try:
                 descs = await image_parser.describe_batch(loaded, context=job.title)

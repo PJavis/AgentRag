@@ -126,12 +126,17 @@ Những tính năng đó nằm trong agent/ingestion/retrieval path, không qua 
   module top-level để worker boot nhanh và tránh import cycles; đừng "dọn" lên đầu file.
 - **`max_jobs=1` mặc định** để an toàn với local Ollama (1 GPU/CPU-bound LLM tại một thời điểm).
   Tăng `STRUCTMEM_WORKER_MAX_JOBS` chỉ khi backend LLM chịu được concurrency.
-- **`max_tries=2`** → mỗi job retry đúng **1 lần** khi fail. Downstream `process_*` phải
+- **`max_tries=2`**: job bị cắt ngang (worker dừng hoặc bị kill) được chạy lại **1 lần**. Job tự lỗi
+  hoặc hết `job_timeout` thì **không**. Worker bị kill (không phải SIGTERM) → ARQ chờ hết
+  `job_timeout` rồi mới chạy lại. `vision_extract` có `max_tries=10`: lần sau làm tiếp phần còn lại, và
+  hết giờ mà đã lưu được ảnh nào thì job tự xin chạy tiếp. Downstream `process_*` phải
   idempotent-an-toàn (re-parse / re-index) vì có thể chạy lại.
+- **Job bị cancel** vì một trong hai lý do trên; `worker.pool.time_is_up()` phân biệt: worker dừng → để
+  nguyên trạng thái document, hết giờ → ghi `failed`/`done_partial` kèm lý do.
 - **`consolidate` không phải lúc nào cũng chạy** — chỉ chained khi document đủ lớn
   (`total_chunks >= STRUCTMEM_CONSOLIDATION_THRESHOLD`). Document nhỏ sẽ không có synthesis layer.
 - **`job_timeout` bao trùm cả document**, không phải 1 chunk; PDF nhiều hình + vision LLM chậm
-  có thể chạm `STRUCTMEM_JOB_TIMEOUT_SECONDS` (3600s) — chỉnh lên nếu cần.
+  có thể chạm `STRUCTMEM_JOB_TIMEOUT_SECONDS` (3600s) — khi đó ảnh được làm tiếp ở lần chạy sau.
 
 ## `upload_ingest`
 

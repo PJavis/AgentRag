@@ -200,39 +200,59 @@ async def test_no_live_worker_means_in_process(monkeypatch):
     assert p.jobs == []
 
 
-async def test_timeout_cancellation_marks_failed_and_keeps_staging(monkeypatch, tmp_path):
+@pytest.mark.parametrize("why, reason", [
+    ("the worker stops", None),
+    ("the time is up", "STRUCTMEM_JOB_TIMEOUT_SECONDS"),
+    ("the api stops", "interrupted"),
+    ("an error without a text", "TimeoutError"),
+])
+async def test_an_ingest_that_does_not_end_by_itself(monkeypatch, tmp_path, why, reason):
+    """The queue runs the job of a worker that stops again, and it needs the staged file:
+    nothing has failed. In the other cases nobody comes back for the file."""
     import asyncio
+
+    import src.agentrag.ingestion.pipeline as pipeline
+    import src.agentrag.observability.activity as activity
+    from src.agentrag.config import settings
+    from src.agentrag.worker.functions import upload_ingest
 
     stage = tmp_path / "upload_9"
     stage.mkdir()
     (stage / "a.pdf").write_bytes(b"%PDF")
     marked, events = {}, []
+    error = TimeoutError if why == "an error without a text" else asyncio.CancelledError
 
     async def slow_ingest(folder, user_id, **_kw):
-        raise asyncio.CancelledError()
+        raise error
 
     async def fake_mark(doc_id, error):
         marked[doc_id] = error
 
     async def fake_event(**kw):
-        events.append(kw)
+        events.append(kw["event_type"])
 
     async def exists(_sid):
         return True
 
-    import src.agentrag.ingestion.pipeline as pipeline
-    import src.agentrag.observability.activity as activity
-
+    monkeypatch.setattr(settings, "STRUCTMEM_JOB_TIMEOUT_SECONDS", 0 if why == "the time is up" else 3600)
     monkeypatch.setattr(pipeline, "ingest_folder", slow_ingest)
     monkeypatch.setattr(upload_jobs, "_mark_failed", fake_mark)
     monkeypatch.setattr(upload_jobs, "_skeleton_exists", exists)
     monkeypatch.setattr(activity, "record_event", fake_event)
 
-    with pytest.raises(asyncio.CancelledError):
-        await upload_jobs.run_upload_ingest(str(stage / "a.pdf"), "u", [], None, skeleton_id="sk-9")
-    assert "cancelled" in marked["sk-9"]
-    assert events[0]["event_type"] == "ingest_failed"  # was "ingest_done"
-    assert stage.exists()  # ARQ retries the job; the file must still be there
+    if why == "the api stops":
+        run = upload_jobs.run_upload_ingest(
+            str(stage / "a.pdf"), "u", [], None, skeleton_id="sk-9", semaphore=asyncio.Semaphore(1))
+    else:
+        run = upload_ingest({}, file_path=str(stage / "a.pdf"), user_id="u", notebook_ids=[], skeleton_id="sk-9")
+    ended = await asyncio.gather(run, return_exceptions=True)
+
+    assert isinstance(ended[0], asyncio.CancelledError) or why == "an error without a text"
+    if reason is None:
+        assert (marked, events, stage.exists()) == ({}, [], True)
+    else:
+        assert reason in marked["sk-9"]
+        assert (events, stage.exists()) == (["ingest_failed"], False)
 
 
 async def test_skeleton_deleted_while_queued_is_not_resurrected(monkeypatch, tmp_path):

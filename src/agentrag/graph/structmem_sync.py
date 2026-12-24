@@ -10,6 +10,7 @@ from typing import Any
 
 from src.agentrag.ingestion.embedders.base import BaseEmbeddingProvider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import current_title
 
 
 def _make_entry_id(group_id: str, chunk_position: int, entry_type: str, content: str) -> str:
@@ -99,6 +100,7 @@ async def index_structmem_views(
     structmem_results: list[dict[str, Any]],
     document_title: str,
     group_id: str,
+    document_id: Any,
 ) -> dict[str, int]:
     """Embed entries và bulk-index vào pam_entries."""
     docs = build_entry_docs(
@@ -111,8 +113,10 @@ async def index_structmem_views(
 
     texts = [doc["content"] for doc in docs]
     embeddings = await embedder.embed(texts)
+    title = await current_title(document_id, document_title)
     for doc, embedding in zip(docs, embeddings):
         doc["embedding"] = embedding
+        doc["document_title"] = title
 
     await es_store.index_entries(docs)
     return {"entries_indexed": len(docs)}

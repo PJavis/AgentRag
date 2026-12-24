@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 
-from src.agentrag.ingestion import pipeline
+from src.agentrag.ingestion import enrich_jobs, pipeline
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 
 
@@ -102,6 +102,10 @@ class _FakeRaptor:
 def _patch_raptor(monkeypatch, nodes=None, on_build=None):
     from src.agentrag.ingestion import raptor
 
+    async def _not_renamed(_document_id, title):  # these tests run without a database
+        return title
+
+    monkeypatch.setattr(enrich_jobs, "current_title", _not_renamed)
     monkeypatch.setattr(_FakeRaptor, "nodes", _FakeRaptor.nodes if nodes is None else nodes)
     monkeypatch.setattr(_FakeRaptor, "on_build", on_build)
     monkeypatch.setattr(raptor, "RaptorBuilder", _FakeRaptor)

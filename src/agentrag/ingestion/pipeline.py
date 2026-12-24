@@ -76,7 +76,8 @@ async def _build_and_index_raptor(
     summary_nodes = await builder.build(leaf_chunks, document_title)
     if not summary_nodes:
         return 0
-    await es_store.index_segments(summary_nodes, document_title, document_id=document_id)
+    title = await current_title(document_id, document_title)
+    await es_store.index_segments(summary_nodes, title, document_id=document_id)
     return len(summary_nodes)
 
 
@@ -627,6 +628,7 @@ async def ingest_folder(
                         structmem_results=structmem_results,
                         document_title=doc["title"],
                         group_id=group_id,
+                        document_id=doc_id,
                     )
                     if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
                         report["status"] = "deleted"

@@ -147,6 +147,7 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             structmem_results=structmem_results,
             document_title=job.title,
             group_id=group_id,
+            document_id=job.document_id,
         )
         if await purge_if_deleted(job.document_id, job.title, job.source_id):
             _remove_parsed_copy(cache_path)

@@ -146,7 +146,7 @@ async def test_a_file_that_fails_after_it_was_stored_says_so_on_its_document(db,
 
 
 @pytest.mark.needs_postgres
-@pytest.mark.parametrize("server", ["embedding", "index"])
+@pytest.mark.parametrize("server", ["embedding", "index", "index that keeps the old version"])
 async def test_a_server_that_is_away_stops_the_run(folder, monkeypatch, server):
     """It is not the fault of the file. The others would be read, scans by a model that
     costs money, and would fail the same way."""
@@ -157,6 +157,9 @@ async def test_a_server_that_is_away_stops_the_run(folder, monkeypatch, server):
     class _Index(FakeES):
         async def index_segments(self, *_a, **_kw):
             raise elastic_transport.ConnectionError("", errors=(OSError("the index is away"),))
+
+        async def delete_document(self, *_a, **_kw):
+            return {"segments": "error:ConnectionTimeout"} if server != "index" else {}
 
     if server == "embedding":
         monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Embedder())
@@ -169,7 +172,8 @@ async def test_a_server_that_is_away_stops_the_run(folder, monkeypatch, server):
 
     assert [os.path.basename(path) for path in opened] == ["a.md"]
     assert [run[k] for k in ("status", "ingested", "failed", "total")] == ["failed", 0, 3, 3]
-    assert f"the {server}" in run["stopped_by"] and "away" in run["stopped_by"]
+    assert {"embedding": "the embedding server is away", "index": "the index is away"}.get(
+        server, "The search index does not answer") in run["stopped_by"]
     assert run["stopped_by"] == files["a.md"]["skip_reason"]
     assert files["b.md"]["skip_reason"] == files["c.md"]["skip_reason"] == f"Not read: {run['stopped_by']}"
 

@@ -82,8 +82,9 @@ SEARCH_INDEX_DOWN = "The search index does not answer, so nothing was deleted. T
 
 
 class SearchIndexDown(Exception):
-    """A document could not be taken out of the search index, so its row is kept as well:
-    without it no second delete could reach the passages, and they would be quoted for ever."""
+    """A document could not be taken out of the search index. When it is deleted, its row is
+    kept then as well: without it no second delete could reach the passages, and they would be
+    quoted for ever. When it is read again, the new version is not added next to the old one."""
 
 
 def purge_failed(purged: Any) -> bool:

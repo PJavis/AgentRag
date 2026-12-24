@@ -30,9 +30,13 @@ from src.agentrag.graph.structmem_service import StructMemService
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
 from src.agentrag.services.document_service import (
+    PurgeRef,
+    SearchIndexDown,
     current_title,
     groups_of_others,
     known_titles,
+    purge_document_artifacts,
+    purge_failed,
     purge_if_deleted,
     titles_of_others,
 )
@@ -62,9 +66,9 @@ _EXCEL_SOURCE_TYPES = {"excel", "csv"}
 _IMAGE_SOURCE_TYPES = {"image"}
 # Audio formats — Whisper transcription
 _AUDIO_SOURCE_TYPES = {"audio"}
-# The embedding server or the search index cannot be reached. That is not the fault of
-# the file: the next ones would be read, scans by a model that costs money, and fail too.
-_SERVER_AWAY = (ConnectionError, elasticsearch.ConnectionError)
+# The embedding server or the search index cannot be reached, or refuses. That is not the
+# fault of the file: the next ones would be read, scans by a model that costs money, and fail too.
+_SERVER_AWAY = (ConnectionError, elasticsearch.ConnectionError, SearchIndexDown)
 
 
 def _embed_input_for_chunk(chunk: dict[str, Any]) -> str:
@@ -558,18 +562,16 @@ async def ingest_folder(
                 # than accumulates.
                 titles.add(doc["title"])
                 group_id = StructMemService.normalize_group_id(doc["source_id"])
-                try:
-                    await es_store.delete_document(
-                        titles - await titles_of_others(session, titles, doc_id),
-                        document_id=str(doc_id),
-                        group_id=None if await groups_of_others(session, {group_id}, doc_id) else group_id,
-                    )
-                    for merged_id in merged_ids:
-                        await es_store.delete_document((), document_id=merged_id)
-                except Exception:
-                    logger.exception(
-                        "ES purge before re-index failed for %r", doc["title"]
-                    )
+                purged = await es_store.delete_document(
+                    titles - await titles_of_others(session, titles, doc_id),
+                    document_id=str(doc_id),
+                    group_id=None if await groups_of_others(session, {group_id}, doc_id) else group_id,
+                    stop_at_error=True,
+                )
+                if purge_failed(purged):
+                    raise SearchIndexDown("The search index does not answer. Try again in a moment.")
+                if merged_ids:
+                    await purge_document_artifacts([PurgeRef(merged_id, None) for merged_id in merged_ids])
                 await es_store.index_segments(
                     chunks_search, doc["title"], document_id=str(doc_id)
                 )

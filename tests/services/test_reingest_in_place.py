@@ -136,6 +136,25 @@ async def test_a_changed_file_keeps_its_document_and_drops_the_old_text(db, inge
         assert texts == [ingest.new]
 
 
+async def test_a_new_version_does_not_come_next_to_an_old_one_that_cannot_be_removed(db, ingest, monkeypatch):
+    """Both would be found, and an answer would quote 2550 mg and 1000 mg."""
+    first = await ingest(ingest.old)
+
+    class _Refuses(FakeES):
+        async def delete_document(self, *_a, **_kw):
+            return {"segments": "error:ConnectionTimeout"}
+
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Refuses)
+    second = await ingest(ingest.new)
+    assert (second["status"], second["skip_reason"]) == ("failed", "The search index does not answer. Try again in a moment.")
+    assert FakeES.rows == [(first["document_id"], ingest.old)]
+
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", FakeES)
+    third = await ingest(ingest.new)
+    assert third["status"] == "ingested"
+    assert FakeES.rows == [(first["document_id"], ingest.new)]
+
+
 async def test_duplicate_rows_are_merged_but_another_users_document_is_not(db, ingest):
     first = await ingest(ingest.old)
     keep = uuid.UUID(first["document_id"])

@@ -15,6 +15,7 @@ from src.agentrag.config import settings
 from .connectors.folder import FolderConnector
 from .parsers.markitdown_parser import MarkItDownParser
 from .parsers.excel_parser import ExcelParser
+from .parsers.text_file import read_text
 from .parsers.pdf_parser import PDFParser
 from .parsers.image_parser import ImageParser
 from .chunkers.hybrid_chunker import HybridChunker
@@ -345,7 +346,7 @@ async def ingest_folder(
 
             else:
                 # markdown — đọc trực tiếp
-                content = Path(file_path).read_text(encoding="utf-8")
+                content = read_text(file_path)
 
             timings["parse_ms"] = (time.perf_counter() - t0) * 1000
             # ──────────────────────────────────────────────────────────────

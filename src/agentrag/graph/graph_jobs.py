@@ -18,6 +18,7 @@ from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.parsers.excel_parser import ExcelParser
 from src.agentrag.ingestion.parsers.markitdown_parser import MarkItDownParser
+from src.agentrag.ingestion.parsers.text_file import read_text
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             parse_result = MarkItDownParser().parse(str(path))
             content = parse_result["parsed_content"]
         else:
-            content = path.read_text(encoding="utf-8")
+            content = read_text(path)
     chunks = chunker.chunk(content, metadata={"document_title": job.title})
     total_chunks = len(chunks)
 

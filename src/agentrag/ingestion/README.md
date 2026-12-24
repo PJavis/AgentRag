@@ -20,6 +20,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 | `parsers/pdf_parser.py` | `PDFParser` — page-aware (PyMuPDF) + Tesseract/vision OCR escalation; page markers; `extract_images()` |
 | `parsers/markitdown_parser.py` | `MarkItDownParser` — DOCX/PPTX/HTML → Markdown (không có page info) |
 | `parsers/excel_parser.py` | `ExcelParser` — XLSX/XLS/CSV → markdown table hoặc CSV-for-SQL |
+| `parsers/text_file.py` | `read_text()` — TXT/MD/CSV ở UTF-8 hoặc UTF-16 (Notepad, Excel) |
 | `parsers/image_parser.py` | `ImageParser` — mô tả ảnh qua Vision LLM (standalone + PDF-extracted) |
 | `parsers/audio_parser.py` | `AudioParser` — Whisper transcription (faster-whisper / OpenAI) với timestamp markers |
 | `chunkers/hybrid_chunker.py` | `HybridChunker` — split theo heading/paragraph/token; strip page markers → `page_start/page_end` |
@@ -61,7 +62,7 @@ ingest_folder(folder_path, graph_ingest_mode)
       word   → MarkItDownParser.parse()
       excel/csv → ExcelParser.parse(mode=EXCEL_INGEST_MODE)
       audio  → AudioParser.parse()            (Whisper)
-      markdown → Path.read_text()
+      markdown → text_file.read_text()
     ── HybridChunker (search: SEARCH_CHUNK_*) → drop chunk < 80 chars ──
     ── HybridChunker (graph: STRUCTMEM_CHUNK_*) → chunks_graph (cho StructMem) ──
     ── [TAGGING_ENABLED]            SectionTagger.tag_chunk  → system/specialty/canonical
@@ -183,3 +184,6 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   field `kind` lúc query, không phải index riêng.
 - **Chunk < 80 chars bị drop** ở lớp search (loại heading-only như "## API"). Threshold
   này chỉ áp cho `chunks_search`, không áp `chunks_graph`.
+- **File bảng:** header là dòng đầu có hơn một ô, dòng phía trên (tiêu đề, ghi chú) đứng thành text. CSV
+  được đọc với dấu `;`, tab hoặc `,`, tuỳ dấu nào cho nhiều dòng cùng số cột nhất: Excel tiếng Việt ghi `;`
+  vì dấu phẩy là dấu thập phân. `.txt`, `.md`, `.csv` phải là UTF-8 hoặc UTF-16; bảng mã cũ bị từ chối.

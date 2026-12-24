@@ -105,15 +105,13 @@ export function CommandPalette() {
     handleSelect(() => router.push(href))
   }, [handleSelect, router])
 
-  const handleSearch = useCallback(() => {
+  // The time makes the same words a new address, so that they are sent again.
+  const openSearch = useCallback((mode: 'search' | 'ask') => {
     if (!query.trim()) return
-    handleSelect(() => router.push(`/search?q=${encodeURIComponent(query)}&mode=search`))
+    handleSelect(() => router.push(`/search?q=${encodeURIComponent(query)}&mode=${mode}&at=${Date.now()}`))
   }, [handleSelect, router, query])
-
-  const handleAsk = useCallback(() => {
-    if (!query.trim()) return
-    handleSelect(() => router.push(`/search?q=${encodeURIComponent(query)}&mode=ask`))
-  }, [handleSelect, router, query])
+  const handleSearch = () => openSearch('search')
+  const handleAsk = () => openSearch('ask')
 
   const handleCreate = useCallback((action: string) => {
     handleSelect(() => {

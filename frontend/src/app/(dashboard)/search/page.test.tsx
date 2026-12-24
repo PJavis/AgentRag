@@ -39,9 +39,11 @@ it('asks the question of the address once, and the next one from the palette', a
   expect(asked()).toEqual(['aspirin'])
   await waitFor(() => expect(screen.getByText('Về aspirin')).toBeInTheDocument())
 
-  go('q=warfarin&mode=ask')
+  go('q=aspirin&mode=ask&at=2') // the palette once more, with the same words
   await settle()
-  expect(asked()).toEqual(['aspirin', 'warfarin'])
+  go('q=warfarin&mode=ask&at=3')
+  await settle()
+  expect(asked()).toEqual(['aspirin', 'aspirin', 'warfarin'])
   expect(screen.getByRole('textbox')).toHaveValue('warfarin')
 })
 

@@ -81,11 +81,11 @@ export default function SearchPage() {
     sendAsk(askQuestion)
   }
 
-  // An address with a question (the command palette opens it) is sent once, and
-  // again only when the palette is used once more while the page is open.
+  // An address with a question (the command palette opens it) is sent once. The
+  // palette adds the time: the same words once more are another address.
+  const address = searchParams?.toString() ?? ''
   const sentRef = useRef('')
   useEffect(() => {
-    const address = `${urlMode} ${urlQuery}`
     if (address === sentRef.current) return
     sentRef.current = address
     if (!urlQuery.trim()) return
@@ -97,7 +97,7 @@ export default function SearchPage() {
       setAskQuestion(urlQuery)
       sendAsk(urlQuery)
     }
-  }, [urlQuery, urlMode, search, sendAsk])
+  }, [address, urlQuery, urlMode, search, sendAsk])
 
   return (
     <AppShell>

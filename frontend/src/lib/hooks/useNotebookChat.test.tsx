@@ -243,6 +243,18 @@ describe('an answer that breaks off', () => {
     expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A: part !apiErrors.genericError'])
   })
 
+  it('is not asked for again when the connection is lost before it begins', async () => {
+    const chat = await open()
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      await openStream(url, init) // the question has arrived
+      throw new TypeError('Failed to fetch')
+    })
+    await act(() => chat.current.sendMessageStreaming('new question'))
+    expect(chatApi.sendMessage).not.toHaveBeenCalled()
+    expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !apiErrors.failedToSendMessage'])
+    expect(retryQuestionFor(chat.current.messages, 3)?.text).toBe('new question')
+  })
+
   it('is not asked for again without a word when the stream ends at once', async () => {
     const chat = await open()
     await (await ask(chat, 'new question')).end()
@@ -368,12 +380,12 @@ describe('without a connection', () => {
   it('a question fails instead of waiting, and Retry too', async () => {
     const chat = await open()
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
-    for (const call of [chatApi.getSession, chatApi.sendMessage]) vi.mocked(call).mockRejectedValue(new Error('Network Error'))
+    vi.mocked(chatApi).getSession.mockRejectedValue(new Error('Network Error'))
     onlineManager.setOnline(false)
     for (let round = 0; round < 2; round++) {
       await act(() => chat.current.sendMessageStreaming('new question'))
       expect(chat.current.isSending).toBe(false)
-      expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !Network Error'])
+      expect(onScreen(chat)).toEqual([...OLD, 'Q: new question', 'A:  !apiErrors.failedToSendMessage'])
     }
   })
 })

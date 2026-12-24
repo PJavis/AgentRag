@@ -263,7 +263,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
   }
 
   // Send a question and show the answer while /chat/execute-stream writes it.
-  // When no stream starts, /chat/execute answers in one piece.
+  // When the server refuses to stream, /chat/execute answers in one piece.
   const sendMessageStreaming = async (
     message: string,
     modelOverride?: string,
@@ -278,6 +278,7 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
     // Declared outside the try so the error path can keep what already streamed.
     let sessionId: string | null = null
     let accumulated = ''
+    let refused = false
     let started = false
     let complete = false
     try {
@@ -315,11 +316,12 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
           body: JSON.stringify(request),
           signal,
         })
-        if (!resp.ok || !resp.body) {
+        if (!resp.ok) {
+          refused = true
           throw new Error(`HTTP ${resp.status}`)
         }
         started = true
-        const reader = resp.body.getReader()
+        const reader = resp.body!.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
         let failure = 'stream error'
@@ -365,10 +367,10 @@ export function useNotebookChat({ notebookId, sources, contextSelections }: UseN
       } catch (err: unknown) {
         // After `done` only the follow-up questions are missing.
         if (!complete) {
-          if (signal.aborted || started) throw err
-          // The stream never started (network error, non-2xx): the backend has not
-          // run the agent, so the non-streaming path is a first attempt, not a re-run.
-          console.warn('streaming did not start, falling back to non-streaming:', err)
+          // A question whose connection was lost may have arrived: sent again,
+          // it would be asked twice. Retry leaves that to the reader.
+          if (signal.aborted || !refused) throw err
+          console.warn('streaming was refused, falling back to non-streaming:', err)
           const response = await chatApi.sendMessage(request)
           update({ answer: response?.messages?.at(-1), ended: true })
         }

@@ -131,6 +131,24 @@ def test_non_uuid_document_id_is_404_not_500(client, method, path):
     assert client.request(method, path).status_code == 404
 
 
+@pytest.mark.parametrize("run, code, why", [
+    ({"documents": [{"status": "ingested"}], "stopped_by": None}, 200, None),
+    ({"documents": [{"status": "failed", "skip_reason": "cut off"}], "stopped_by": None}, 422, "cut off"),
+    ({"documents": [{"status": "failed", "skip_reason": "away"}], "stopped_by": "away"}, 503, "away"),
+    ({"documents": [], "stopped_by": None}, 415, "a.bin"),
+], ids=["fine", "bad file", "server away", "unknown type"])
+def test_an_upload_that_was_not_ingested_is_no_success(client, monkeypatch, run, code, why):
+    """A folder reports its files one by one. For a single file, 200 would say that it is in."""
+    async def fake_ingest_folder(_folder):
+        return run
+
+    monkeypatch.setattr(main, "ingest_folder", fake_ingest_folder)
+    resp = client.post("/ingest/upload", files={"file": ("a.bin", io.BytesIO(b"hello"))})
+    assert resp.status_code == code
+    if why:
+        assert why in resp.json()["detail"]
+
+
 def test_upload_filename_cannot_escape_temp_dir(client, monkeypatch):
     seen = {}
 
@@ -138,7 +156,7 @@ def test_upload_filename_cannot_escape_temp_dir(client, monkeypatch):
         import os
 
         seen["files"] = sorted(os.listdir(folder))
-        return {"ok": True}
+        return {"documents": [{"status": "ingested"}]}
 
     monkeypatch.setattr(main, "ingest_folder", fake_ingest_folder)
     resp = client.post(

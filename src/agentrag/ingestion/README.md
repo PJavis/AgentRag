@@ -37,9 +37,11 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 - **`ingest_folder(folder_path, graph_ingest_mode=None, user_id=None) -> dict`**
   (`pipeline.py`) — hàm chính. Gọi trực tiếp (không qua ServiceContainer). Upstream:
   `adapter/routers/sources.py` (background task sau upload) và `eval/freshness.py`.
-  Trả về report `{status, ingested, failed, total, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
+  Trả về report `{status, ingested, failed, total, stopped_by, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
   Một file lỗi không dừng cả thư mục: file đó có `status="failed"` + `skip_reason`, các file sau vẫn
-  chạy. `status` chung = `success` | `partial` (có file lỗi) | `failed` (mọi file đều lỗi).
+  chạy. `status` chung = `success` | `partial` (có file lỗi) | `failed` (mọi file đều lỗi). Riêng khi
+  embedding server hoặc Elasticsearch không kết nối được (`_SERVER_AWAY`) thì dừng ngay và ghi
+  `stopped_by`: đọc tiếp chỉ tốn tiền OCR.
 - **`ElasticsearchStore`** (`stores/elasticsearch_store.py`) — KHÔNG chỉ dùng khi
   ingest. Đây là search backend cho retrieval: `sparse_search` / `dense_search` /
   `hybrid_search` (RRF fuse), `visual_search` (kNN trên `image_embedding`),

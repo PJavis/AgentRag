@@ -923,12 +923,16 @@ curl -X POST http://127.0.0.1:8000/ingest/folder \
 ```
 
 Một file không đọc được không dừng cả thư mục, và câu trả lời vẫn là HTTP 200: xem `status`
-(`success` / `partial` / `failed`) và `skip_reason` của từng file. File text phải là UTF-8, hoặc UTF-16 có BOM.
+(`success` / `partial` / `failed`) và `skip_reason` của từng file. Khi embedding server hoặc Elasticsearch
+không kết nối được thì dừng ngay: `stopped_by` ghi lý do, các file còn lại không được đọc.
+File text phải là UTF-8, hoặc UTF-16 có BOM.
 
 ### `POST /ingest/upload`
 ```bash
 curl -X POST http://127.0.0.1:8000/ingest/upload -F "file=@report.pdf"
 ```
+
+Một file nên lỗi là mã HTTP: 415 (loại file không hỗ trợ), 422 (file không đọc được), 503 (server không kết nối được).
 
 ### `GET /ingest/queue`
 ```bash

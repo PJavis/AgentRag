@@ -7,6 +7,7 @@ import time
 from typing import Any, Literal
 import uuid
 
+import elasticsearch
 from sqlalchemy import select, update
 
 from src.agentrag.database.models import Document
@@ -55,6 +56,9 @@ _EXCEL_SOURCE_TYPES = {"excel", "csv"}
 _IMAGE_SOURCE_TYPES = {"image"}
 # Audio formats — Whisper transcription
 _AUDIO_SOURCE_TYPES = {"audio"}
+# The embedding server or the search index cannot be reached. That is not the fault of
+# the file: the next ones would be read, scans by a model that costs money, and fail too.
+_SERVER_AWAY = (ConnectionError, elasticsearch.ConnectionError)
 
 
 def _embed_input_for_chunk(chunk: dict[str, Any]) -> str:
@@ -786,9 +790,13 @@ async def ingest_folder(
                 raise
 
     doc_reports: list[dict[str, Any]] = []
+    stopped_by: str | None = None
     for doc in documents:
         report = {"source_id": doc["source_id"], "title": doc["title"]}
         doc_reports.append(report)
+        if stopped_by:
+            report["status"], report["skip_reason"] = "failed", f"Not read: {stopped_by}"
+            continue
         # Until the document has the last status of this run. Another ingest of the same
         # file waits here, and then finds it unchanged.
         async with ingest_lock(doc["source_id"]):
@@ -797,6 +805,8 @@ async def ingest_folder(
             except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
                 logger.exception("ingest of %r failed", doc["source_id"])
                 await _report_failure(report, str(exc) or type(exc).__name__)
+                if isinstance(exc, _SERVER_AWAY):
+                    stopped_by = report["skip_reason"]
 
     statuses = [report["status"] for report in doc_reports]
     failed = statuses.count("failed")
@@ -821,6 +831,7 @@ async def ingest_folder(
         "ingested": statuses.count("ingested"),
         "failed": failed,
         "total": len(documents),
+        "stopped_by": stopped_by,
         "corpus_version": corpus_version,
         "graph_ingest_mode": mode,
         "chunking": {

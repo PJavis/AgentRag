@@ -141,6 +141,11 @@ async def ingest_upload(file: UploadFile = File(...)):
         result = await ingest_folder(tmp_dir)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+    # A folder reports each file. For a single one, 200 would say that it was ingested.
+    if not result["documents"]:
+        raise HTTPException(415, f"Files of this type cannot be ingested: {os.path.basename(dest)}")
+    if result["documents"][0]["status"] == "failed":
+        raise HTTPException(503 if result["stopped_by"] else 422, result["documents"][0]["skip_reason"])
     return result
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import uuid
 
+import elastic_transport
 import pytest
 
 from src.agentrag.database.models import Document
@@ -115,7 +116,7 @@ async def test_a_file_that_fails_after_it_was_stored_says_so_on_its_document(db,
     class _Index(FakeES):
         async def index_segments(self, chunks, title, document_id=None):
             if broken == "the index" and chunks[0]["content"] == text:
-                raise ConnectionError("elasticsearch is down")
+                raise RuntimeError("the index refused it")
             await super().index_segments(chunks, title, document_id)
 
     class _Facts:
@@ -123,7 +124,7 @@ async def test_a_file_that_fails_after_it_was_stored_says_so_on_its_document(db,
 
         async def sync_chunks(self, chunks, **_kw):
             if broken == "the facts" and chunks[0]["content"] == text:
-                raise ConnectionError("no answer from the model")
+                raise RuntimeError("no answer from the model")
             return []
 
     monkeypatch.setattr(pipeline.settings, "STRUCTMEM_ENABLED", True)
@@ -133,7 +134,7 @@ async def test_a_file_that_fails_after_it_was_stored_says_so_on_its_document(db,
     run, files = await folder("b.md", text.encode(), mode="sync")
 
     assert [f["status"] for f in files.values()] == ["ingested", "failed", "ingested"]
-    why = "elasticsearch is down" if broken == "the index" else "no answer from the model"
+    why = "the index refused it" if broken == "the index" else "no answer from the model"
     assert why in files["b.md"]["skip_reason"]
     assert await _row(db, files["b.md"]["document_id"]) == ("failed", why)
     assert await _row(db, files["c.md"]["document_id"]) == ("done", None)
@@ -145,14 +146,32 @@ async def test_a_file_that_fails_after_it_was_stored_says_so_on_its_document(db,
 
 
 @pytest.mark.needs_postgres
-async def test_a_run_in_which_every_file_fails_is_no_success(folder, monkeypatch):
-    class _Down:
+@pytest.mark.parametrize("server", ["embedding", "index"])
+async def test_a_server_that_is_away_stops_the_run(folder, monkeypatch, server):
+    """It is not the fault of the file. The others would be read, scans by a model that
+    costs money, and would fail the same way."""
+    class _Embedder:
         async def embed(self, _texts):
-            raise ConnectionError("embedding server is down")
+            raise ConnectionError("the embedding server is away")
 
-    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Down())
-    run, _ = await folder()
-    assert [run[k] for k in ("status", "ingested", "failed", "total")] == ["failed", 0, 2, 2]
+    class _Index(FakeES):
+        async def index_segments(self, *_a, **_kw):
+            raise elastic_transport.ConnectionError("", errors=(OSError("the index is away"),))
+
+    if server == "embedding":
+        monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Embedder())
+    else:
+        monkeypatch.setattr(pipeline, "ElasticsearchStore", _Index)
+    opened = []
+    monkeypatch.setattr(pipeline, "read_text", lambda path: opened.append(path) or read_text(path))
+
+    run, files = await folder("b.md", GUIDELINE.encode())
+
+    assert [os.path.basename(path) for path in opened] == ["a.md"]
+    assert [run[k] for k in ("status", "ingested", "failed", "total")] == ["failed", 0, 3, 3]
+    assert f"the {server}" in run["stopped_by"] and "away" in run["stopped_by"]
+    assert run["stopped_by"] == files["a.md"]["skip_reason"]
+    assert files["b.md"]["skip_reason"] == files["c.md"]["skip_reason"] == f"Not read: {run['stopped_by']}"
 
 
 @pytest.mark.needs_postgres

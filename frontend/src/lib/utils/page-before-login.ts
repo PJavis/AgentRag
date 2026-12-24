@@ -3,12 +3,19 @@
 // survives the way to Google and back.
 const KEY = 'redirectAfterLogin'
 
+// Whoever signs out has finished. The next person may be somebody else.
+let signedOut = false
+export const leaveForGood = () => { signedOut = true }
+
 export function rememberPage() {
   // Requests of the page that was left are refused a moment later.
-  if (window.location.pathname === '/login') return
+  if (signedOut || window.location.pathname === '/login') return
   sessionStorage.setItem(KEY, window.location.pathname + window.location.search)
 }
 
 export const pageBeforeLogin = () => sessionStorage.getItem(KEY) ?? '/notebooks'
 
-export const forgetPage = () => sessionStorage.removeItem(KEY)
+export function forgetPage() {
+  signedOut = false
+  sessionStorage.removeItem(KEY)
+}

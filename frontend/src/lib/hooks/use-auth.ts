@@ -1,6 +1,7 @@
 'use client'
 
 import { useAuthStore } from '@/lib/stores/auth-store'
+import { leaveForGood } from '@/lib/utils/page-before-login'
 import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 
@@ -38,6 +39,7 @@ export function useAuth() {
   }, [hasHydrated, authRequired])
 
   const handleLogout = () => {
+    leaveForGood()
     logout()
     router.push('/login')
   }

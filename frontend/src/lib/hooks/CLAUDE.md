@@ -9,7 +9,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **Chat hooks** (`useNotebookChat`, `useSourceChat`): Complex session management and message streaming
 - **Streaming hooks** (`useAsk`): SSE parsing for multi-stage Ask workflows (strategy → answers → final answer)
 - **Model hooks** (`useModels`, `useModelDefaults`): the models in use, read only; `useTransformations`: the saved prompts
-- **Utility hooks** (`useMediaQuery`, `useToast`, `useAuth`): UI state and auth checking
+- **Utility hooks** (`useToast`, `useAuth`): UI state and auth checking
 - **i18n hook** (`useTranslation`): Thin wrapper around react-i18next with `t('section.key')` pattern and language switching
 
 ## Important Patterns

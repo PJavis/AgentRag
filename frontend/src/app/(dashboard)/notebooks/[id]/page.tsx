@@ -12,7 +12,6 @@ import { useNotebookSources } from '@/lib/hooks/use-sources'
 import { useNotes } from '@/lib/hooks/use-notes'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { useNotebookColumnsStore } from '@/lib/stores/notebook-columns-store'
-import { useIsDesktop } from '@/lib/hooks/use-media-query'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { cn } from '@/lib/utils'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -41,9 +40,6 @@ export default function NotebookPage() {
   // Get collapse states for dynamic layout
   const { sourcesCollapsed, notesCollapsed } = useNotebookColumnsStore()
 
-  // Detect desktop to avoid double-mounting ChatColumn
-  const isDesktop = useIsDesktop()
-
   // Mobile tab state (Sources, Notes, or Chat)
   const [mobileActiveTab, setMobileActiveTab] = useState<'sources' | 'notes' | 'chat'>('chat')
 
@@ -55,7 +51,7 @@ export default function NotebookPage() {
   const [pendingChatMessage, setPendingChatMessage] = useState<{ text: string; id: number } | null>(null)
   const handleQuickSummary = (sourceTitle: string) => {
     // Switch to chat tab on mobile so the user sees the answer appear.
-    if (!isDesktop) setMobileActiveTab('chat')
+    setMobileActiveTab('chat')
     setPendingChatMessage({
       text: `Tóm tắt chi tiết tài liệu "${sourceTitle}"`,
       id: Date.now(),
@@ -94,38 +90,12 @@ export default function NotebookPage() {
     )
   }
 
-  // One of each: the layouts below differ only in where they put them.
-  const sourcesColumn = (
-    <SourcesColumn
-      sources={sources}
-      isLoading={sourcesLoading}
-      notebookId={notebookId}
-      notebookName={notebook.name}
-      onRefresh={refetchSources}
-      contextSelections={contextSelections}
-      onContextModeChange={(sourceId, mode) => setContextSelections(prev => ({ ...prev, [sourceId]: mode }))}
-      onQuickSummary={handleQuickSummary}
-      hasNextPage={hasNextPage}
-      isFetchingNextPage={isFetchingNextPage}
-      fetchNextPage={fetchNextPage}
-    />
-  )
-  const notesColumn = (
-    <NotesColumn
-      notes={notes}
-      isLoading={notesLoading}
-      notebookId={notebookId}
-    />
-  )
-  const chatColumn = (
-    <ChatColumn
-      notebookId={notebookId}
-      contextSelections={contextSelections}
-      sources={sources}
-      sourcesLoading={sourcesLoading}
-      pendingMessage={pendingChatMessage}
-      onPendingHandled={() => setPendingChatMessage(null)}
-    />
+  // A narrow window shows one column at a time. The other two are hidden, not
+  // taken away: a running answer and typed text live in them.
+  const columnClass = (tab: typeof mobileActiveTab, wide: string) => cn(
+    'transition-all duration-150 flex-1 min-w-0',
+    mobileActiveTab !== tab && 'hidden lg:block',
+    wide
   )
 
   return (
@@ -136,50 +106,59 @@ export default function NotebookPage() {
         </div>
 
         <div className="flex-1 p-6 pt-6 overflow-x-auto flex flex-col">
-          {isDesktop ? (
-            <div className="flex flex-row h-full min-h-0 gap-6 transition-all duration-150">
-              <div className={cn(
-                'transition-all duration-150',
-                sourcesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
-              )}>
-                {sourcesColumn}
-              </div>
-              <div className={cn(
-                'transition-all duration-150',
-                notesCollapsed ? 'w-12 flex-shrink-0' : 'flex-none basis-1/3'
-              )}>
-                {notesColumn}
-              </div>
-              {/* Always expanded, takes the remaining space */}
-              <div className="transition-all duration-150 flex-1 min-w-0 pr-6 -mr-6">
-                {chatColumn}
-              </div>
+          <div className="mb-4 lg:hidden">
+            <Tabs value={mobileActiveTab} onValueChange={(value) => setMobileActiveTab(value as 'sources' | 'notes' | 'chat')}>
+              <TabsList className="grid w-full grid-cols-3">
+                <TabsTrigger value="sources" className="gap-2">
+                  <FileText className="h-4 w-4" />
+                  {t('navigation.sources')}
+                </TabsTrigger>
+                <TabsTrigger value="notes" className="gap-2">
+                  <StickyNote className="h-4 w-4" />
+                  {t('common.notes')}
+                </TabsTrigger>
+                <TabsTrigger value="chat" className="gap-2">
+                  <MessageSquare className="h-4 w-4" />
+                  {t('common.chat')}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+          <div className="flex flex-row flex-1 min-h-0 gap-6 overflow-hidden lg:overflow-visible transition-all duration-150">
+            <div className={columnClass('sources', sourcesCollapsed ? 'lg:flex-none lg:w-12' : 'lg:flex-none lg:basis-1/3')}>
+              <SourcesColumn
+                sources={sources}
+                isLoading={sourcesLoading}
+                notebookId={notebookId}
+                notebookName={notebook.name}
+                onRefresh={refetchSources}
+                contextSelections={contextSelections}
+                onContextModeChange={(sourceId, mode) => setContextSelections(prev => ({ ...prev, [sourceId]: mode }))}
+                onQuickSummary={handleQuickSummary}
+                hasNextPage={hasNextPage}
+                isFetchingNextPage={isFetchingNextPage}
+                fetchNextPage={fetchNextPage}
+              />
             </div>
-          ) : (
-            <>
-              <div className="mb-4">
-                <Tabs value={mobileActiveTab} onValueChange={(value) => setMobileActiveTab(value as 'sources' | 'notes' | 'chat')}>
-                  <TabsList className="grid w-full grid-cols-3">
-                    <TabsTrigger value="sources" className="gap-2">
-                      <FileText className="h-4 w-4" />
-                      {t('navigation.sources')}
-                    </TabsTrigger>
-                    <TabsTrigger value="notes" className="gap-2">
-                      <StickyNote className="h-4 w-4" />
-                      {t('common.notes')}
-                    </TabsTrigger>
-                    <TabsTrigger value="chat" className="gap-2">
-                      <MessageSquare className="h-4 w-4" />
-                      {t('common.chat')}
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
-              </div>
-              <div className="flex-1 overflow-hidden">
-                {{ sources: sourcesColumn, notes: notesColumn, chat: chatColumn }[mobileActiveTab]}
-              </div>
-            </>
-          )}
+            <div className={columnClass('notes', notesCollapsed ? 'lg:flex-none lg:w-12' : 'lg:flex-none lg:basis-1/3')}>
+              <NotesColumn
+                notes={notes}
+                isLoading={notesLoading}
+                notebookId={notebookId}
+              />
+            </div>
+            {/* Always expanded, takes the remaining space */}
+            <div className={columnClass('chat', 'lg:pr-6 lg:-mr-6')}>
+              <ChatColumn
+                notebookId={notebookId}
+                contextSelections={contextSelections}
+                sources={sources}
+                sourcesLoading={sourcesLoading}
+                pendingMessage={pendingChatMessage}
+                onPendingHandled={() => setPendingChatMessage(null)}
+              />
+            </div>
+          </div>
         </div>
       </div>
     </AppShell>

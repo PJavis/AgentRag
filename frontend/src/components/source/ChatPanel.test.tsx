@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SourceChatMessage } from '@/lib/types/api'
 import { ChatPanel } from './ChatPanel'
 
@@ -40,5 +40,40 @@ describe('an answer that was stopped or broke off', () => {
     show({ messages: turn({ reasoning_path: 'semantic' }) })
     expect(screen.queryByText('chat.answerIncomplete')).toBeNull()
     expect(screen.getByLabelText('Helpful')).toBeInTheDocument()
+  })
+})
+
+describe('the end of the conversation', () => {
+  // The panel has no size while another tab of a phone is open.
+  const resized: (() => void)[] = []
+  beforeEach(() => {
+    resized.length = 0
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized.push(callback) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  const scrolls = (before?: (viewport: Element) => void) => {
+    const { container } = show({ messages: turn({}) })
+    before?.(container.querySelector('[data-slot="scroll-area-viewport"]')!)
+    vi.mocked(Element.prototype.scrollIntoView).mockClear()
+    act(() => resized.forEach(callback => callback()))
+    return vi.mocked(Element.prototype.scrollIntoView).mock.calls.length > 0
+  }
+
+  it('is in view again when the panel is', () => {
+    expect(scrolls()).toBe(true)
+  })
+
+  it('leaves a reader alone who had scrolled up', () => {
+    expect(scrolls(viewport => {
+      Object.defineProperties(viewport, { scrollHeight: { value: 2000 }, clientHeight: { value: 300 } })
+      viewport.scrollTop = 100
+      fireEvent.scroll(viewport)
+    })).toBe(false)
   })
 })

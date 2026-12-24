@@ -124,7 +124,16 @@ export function ChatPanel({
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => viewport.removeEventListener('scroll', onScroll)
+    // Hidden (another tab of a phone is open), the panel cannot scroll. Once it
+    // is back, or has another width, the bottom may be further down.
+    const resized = new ResizeObserver(() => {
+      if (stickToBottomRef.current) messagesEndRef.current?.scrollIntoView({ block: 'end' })
+    })
+    resized.observe(viewport)
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      resized.disconnect()
+    }
   }, [])
   const seenCountRef = useRef(messages.length)
   useEffect(() => {

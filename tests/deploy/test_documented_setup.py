@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +14,7 @@ from dotenv import dotenv_values
 
 from src.agentrag.config import Settings
 from src.agentrag.config_validation import validate_settings
+from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = dotenv_values(ROOT / ".env.example")
@@ -27,29 +30,52 @@ def _start(values: dict[str, str | None]) -> Settings:
     return settings
 
 
+def _use_preset(tier: str, folder: Path, env: str) -> Path:
+    for name in ("Makefile", ".env.example", "docker-compose.yml"):
+        shutil.copy(ROOT / name, folder)
+    shutil.copytree(ROOT / "presets", folder / "presets")
+    (folder / ".env").write_text(env, encoding="utf-8")
+    run = subprocess.run(["make", "use-preset", f"TIER={tier}"], cwd=folder, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    return folder / ".env"
+
+
 @pytest.mark.parametrize("tier", TIERS)
 def test_a_preset_changes_its_own_keys_and_nothing_else(tier, tmp_path):
-    for name in ("Makefile", ".env.example"):
-        shutil.copy(ROOT / name, tmp_path)
-    shutil.copytree(ROOT / "presets", tmp_path / "presets")
-    env = tmp_path / ".env"
-    env.write_text((ROOT / ".env.example").read_text(encoding="utf-8") + "\nJWT_SECRET=mine\nOPENAI_API_KEY=my-key\n",
-                   encoding="utf-8")
-    run = subprocess.run(["make", "use-preset", f"TIER={tier}"], cwd=tmp_path, capture_output=True, text=True)
-    assert run.returncode == 0, run.stderr
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    env = _use_preset(tier, tmp_path, example + "\nJWT_SECRET=mine\nOPENAI_API_KEY=my-key\n")
     preset, merged = dotenv_values(tmp_path / f"presets/tier-{tier}.env"), dotenv_values(env)
     assert {k: merged[k] for k in preset} == preset
     assert (merged["JWT_SECRET"], merged["OPENAI_API_KEY"]) == ("mine", "my-key")
     assert merged["POSTGRES_USER"] == EXAMPLE["POSTGRES_USER"]
     lines = env.read_text(encoding="utf-8")
     assert all(len(re.findall(rf"^{key}=", lines, flags=re.M)) == 1 for key in preset)
-    assert set(preset) <= {name.upper() for name in Settings.model_fields}
+    only_in_compose = {"EMBEDDING_BASE_URL_DOCKER"}
+    assert set(preset) - only_in_compose <= {name.upper() for name in Settings.model_fields}
     # A model without its provider and address would be asked from whatever .env had before.
     for part in ("EMBEDDING", "EXTRACTION", "AGENT"):
         assert {f"{part}_PROVIDER", f"{part}_MODEL", f"{part}_BASE_URL"} <= set(preset)
     if preset["RETRIEVAL_RERANK_ENABLED"] == "true":
         assert {"RETRIEVAL_RERANK_BACKEND", "RETRIEVAL_RERANK_MODEL"} <= set(preset)
     _start(merged)
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker compose reads the file")
+@pytest.mark.parametrize("line", ["", "EMBEDDING_BASE_URL_DOCKER=http://host.docker.internal:8080/v1/\n"],
+                         ids=["older .env", "TEI before"])
+@pytest.mark.parametrize("tier", TIERS)
+def test_the_containers_embed_with_the_server_of_the_preset(tier, line, tmp_path):
+    """TEI ignores the name of the model, so asking it instead goes unnoticed."""
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    _use_preset(tier, tmp_path, re.sub(r"^EMBEDDING_BASE_URL_DOCKER=.*\n", line, example, flags=re.M))
+    run = subprocess.run(["docker", "compose", "--profile", "app", "config", "--format", "json"], cwd=tmp_path,
+                         env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    for name in ("api", "worker"):
+        container = json.loads(run.stdout)["services"][name]["environment"]
+        own = {"ollama": container["OLLAMA_BASE_URL"], "openai": "https://api.openai.com/v1/"}
+        asked = build_embedding_provider(_start(container)).client.base_url
+        assert str(asked) == own[container["EMBEDDING_PROVIDER"]]
 
 
 def test_documents_are_not_sent_to_openai_by_mistake():

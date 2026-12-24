@@ -42,9 +42,14 @@ it, run the `python` ones in the project folder with `uv run` in front.
      them to `.env` and delete `data/model_overrides.json`.
 4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
    containers only when it starts; with the old file, the search page went to the API.
-5. `docker compose exec api python scripts/ops/purge_orphan_segments.py`, then with `--apply`:
-   removes the passages of replaced document versions, which were still found and cited, and the
-   facts of documents that are gone.
+5. Clean the search index, in this order. Without `--apply` both only list what they would do:
+   - `docker compose exec api python scripts/ops/backfill_document_ids.py --apply` tells passages
+     from before 2026-11-09 which document they belong to.
+   - `docker compose exec api python scripts/ops/purge_orphan_segments.py --apply` removes what
+     belongs to nothing any more: passages of replaced document versions, which were still found and
+     cited, facts of documents and what was remembered of chats that are gone. It leaves an index
+     alone when more than half of it would go, because that is what a wrong `POSTGRES_*` looks like.
+     If its list is right, repeat with `--force`.
 6. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google accounts
    only now; for the others: `docker compose exec api python cli.py users make-admin <email>`.
    Whoever was an admin stays one. Look who that is, because signing up with an address from that
@@ -91,7 +96,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
   `POST /ingest/upload` answers 422 for a file it cannot read, 415 for a type it does not know and
   503 when a server is away.
 - Text and CSV files must be UTF-8, or UTF-16 with a byte order mark.
-- Deleting a source answers 503 and deletes nothing while the search index does not answer.
+- Deleting a source, a document or a notebook with its sources answers 503 and deletes nothing while
+  the search index does not answer.
+- With `AUTH_ENABLED=false` the activity routes answer; they were a 401.
 - An answer that was stopped or broke off is kept with `reasoning_path: "interrupted"`.
 
 **New**
@@ -104,6 +111,7 @@ it, run the `python` ones in the project folder with `uv run` in front.
   be "processing" for ever.
 - An answer goes on being written while you look at another conversation or page, and is there, with
   Stop, when you come back. One that was stopped or broke off is kept and marked as incomplete.
+- The web app also works without internet when the server is on the same computer or in the building.
 
 **What answers got wrong before**
 - In a notebook with more than 30 sources, chat searched only those the page had loaded.
@@ -113,6 +121,21 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - A passage that ran over a page break was cited at its second page.
 - "Theo bài này ..." and "bài 1" narrowed the search to any document with "bài" or "Bài 12" in its name.
 - An answer lost all its sources when it said that one detail is not mentioned in them.
+
+**What the web app lost or hid**
+- Every change to a note was refused, and lost. If you corrected a note lately, look whether the
+  correction is there.
+- For up to five minutes a chat could lack its newest question and answer, on the page and in what the
+  model was given.
+- A link that was opened without a session ended on the list of notebooks. With `AUTH_ENABLED=false`
+  that was every link, and the activity page could not be opened at all.
+- Whoever signed in after somebody else in the same tab saw that person's questions on the activity
+  page, until the page was loaded again.
+- The cost page lacked the newest calls once it had 5,000, and all calls after a failure of Redis.
+
+**When something is away**
+- A Redis that accepts connections and does not answer stopped the whole app. It goes on now, some
+  seconds slower. After a restart of Postgres the first request no longer fails.
 
 **What deleting left behind**
 - Passages stayed in the index and were quoted when Elasticsearch did not answer at that moment, and
@@ -131,7 +154,7 @@ it, run the `python` ones in the project folder with `uv run` in front.
 
 **Gone, because nothing used it or it only pretended to work:** podcasts, model and key
 management in the web app, note tick boxes, multi-hop and semantic-cache settings, the upload option
-`async_processing`, the `make test-fast` target (use `make test`).
+`async_processing`, `CHAT_REDIS_TTL_SECONDS`, the `make test-fast` target (use `make test`).
 
 **Checks on GitHub:** all tests, lint and types must pass; images are published only after that.
 

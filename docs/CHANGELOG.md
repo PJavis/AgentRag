@@ -8,8 +8,9 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 > CI green on GitHub Actions; `master` is the agentrag/VITAL line (the old `pam` project
 > retired to tag `archive/pam-master`).
 
-## 🧹 Audit and clean-up, and a second chat flow (2026-12-23)
-84 findings; what was fixed is in the commit messages of that day. About 15,000 lines fewer.
+## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected 2026-12-24)
+84 findings of an audit, then a review of those changes. What was fixed is in the commit messages of
+these two days. About 15,000 lines fewer.
 
 **When you update a running installation**, in this order. The commands are for Docker; without
 it, run the `python` ones in the project folder with `uv run` in front.
@@ -30,18 +31,20 @@ it, run the `python` ones in the project folder with `uv run` in front.
      `<API_URL>/api/auth/google/callback`.
    - New values in `.env.example` do not reach an existing `.env`. Worth copying:
      `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
-3. `docker compose --profile app up -d --build`, or `make docker-deploy` for the published images.
-   The web app needs its new image as much as the API. The API container brings the database up
-   to date before it starts. If it stops instead, `docker compose logs api` says why: a database
-   that the API once created by itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`,
-   section 3. Afterwards run the command once more: worker and web app were not started.
+3. When no document is being processed: `docker compose --profile app up -d --build`, or
+   `make docker-deploy` for the published images. The web app and the worker need their new image
+   as much as the API. The API container brings the database up to date before it starts. If it
+   stops instead, `docker compose logs api` says why: a database that the API once created by
+   itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`, section 3. Afterwards run the
+   command once more: worker and web app were not started.
    - Without Docker: `make migrate`, `npm install` in `frontend/`, then restart API, worker and
      web app. If models were picked in the old settings page, the API stops and prints them. Copy
      them to `.env` and delete `data/model_overrides.json`.
 4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
    containers only when it starts; with the old file, the search page went to the API.
 5. `docker compose exec api python scripts/ops/purge_orphan_segments.py`, then with `--apply`:
-   removes the passages of replaced document versions, which were still found and cited.
+   removes the passages of replaced document versions, which were still found and cited, and the
+   facts of documents that are gone.
 6. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google accounts
    only now; for the others: `docker compose exec api python cli.py users make-admin <email>`.
    Whoever was an admin stays one. Look who that is, because signing up with an address from that
@@ -49,10 +52,47 @@ it, run the `python` ones in the project folder with `uv run` in front.
    ```bash
    docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "select email from users where is_admin"'
    ```
-7. Give a document that was renamed before a new name once more: search knew only its first name.
-   Saving the name it has does nothing. Documents of the same name could share pictures, and page
-   numbers could be one page off; delete and ingest those again.
-8. Postgres, Elasticsearch and Valkey listen on this machine only. From elsewhere: an SSH tunnel.
+7. The index keeps what the old version made of a file. Delete these documents and upload them again:
+   - Excel and CSV tables. A CSV with `;` between its columns was cut at the decimal comma: of
+     `Metformin;1,5 g` the index has `Metformin;1`, a wrong dose. Under a title line, columns were
+     dropped or lost their names, and 7% was stored as 0.07.
+   - PowerPoint, Word, web and text documents with short slides or sections: anything under 80
+     characters was left out, for example "Chống chỉ định: eGFR < 30 ml/phút".
+   - Documents of the same name, which could share pictures.
+   - Scans that are shown as completed although nobody could describe them. This lists them:
+   ```bash
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+   select id, title from documents d where graph_status in ('done', 'done_partial')
+     and not exists (select 1 from segments s where s.document_id = d.id);
+   SQL
+   ```
+8. A document that was deleted while it was still being read came back under a new id, without an
+   owner and visible to everybody. Look through this list and delete what should be gone; a document
+   that belongs there can be in it too:
+   ```bash
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+   select id, title, created_at from documents where user_id is null
+     and source_id ~ '^[0-9a-f-]{36}/' and split_part(source_id, '/', 1) <> id::text;
+   SQL
+   ```
+9. Give a document that was renamed before a new name once more: search knew only its first name.
+   Saving the name it has does nothing.
+10. Postgres, Elasticsearch, Valkey, Langfuse and Phoenix listen on this machine only. From
+    elsewhere: an SSH tunnel.
+
+**For scripts that call the API**
+- A blank question is a 422. So are `limit` and `top_k` outside 1 to 500; the activity feed used to
+  cut to 200 silently, and `limit: 0` gave 10 passages.
+- Unknown notebooks, sources and documents are a 404, also for an upload into a notebook, for a link
+  to one, and for the chat about one document. Before: a 500, or a 200 with an empty list.
+- `POST /ingest/folder` reads on after a file that fails. It answers 200 with `status` success,
+  partial or failed, and each file has its `status` and `skip_reason`; `graph_error` is gone. When the
+  embedding server or Elasticsearch is away it stops and says so in `stopped_by`.
+  `POST /ingest/upload` answers 422 for a file it cannot read, 415 for a type it does not know and
+  503 when a server is away.
+- Text and CSV files must be UTF-8, or UTF-16 with a byte order mark.
+- Deleting a source answers 503 and deletes nothing while the search index does not answer.
+- An answer that was stopped or broke off is kept with `reasoning_path: "interrupted"`.
 
 **New**
 - `AGENT_BACKEND=pipeline`: one model call reads the question while the first search runs, one
@@ -60,6 +100,10 @@ it, run the `python` ones in the project folder with `uv run` in front.
   with stand-in models only and answer quality not at all. Compare before switching:
   `scripts/eval/compare_backends.py`.
 - The interface in Vietnamese, picked by the language of the browser.
+- An upload that a restart cut off is shown as failed after 10 to 20 minutes, with Retry. It used to
+  be "processing" for ever.
+- An answer goes on being written while you look at another conversation or page, and is there, with
+  Stop, when you come back. One that was stopped or broke off is kept and marked as incomplete.
 
 **What answers got wrong before**
 - In a notebook with more than 30 sources, chat searched only those the page had loaded.
@@ -67,10 +111,27 @@ it, run the `python` ones in the project folder with `uv run` in front.
   questions that the documents do not cover were not recognised.
 - After a changed file was ingested again, the old version was still found and cited.
 - A passage that ran over a page break was cited at its second page.
+- "Theo bài này ..." and "bài 1" narrowed the search to any document with "bài" or "Bài 12" in its name.
+- An answer lost all its sources when it said that one detail is not mentioned in them.
+
+**What deleting left behind**
+- Passages stayed in the index and were quoted when Elasticsearch did not answer at that moment, and
+  facts and pictures when the background jobs came later.
+- Not changed: `.cache/agentrag` keeps what the models wrote about each passage, also of deleted
+  documents. It is never searched. `docker compose exec api find .cache/agentrag -type f -delete`
+  empties it; the next ingest pays for those calls again.
+
+**Privacy and limits**
+- Phoenix received the text of every question and passage through the embeddings, also with
+  `OBSERVABILITY_CAPTURE_CONTENT=false`. It gets neither text nor vectors now.
+- Without nginx, all browsers shared one limit for signing in and for pictures. Each has its own, and
+  reading has one that is ten times higher than `RATE_LIMIT_PER_MIN_DEFAULT`.
+- `make use-preset` empties `EMBEDDING_BASE_URL_DOCKER`, so that the containers embed with the server
+  of the preset. If you embed with TEI on this machine, set it again.
 
 **Gone, because nothing used it or it only pretended to work:** podcasts, model and key
-management in the web app, note tick boxes, multi-hop and semantic-cache settings, the
-`make test-fast` target (use `make test`).
+management in the web app, note tick boxes, multi-hop and semantic-cache settings, the upload option
+`async_processing`, the `make test-fast` target (use `make test`).
 
 **Checks on GitHub:** all tests, lint and types must pass; images are published only after that.
 

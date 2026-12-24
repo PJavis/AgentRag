@@ -20,6 +20,7 @@ from src.agentrag.ingestion.parsers.excel_parser import ExcelParser
 from src.agentrag.ingestion.parsers.markitdown_parser import MarkItDownParser
 from src.agentrag.ingestion.parsers.text_file import read_text
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import purge_if_deleted
 
 if TYPE_CHECKING:
     from arq import ArqRedis
@@ -45,7 +46,21 @@ async def _get_structmem_service() -> StructMemService:
     return _structmem_service
 
 
+def _remove_parsed_copy(path: Path | None) -> None:
+    if path:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = None) -> None:
+    # Set by pipeline.py: the whole text of the document.
+    cache_path = Path(job.parsed_cache_path) if job.parsed_cache_path else None
+    if await purge_if_deleted(job.document_id, job.title, job.source_id):
+        _remove_parsed_copy(cache_path)
+        return
+
     svc = await _get_structmem_service()
     embedder = build_embedding_provider(settings)
     es_store = ElasticsearchStore()
@@ -58,7 +73,6 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
     )
     # Use cached parsed content if available (set by pipeline.py to avoid re-parsing
     # and to survive temp-dir cleanup in the upload endpoint).
-    cache_path = Path(job.parsed_cache_path) if job.parsed_cache_path else None
     if cache_path and cache_path.exists():
         content = cache_path.read_text(encoding="utf-8")
     else:
@@ -134,6 +148,9 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             document_title=job.title,
             group_id=group_id,
         )
+        if await purge_if_deleted(job.document_id, job.title, job.source_id):
+            _remove_parsed_copy(cache_path)
+            return
         logger.info(
             "StructMem indexed %s entries for document %s",
             index_stats.get("entries_indexed", 0),
@@ -188,8 +205,4 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
         await session.commit()
     await publish_progress(owner_id, str(job.document_id), "done")
 
-    if cache_path and cache_path.exists():
-        try:
-            cache_path.unlink()
-        except Exception:
-            pass
+    _remove_parsed_copy(cache_path)

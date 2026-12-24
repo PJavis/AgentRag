@@ -56,6 +56,9 @@ Hai thứ trong module này được **import trực tiếp** bởi retrieval (k
 qua `arq_pool.enqueue_job`. `process_graph_job` tự chain sang `consolidate` khi
 `total_chunks ≥ STRUCTMEM_CONSOLIDATION_THRESHOLD`.
 
+Document bị xoá trước khi job chạy → job dừng ngay, không parse, không gọi model. Bị xoá
+trong lúc job chạy → `document_service.purge_if_deleted` gỡ những gì job vừa index.
+
 **StructMem ingest** (`process_graph_job`):
 ```
 parsed content (cache_path hoặc re-parse Excel/MarkItDown/text)

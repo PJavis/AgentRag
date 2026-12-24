@@ -20,7 +20,8 @@ from src.agentrag.adapter.auth_service import issue_token
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog, Project, Segment, User
-from src.agentrag.graph import vision_jobs
+from src.agentrag.graph import consolidation_jobs, graph_jobs, vision_jobs
+from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import pipeline, raptor
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
@@ -238,3 +239,162 @@ async def test_summaries_of_a_deleted_document_are_removed(indexed, monkeypatch)
 
     assert FakeES.rows == []
     assert report["status"] == "stale"
+
+
+FACT = "Bệnh nhân Nguyễn Văn A có eGFR 11 và lọc máu chu kỳ."
+
+
+class _Memory(FakeES):
+    """Also the facts taken from the documents. Without a group they are deleted by
+    the title, like in the real store."""
+
+    facts: list[dict] = []
+
+    async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
+        if group_id:
+            _Memory.facts = [f for f in _Memory.facts if f["group_id"] != group_id]
+        elif not title_shared:
+            _Memory.facts = [f for f in _Memory.facts if f["document_title"] != title]
+        return await super().delete_document(title, document_id, group_id=group_id, title_shared=title_shared)
+
+    async def index_entries(self, docs):
+        _Memory.facts += docs
+
+    index_synthesis = index_entries
+
+    async def get_unconsolidated_entries(self, group_id, max_size):
+        return [f for f in _Memory.facts if f["group_id"] == group_id]
+
+    async def search_entries(self, **_kw):
+        return []
+
+    async def get_entries_by_chunk_position(self, **_kw):
+        return []
+
+    async def mark_entries_consolidated(self, _ids):
+        pass
+
+
+class _Extractor:
+    """Stands in for the two model calls per passage."""
+
+    asked = 0
+    meanwhile = None
+
+    normalize_group_id = staticmethod(StructMemService.normalize_group_id)
+
+    async def sync_chunks(self, **_kw):
+        _Extractor.asked += 1
+        if _Extractor.meanwhile:
+            await _Extractor.meanwhile()
+        return [{"chunk_position": 0, "factual_entries": [{"content": FACT}]}]
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    _Memory.facts, _Extractor.asked, _Extractor.meanwhile = [], 0, None
+
+    async def _extractor():
+        return _Extractor()
+
+    monkeypatch.setattr(elasticsearch_store, "ElasticsearchStore", _Memory)
+    monkeypatch.setattr(graph_jobs, "_get_structmem_service", _extractor)
+    for module in (graph_jobs, consolidation_jobs):
+        monkeypatch.setattr(module, "ElasticsearchStore", _Memory)
+        monkeypatch.setattr(module, "build_embedding_provider", lambda _s: _Embedder())
+    monkeypatch.setattr(settings, "STRUCTMEM_CONSOLIDATION_THRESHOLD", 1)
+    return _Memory
+
+
+async def _extract_facts(db, document_id, tmp_path) -> list[str]:
+    """Runs the job. Returns the names of the jobs it queued."""
+    async with db() as s:
+        source_id = await s.scalar(select(Document.source_id).where(Document.id == document_id))
+    parsed = tmp_path / "parsed.txt"
+    parsed.write_text(RECORD, encoding="utf-8")
+    queued = []
+
+    class _Pool:
+        async def enqueue_job(self, name, **_kw):
+            queued.append(name)
+
+    if _Extractor.meanwhile == "deleted before the job":
+        _Extractor.meanwhile = None
+        await delete_document(document_id)
+    await graph_jobs.process_graph_job(graph_jobs.GraphIngestJob(
+        document_id=document_id, folder_path=str(tmp_path), source_id=source_id, title="benh-an",
+        parsed_cache_path=str(parsed)), arq_pool=_Pool())
+    assert not parsed.exists()  # it holds the whole text
+    return queued
+
+
+async def test_facts_are_not_extracted_from_a_deleted_document(db, indexed, memory, tmp_path):
+    _Extractor.meanwhile = "deleted before the job"
+    assert await _extract_facts(db, indexed, tmp_path) == []
+    assert (_Extractor.asked, memory.facts) == (0, [])
+
+
+async def test_facts_of_a_document_deleted_during_the_extraction_are_removed(db, indexed, memory, tmp_path):
+    _Extractor.meanwhile = lambda: delete_document(indexed)
+    assert await _extract_facts(db, indexed, tmp_path) == []
+    assert memory.facts == []
+
+
+async def test_facts_stay_while_another_document_has_the_same_source_id(db, indexed, memory, tmp_path):
+    """The facts of both are one group; uploads were once known by their bare file name."""
+    async with db() as s:
+        doc = await s.get(Document, indexed)
+        s.add(Document(project_id=doc.project_id, title=f"twin {indexed}", source_type="pdf", source_id=doc.source_id))
+        await s.commit()
+    of_the_twin = {"group_id": StructMemService.normalize_group_id(doc.source_id), "content": "Của bệnh án kia.",
+                   "document_title": f"twin {indexed}"}
+    memory.facts = [of_the_twin]
+    _Extractor.meanwhile = lambda: delete_document(indexed)
+    await _extract_facts(db, indexed, tmp_path)
+    assert of_the_twin in memory.facts
+
+
+async def test_an_ingest_that_extracts_the_facts_itself_removes_them_too(db, ingest, memory, monkeypatch):  # noqa: F811
+    async def _delete():
+        async with db() as s:
+            document_id = await s.scalar(select(Document.id).where(Document.source_id == ingest.source_id))
+        await delete_document(document_id)
+
+    _Extractor.meanwhile = _delete
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", _Memory)
+    monkeypatch.setattr(pipeline, "StructMemService", _Extractor)
+    run = pipeline.ingest_folder
+    monkeypatch.setattr(pipeline, "ingest_folder", lambda folder, **_kw: run(folder, graph_ingest_mode="sync"))
+
+    report = await ingest(ingest.old)
+
+    assert (report["status"], FakeES.rows, memory.facts) == ("deleted", [], [])
+    assert await _stored(db, ingest.source_id) == []
+
+
+@pytest.mark.parametrize("deleted", ["before the job", "during the job"])
+async def test_conclusions_from_the_facts_of_a_deleted_document_are_not_kept(db, indexed, memory, monkeypatch, deleted):
+    asked = []
+    async with db() as s:
+        source_id = await s.scalar(select(Document.source_id).where(Document.id == indexed))
+    group = StructMemService.normalize_group_id(source_id)
+
+    async def _synthesis(**kw):
+        asked.append(1)
+        await delete_document(indexed)
+        return [{"content": "Bệnh nhân Nguyễn Văn A cần chỉnh liều theo chức năng thận.", "group_id": kw["group_id"],
+                 "document_title": "benh-an"}]
+
+    monkeypatch.setattr(consolidation_jobs, "_run_synthesis", _synthesis)
+    if deleted == "before the job":
+        await delete_document(indexed)
+    # Still there after the delete, e.g. because the search index could not be reached.
+    memory.facts = [{"group_id": group, "content": FACT, "document_title": "benh-an"}]
+
+    await consolidation_jobs.process_consolidation_job(consolidation_jobs.ConsolidationJob(
+        group_id=group, document_id=indexed, trigger_chunk_count=1))
+
+    if deleted == "before the job":
+        assert asked == []
+    else:
+        assert memory.facts == []

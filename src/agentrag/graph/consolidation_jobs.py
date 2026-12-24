@@ -22,8 +22,11 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from src.agentrag.config import settings
+from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.models import Document
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import purge_if_deleted
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,12 @@ class ConsolidationJob:
 
 
 async def process_consolidation_job(job: ConsolidationJob) -> None:
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, job.document_id)
+    if document is None:
+        logger.info("Document %s was deleted — nothing to consolidate", job.document_id)
+        return
+
     embedder = build_embedding_provider(settings)
     es_store = ElasticsearchStore()
 
@@ -126,6 +135,8 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
         for doc, emb in zip(synthesis_docs, synth_embeddings):
             doc["embedding"] = emb
         await es_store.index_synthesis(synthesis_docs)
+        if await purge_if_deleted(document.id, document.title, document.source_id):
+            return
         logger.info("Indexed %s synthesis entries for group %s", len(synthesis_docs), job.group_id)
 
     # 6. Mark buffer entries as consolidated

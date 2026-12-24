@@ -1539,7 +1539,7 @@ Drives the real UI end-to-end: login → every route → notebook chat (streamed
 reply) → source ingest → retrieval-grounded answer.
 
 ```bash
-# Prereqs: API (:8000), worker or not, and the web app on :3001. The browser is
+# Prereqs: API (:8000), worker or not, and the web app on :3000. The browser is
 # needed once; the test account is created on the first run.
 cd frontend
 npx playwright install chromium
@@ -1548,7 +1548,7 @@ npm run e2e            # = playwright test
 
 - `e2e/auth.setup.ts` logs in once → reuses the session (storageState).
 - `e2e/full-ui.spec.ts` smokes all routes; `e2e/deep.spec.ts` drives chat + RAG.
-- `baseURL` (`:3001`) is in `playwright.config.ts`, the API address (`:8000`) in the
+- `baseURL` (`:3000`) is in `playwright.config.ts`, the API address (`:8000`) in the
   specs — adjust to your ports.
 
 ---

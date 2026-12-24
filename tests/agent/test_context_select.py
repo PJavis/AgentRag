@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from src.agentrag.agent.context import ContextAssembler
+from src.agentrag.agent.service import _low_relevance
 from src.agentrag.config import settings
 
 
@@ -52,6 +53,14 @@ async def test_cached_search_results_are_not_marked_with_this_turns_scores(assem
     assert all("rerank_score" not in hit for hit in cached)
     await assembler.assemble("câu hỏi", [{"results": cached}])
     assert all("rerank_score" not in hit for hit in cached)
+
+
+async def test_a_single_passage_is_checked_for_relevance_too(assembler, monkeypatch):
+    monkeypatch.setattr(settings, "RETRIEVAL_RELEVANCE_GATE_ENABLED", False)
+    assembler._reranker = _Scorer({})
+    packed = await assembler.select("ngoài phạm vi tài liệu", [_hits("a1")])
+    assert [p["rerank_score"] for p in packed] == [0.05]
+    assert _low_relevance(packed, 0.2)
 
 
 async def test_nothing_found_gives_an_empty_context(assembler):

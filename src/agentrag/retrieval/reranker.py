@@ -89,9 +89,12 @@ class LLMReranker:
             return candidates[:top_k], False, "disabled_by_config"
         if self.model is None:
             return candidates[:top_k], False, "reranker_model_not_initialized"
-        if self.backend not in ("local_cross_encoder", "tei") and self.client is None:
+        scores_pairs = self.backend in ("local_cross_encoder", "tei")
+        if not scores_pairs and self.client is None:
             return candidates[:top_k], False, "reranker_client_not_initialized"
-        if len(candidates) <= 1:
+        # A model that gives an order has nothing to do for one passage. A score
+        # says whether it has to do with the question at all.
+        if len(candidates) < (1 if scores_pairs else 2):
             return candidates[:top_k], False, "not_enough_candidates"
 
         # Backfill a stable id from content_hash so candidates that carry only
@@ -103,7 +106,6 @@ class LLMReranker:
             if item.get("id") is None and item.get("content_hash") is not None:
                 item["id"] = item["content_hash"]
 
-        scores_pairs = self.backend in ("local_cross_encoder", "tei")
         scoped = candidates[: depth if depth and scores_pairs else self.top_n]
         payload = {
             "query": query,

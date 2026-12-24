@@ -69,6 +69,14 @@ def test_tei_request_matches_local_cross_encoder_inputs(monkeypatch):
     assert len(payload["texts"][0]) == 1600
 
 
+def test_a_passage_on_its_own_is_scored_too(monkeypatch):
+    # A notebook with one short document finds one passage. There is nothing to
+    # order, but its score says whether it has to do with the question.
+    r, _ = _tei_reranker(monkeypatch, [{"index": 0, "score": 0.02}])
+    out, ok, _reason = asyncio.run(r.maybe_rerank("q", _cands()[1:2], top_k=3, force=True))
+    assert ok and [c["rerank_score"] for c in out] == pytest.approx([0.02])
+
+
 def test_tei_failure_falls_back_to_original_order(monkeypatch, caplog):
     r, _ = _tei_reranker(monkeypatch, ConnectionError("down"))
     out, ok, reason = asyncio.run(r.maybe_rerank("q", _cands(), top_k=3, force=True))

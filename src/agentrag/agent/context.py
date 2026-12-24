@@ -136,7 +136,7 @@ class ContextAssembler:
     async def _stage_global_rerank(
         self, question: str, items: list[dict[str, Any]], depth: int | None = None
     ) -> list[dict[str, Any]]:
-        if not settings.RETRIEVAL_RERANK_ENABLED or len(items) <= 1:
+        if not settings.RETRIEVAL_RERANK_ENABLED or not items:
             return items
         try:
             reranked, ok, _reason = await self._reranker.maybe_rerank(

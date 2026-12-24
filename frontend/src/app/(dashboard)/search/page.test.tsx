@@ -59,3 +59,10 @@ it('searches for the words of the address once, also when the mode changes', asy
   expect(asked()).toEqual(['aspirin'])
   expect(searched()).toEqual(['aspirin', 'warfarin'])
 })
+
+it('has something to click for a note without a title, like every saved answer', async () => {
+  const note = { id: 'a', title: null, parent_id: 'note:a', final_score: null, matches: [], type: 'note' as const, created: '', updated: '' }
+  vi.mocked(searchApi.search).mockResolvedValue({ results: [note], total_count: 1, search_type: 'text' })
+  arrive('q=aspirin&mode=search')
+  expect(await screen.findByRole('button', { name: 'sources.untitledNote' })).toBeInTheDocument()
+})

@@ -57,9 +57,9 @@ export function useUpdateNote() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateNoteRequest }) =>
       notesApi.update(id, data),
-    onSuccess: (_, { id }) => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notes() })
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.note(id) })
+    onSuccess: () => {
+      // The note, and the list of its notebook, which the search page does not know
+      queryClient.invalidateQueries({ queryKey: ['notes'] })
       toast({
         title: t('common.success'),
         description: t('notebooks.noteUpdatedSuccess'),

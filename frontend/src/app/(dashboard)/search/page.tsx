@@ -338,7 +338,7 @@ export default function SearchPage() {
                                     onClick={() => openModal(type as 'source' | 'note', id)}
                                     className="text-primary hover:underline font-medium"
                                   >
-                                    {result.title}
+                                    {result.title || t('sources.untitledNote')}
                                   </button>
                                   {result.final_score !== null && (
                                     <Badge variant="secondary" className="ml-2">

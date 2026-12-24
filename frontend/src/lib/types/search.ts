@@ -12,7 +12,7 @@ export interface SearchRequest {
 
 export interface SearchResult {
   id: string
-  title: string
+  title: string | null // a note may have none
   parent_id: string // "source:<id>" or "note:<id>"
   final_score: number | null // reranker probability; null when nothing scored it
   matches: string[]

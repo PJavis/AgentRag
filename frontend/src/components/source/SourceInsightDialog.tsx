@@ -30,12 +30,7 @@ export function SourceInsightDialog({ open, onOpenChange, insight, onDelete }: S
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  // Ensure insight ID has 'source_insight:' prefix for API calls
-  const insightIdWithPrefix = insight?.id
-    ? (insight.id.includes(':') ? insight.id : `source_insight:${insight.id}`)
-    : ''
-
-  const { data: fetchedInsight, isLoading } = useInsight(insightIdWithPrefix, { enabled: open && !!insight?.id })
+  const { data: fetchedInsight, isLoading } = useInsight(insight?.id ?? '', { enabled: open })
 
   // Use fetched data if available, otherwise fall back to passed-in insight
   const displayInsight = fetchedInsight ?? insight

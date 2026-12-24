@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.agentrag.chat.history import ConversationStore
-from src.agentrag.chat.turns import load_history, record_turn_memory, save_streamed_turn
+from src.agentrag.chat.turns import load_history, record_turn_memory, save_question, save_streamed_turn
 from src.agentrag.services import document_service
 from src.agentrag.common.langfuse_client import init_langfuse, langfuse_flush
 from src.agentrag.common.phoenix_client import init_phoenix
@@ -292,13 +292,8 @@ async def chat(body: ChatQuestion):
     history = await load_history(store, conversation["conversation_id"])
     agent = get_agent_service()
     try:
-        await store.append_message(
-            conversation_id=conversation["conversation_id"],
-            role="user",
-            content=question,
-            extra_metadata={"document_title": document_title},
-        )
         cid = conversation["conversation_id"]
+        await save_question(store, cid, question, history, {"document_title": document_title})
         result = await agent.chat(
             question=question,
             document_title=document_title,
@@ -401,16 +396,10 @@ async def chat_stream(body: ChatQuestion):
     store = ConversationStore()
     conversation = await _conversation_of(store, body)
     history = await load_history(store, conversation["conversation_id"])
-    await store.append_message(
-        conversation_id=conversation["conversation_id"],
-        role="user",
-        content=question,
-        extra_metadata={"document_title": document_title},
-    )
+    stream_cid = conversation["conversation_id"]
+    await save_question(store, stream_cid, question, history, {"document_title": document_title})
 
     agent = get_agent_service()
-
-    stream_cid = conversation["conversation_id"]
     frames = agent.chat_stream(
         question=question,
         document_title=document_title,

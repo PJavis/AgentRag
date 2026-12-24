@@ -218,12 +218,11 @@ async def test_a_refusal_over_weak_context_cites_nothing(make, monkeypatch):
     assert (name, done["answer"], done["citations"]) == ("done", "Tài liệu không có thông tin này.", [])
 
 
-async def test_an_answer_that_breaks_off_says_so(make):
+async def test_an_answer_that_breaks_off_ends_with_an_error(make):
     service = make(_Gateway(answer=("Khởi đầu ", ConnectionError("reset by peer"))), _Search(METFORMIN))
     events = await _events(service, question="Liều metformin?")
     assert events[-1] == ("error", {"message": "reset by peer"})
-    assert _text(events).startswith("Khởi đầu ")
-    assert "ngắt giữa chừng" in _text(events)
+    assert _text(events) == "Khởi đầu "  # saved as it is, and marked as interrupted
 
 
 @pytest.mark.parametrize("answer", [(), ("  ", "\n")])

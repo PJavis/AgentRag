@@ -32,6 +32,7 @@ from typing import Any
 
 import anyio
 
+from src.agentrag.common.thinking import clean_thinking_content
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,20 @@ async def load_history(store: Any, conversation_id: str) -> list[dict]:
     return await store.list_messages(
         conversation_id, limit=settings.CHAT_HISTORY_WINDOW
     )
+
+
+async def save_question(
+    store: Any,
+    conversation_id: str,
+    question: str,
+    history: list[dict],
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    """Store what was asked, before it is answered. A question that is asked again
+    because its answer failed still stands at the end of `history`: once is enough."""
+    last = history[-1] if history else {}
+    if (last.get("role"), last.get("content"), last.get("extra_metadata") or {}) != ("user", question, metadata or {}):
+        await store.append_message(conversation_id, role="user", content=question, extra_metadata=metadata)
 
 
 async def record_turn_memory(
@@ -134,7 +149,7 @@ async def save_streamed_turn(
             return None
 
     async def save_unfinished() -> None:
-        text = "".join(said)
+        text = clean_thinking_content("".join(said))
         said.clear()
         if text:
             await save(text, {"reasoning_path": "interrupted"})

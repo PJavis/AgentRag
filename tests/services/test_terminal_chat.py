@@ -44,3 +44,12 @@ async def test_a_turn_follows_the_same_rules_as_in_the_web_app(db, monkeypatch, 
     stored = await ConversationStore().list_messages(state.get_active_conversation()[0], limit=10)
     assert [m["content"] for m in stored] == [
         "Thời tiết hôm nay?", "Tài liệu không đề cập.", "Còn ngày mai?", "Tài liệu không đề cập."]
+
+
+async def test_a_broken_answer_comes_without_the_thoughts_before_it():
+    class _Agent:
+        async def chat_stream(self, **_kw):
+            yield _frame("token", text="Cần xem đoạn 1.</think>500 mg")
+            yield _frame("error", message="reset by peer")
+
+    assert await chat._stream_turn(_Agent(), "Liều?", None, []) == ("500 mg", [], {})

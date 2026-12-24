@@ -155,3 +155,26 @@ async def test_regenerate_reads_what_the_question_was_asked_about(db, read):
     await _ask(session, "Suy tim là gì?", excluded_source_ids=docs[:1])
     await _regenerate(session, excluded_source_ids=docs[:2])  # nothing was picked: the ticks of now
     assert read == [(None, docs[1:2]), (None, docs[1:]), (None, docs[2:])]
+
+
+async def test_a_question_that_is_asked_again_after_a_failure_stands_once(db, read, monkeypatch):
+    """Retry sends the question again, and so does the second way of the web app
+    when the stream fails before the first word."""
+    class _Down:
+        async def chat_stream(self, **_kw):
+            yield 'event: error\ndata: {"message": "busy"}\n\n'
+
+    answers = chat.get_agent_service
+    notebook, docs = await _notebook(db, "Tim.pdf", "Phổi.pdf")
+    session = await _chat_in(db, notebook)
+    monkeypatch.setattr(chat, "get_agent_service", _Down)
+    await _ask(session, "Liều?")
+    await _ask(session, "Liều?")
+    await _ask(session, "Liều?", source_ids=docs[:1])  # other sources: Regenerate reads what stands there
+    monkeypatch.setattr(chat, "get_agent_service", answers)
+    await _ask(session, "Liều?", "execute", source_ids=docs[:1])
+    await _ask(session, "Liều?")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://t/on/api") as ui:
+        messages = (await ui.get(f"/chat/sessions/{session}")).json()["messages"]
+    assert [m["content"] for m in messages] == ["Liều?", "Liều?", "Trả lời", "Liều?", "Trả lời"]

@@ -13,8 +13,8 @@ from src.agentrag.services.llm_gateway import LLMGateway, VisionDisabledError
 class _Stream:
     """An open HTTP stream: yields chunks, remembers being closed."""
 
-    def __init__(self, *texts: str):
-        self.texts, self.closed = list(texts), False
+    def __init__(self, *texts: str, ends_with: str | None = None):
+        self.texts, self.closed, self.reason = list(texts), False, ends_with
 
     def __aiter__(self):
         return self
@@ -23,7 +23,8 @@ class _Stream:
         if not self.texts:
             raise StopAsyncIteration
         delta = SimpleNamespace(content=self.texts.pop(0))
-        return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+        reason = None if self.texts else self.reason
+        return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=reason)])
 
     async def close(self):
         self.closed = True
@@ -80,3 +81,30 @@ async def test_leaving_early_closes_the_connection_to_the_model(sent):
         break
     await stream.aclose()
     assert sent.stream.closed
+
+
+@pytest.mark.parametrize("reason, whole", [
+    (None, True), ("stop", True),
+    ("length", False), ("content_filter", False), ("insufficient_system_resource", False),
+])
+async def test_an_answer_that_the_provider_cut_off_is_not_a_whole_one(monkeypatch, reason, whole):
+    """The connection ends normally, so half an answer was saved like a finished one."""
+    stream = _Stream("Khởi đầu 500 mg, ", "tối đa", ends_with=reason)
+
+    async def create(self, **_kw):
+        return stream
+
+    monkeypatch.setattr(AgentLLM, "_create", create)
+    said: list[str] = []
+
+    async def read():
+        async for text in LLMGateway().stream_text("system", "user", task="answer"):
+            said.append(text)
+
+    if whole:
+        await read()
+    else:
+        with pytest.raises(RuntimeError, match=reason):
+            await read()
+    assert "".join(said) == "Khởi đầu 500 mg, tối đa"
+    assert stream.closed

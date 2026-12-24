@@ -10,6 +10,10 @@ from src.agentrag.common.langfuse_client import make_async_openai
 from src.agentrag.config import settings
 from src.agentrag.observability.cost import record_llm_call
 
+#: How a provider says that it stopped in the middle: the token limit, its content
+#: filter, and DeepSeek when it is overloaded. The connection ends normally then.
+_CUT_OFF = ("length", "content_filter", "insufficient_system_resource")
+
 
 def _is_model_missing(exc: Exception) -> bool:
     """Detect 'model not found' across Ollama / OpenAI / vLLM error shapes."""
@@ -330,7 +334,8 @@ class AgentLLM:
         task: str = "stream",
         image_urls: list[str] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream the answer text as the model writes it, without its reasoning."""
+        """Stream the answer text as the model writes it, without its reasoning.
+        Raises at the end when the provider cut the answer off."""
         from src.agentrag.common.thinking import drop_thinking
 
         started = time.perf_counter()
@@ -357,13 +362,16 @@ class AgentLLM:
         stream = await self._create(**kwargs)
         buf: list[str] = []
         usage: Any = None
+        ended: str | None = None
 
         async def deltas() -> AsyncIterator[str]:
-            nonlocal usage
+            nonlocal usage, ended
             async for chunk in stream:
                 usage = getattr(chunk, "usage", None) or usage
-                delta = chunk.choices[0].delta.content if chunk.choices else None
-                if delta:
+                if not chunk.choices:
+                    continue
+                ended = getattr(chunk.choices[0], "finish_reason", None) or ended
+                if delta := chunk.choices[0].delta.content:
                     buf.append(delta)
                     yield delta
 
@@ -380,6 +388,8 @@ class AgentLLM:
             task=task, model=self.model, latency_ms=latency_ms,
             in_text=system_prompt + user_prompt, out_text="".join(buf), usage=usage,
         )
+        if ended in _CUT_OFF:
+            raise RuntimeError(f"The model ended the answer early ({ended}).")
 
     def _resolve_backend(self) -> tuple[str, str | None, str]:
         provider = settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER

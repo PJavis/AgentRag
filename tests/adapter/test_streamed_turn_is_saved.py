@@ -114,6 +114,13 @@ async def test_a_broken_answer_is_kept_and_marked_but_not_remembered(turn):
     assert [entry[:2] for entry in turn.log[-3:]] == [("shown", "token"), ("saved", "assistant"), ("shown", "error")]
 
 
+async def test_a_broken_answer_is_kept_without_the_thoughts_before_it(turn):
+    # Some models close their thoughts without having opened them, so these are streamed.
+    [(_, _, content, _)] = await turn(
+        _frame("token", text="Cần xem đoạn 1.</think>"), _frame("token", text="500 mg"), _frame("error"))
+    assert content == "500 mg"
+
+
 # ── a reader who leaves in the middle (Stop, a closed tab) ───────────────────
 
 

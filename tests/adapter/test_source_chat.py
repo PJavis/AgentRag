@@ -179,6 +179,40 @@ async def test_a_reader_who_leaves_at_the_first_word_finds_the_answer(db, monkey
 
 
 @pytest.mark.needs_postgres
+async def test_the_answer_is_shown_even_when_it_cannot_be_saved(ui, source, monkeypatch):
+    """Somebody deletes the chat in another tab while the answer is written. The stream
+    ended without a word, and without an error either."""
+    append = ConversationStore.append_message
+
+    async def refused(self, conversation_id, role, **kw):
+        if role == "assistant":
+            raise RuntimeError("violates foreign key constraint")
+        return await append(self, conversation_id, role=role, **kw)
+
+    monkeypatch.setattr(ConversationStore, "append_message", refused)
+    session = f"/{source}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"
+    sent = await ui.post(f"{session}/messages", json={"message": QUESTION})
+    lines = [json.loads(line) for line in sent.text.splitlines()]
+    assert "".join(line["content"] for line in lines if line["type"] == "ai") == "500 mg."
+    assert [line["type"] for line in lines][-2:] == ["context", "complete"]
+
+
+@pytest.mark.needs_postgres
+async def test_a_question_that_is_asked_again_after_a_failure_stands_once(ui, source, monkeypatch):
+    answered = chat._direct_rag
+
+    async def broken(**_kw):
+        raise ConnectionError("no answer from the model")
+
+    session = f"/{source}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"
+    for answer in (broken, answered, answered):
+        monkeypatch.setattr(chat, "_direct_rag", answer)
+        await ui.post(f"{session}/messages", json={"message": QUESTION})
+    # Asking the same thing again after an answer is a new question.
+    assert [m["content"] for m in (await ui.get(session)).json()["messages"]] == [QUESTION, "500 mg."] * 2
+
+
+@pytest.mark.needs_postgres
 async def test_a_rename_and_a_model_pick_are_saved(db):
     store = ConversationStore()
     conv = await store.create_conversation(title="cũ", extra_metadata={"notebook_id": str(uuid.uuid4())})

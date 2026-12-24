@@ -26,7 +26,6 @@ from typing import Any
 from src.agentrag.agent.context import ContextAssembler
 from src.agentrag.agent.service import (
     _CHITCHAT_SYSTEM_PROMPT,
-    _VI_RE,
     BUSY_MESSAGE,
     AgentService,
     _attach_source_ids,
@@ -55,9 +54,6 @@ logger = logging.getLogger(__name__)
 #: The answer is sent in pieces of at least this many characters, so that a long
 #: one does not make the browser render once per token. The first goes out at once.
 _PIECE_CHARS = 24
-
-_CUT_OFF_VI = "\n\n*(Câu trả lời bị ngắt giữa chừng, vui lòng hỏi lại.)*"
-_CUT_OFF_EN = "\n\n*(The answer was cut off, please ask again.)*"
 
 
 class NoAnswer(Exception):
@@ -131,11 +127,8 @@ class PipelineAgentService:
         citation markers. Domain filter and document scope come from the caller's
         ContextVars, as in the graph flow."""
         frames: asyncio.Queue[str | None] = asyncio.Queue()
-        speaking = False
 
         def emit(event: str, data: dict[str, Any]) -> None:
-            nonlocal speaking
-            speaking = speaking or event == "token"
             frames.put_nowait(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n")
 
         async def run() -> None:
@@ -150,8 +143,6 @@ class PipelineAgentService:
                 emit("done", _done_frame(result))
             except Exception as exc:
                 logger.warning("pipeline.chat_stream failed", exc_info=True)
-                if speaking:
-                    emit("token", {"text": _CUT_OFF_VI if _VI_RE.search(question) else _CUT_OFF_EN})
                 emit("error", {"message": BUSY_MESSAGE if isinstance(exc, _BUSY) else str(exc)})
             finally:
                 frames.put_nowait(None)

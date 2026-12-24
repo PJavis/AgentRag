@@ -38,6 +38,7 @@ from src.agentrag.chat.turns import (
     attach_follow_ups,
     load_history,
     record_turn_memory,
+    save_question,
     save_streamed_turn,
 )
 from src.agentrag.common.streaming import stream_response
@@ -442,12 +443,10 @@ async def _turn_domain_filter(picked: dict | None, question: str) -> dict | None
     return {field: values for field, values in guess.items() if values} or None
 
 
-async def _save_question(store: ConversationStore, body: ExecuteChatRequest) -> None:
+async def _save_question(store: ConversationStore, body: ExecuteChatRequest, history: list[dict]) -> None:
     """With the sources picked for it, if any: Regenerate reads the same ones."""
-    await store.append_message(
-        body.session_id, role="user", content=body.message,
-        extra_metadata={"source_ids": body.source_ids} if body.source_ids else None,
-    )
+    await save_question(store, body.session_id, body.message, history,
+                        {"source_ids": body.source_ids} if body.source_ids else None)
 
 
 @notebook_router.post("/execute")
@@ -464,15 +463,13 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         notebook_id, body.message, body.source_ids, body.excluded_source_ids)
 
     history: list[dict] = []
-    user_appended_ok = False
     try:
         history = await load_history(store, body.session_id)
     except Exception:
         _log.exception("execute_chat: list_messages(history) failed")
 
     try:
-        await _save_question(store, body)
-        user_appended_ok = True
+        await _save_question(store, body, history)
     except Exception:
         _log.exception("execute_chat: append_message(user) failed")
 
@@ -593,12 +590,10 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         ).model_dump()
     except Exception:
         _log.exception("execute_chat: final list_messages failed")
-        fallback: list[dict] = []
-        if user_appended_ok or True:
-            fallback.append(_msg_to_chat({
-                "role": "user", "content": body.message,
-                "message_id": f"local-user-{body.session_id}",
-            }))
+        fallback = [_msg_to_chat({
+            "role": "user", "content": body.message,
+            "message_id": f"local-user-{body.session_id}",
+        })]
         fallback.append(_msg_to_chat({
             "role": "assistant", "content": result.get("answer", ""),
             "citations": result.get("citations", []),
@@ -786,7 +781,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: list_messages(history) failed")
     try:
-        await _save_question(store, body)
+        await _save_question(store, body, history)
     except Exception:
         pass
 
@@ -956,7 +951,7 @@ async def send_message(
     meta = conv.get("extra_metadata") or {}
 
     history = await load_history(store, session_id)
-    await store.append_message(session_id, role="user", content=body.message)
+    await save_question(store, session_id, body.message, history)
 
     admin = is_admin(request)
 
@@ -988,13 +983,17 @@ async def send_message(
 
         await _attach_source_ids(citations)
         # Saved before it is shown: a reader who leaves meanwhile finds it later.
-        appended = await store.append_message(
-            session_id,
-            role="assistant",
-            content=answer,
-            citations=citations,
-            tool_trace=tool_trace,
-        )
+        appended = None
+        try:
+            appended = await store.append_message(
+                session_id,
+                role="assistant",
+                content=answer,
+                citations=citations,
+                tool_trace=tool_trace,
+            )
+        except Exception:  # for example: the chat was deleted in another tab
+            logger.exception("source chat: saving the answer failed for %s", session_id)
 
         # Stream answer word-by-word so the UI sees streaming
         words = answer.split(" ")

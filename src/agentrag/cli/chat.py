@@ -21,6 +21,7 @@ from src.agentrag.cli.state import (
     get_active_conversation,
     set_active_conversation,
 )
+from src.agentrag.common.thinking import clean_thinking_content
 
 if TYPE_CHECKING:
     from src.agentrag.agent.graph_service import GraphAgentService
@@ -107,7 +108,7 @@ async def _stream_turn(
                 err_console.print(f"\n[red]Error:[/red] {data.get('message', 'unknown error')}")
 
     # The tokens are a draft; `answer` is the final text and fits the citations.
-    return done_data.get("answer") or "".join(tokens), citations, done_data
+    return done_data.get("answer") or clean_thinking_content("".join(tokens)), citations, done_data
 
 
 async def _chat_loop(

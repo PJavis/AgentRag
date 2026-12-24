@@ -269,6 +269,8 @@ export function useConversations<Session extends BaseChatSession>(
       currentSessionId,
       modelOverride: currentSession?.model_override ?? pendingModel ?? undefined,
       messages,
+      // Known to be, not just not loaded yet
+      isEmpty: messages.length === 0 && !loadingSessions && (sessions.length === 0 || (!!loadedSession && !isPlaceholderData)),
       isSending,
       streamingStep: turn?.running ? turn.step : 'idle' as StreamingStep,
       createSession: (title?: string) => createMutation.mutate(title),

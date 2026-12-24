@@ -21,7 +21,7 @@ export default function SourceDetailPage() {
   const starters = useChatStarters({
     kind: 'source',
     id: sourceId,
-    enabled: chat.messages.length === 0,
+    enabled: chat.isEmpty,
   })
 
   const handleBack = () => router.push('/sources')

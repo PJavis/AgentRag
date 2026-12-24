@@ -34,7 +34,7 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
   const starters = useChatStarters({
     kind: 'notebook',
     id: notebookId,
-    enabled: chat.messages.length === 0,
+    enabled: chat.isEmpty,
   })
 
   // A quick summary waits for the answer that is being written: a question sent

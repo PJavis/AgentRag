@@ -507,6 +507,22 @@ describe('the conversation of a question', () => {
     expect((await ask(chat, 'next question')).asked.session_id).toBe('s')
   })
 
+  it('counts as empty only when that is known', async () => {
+    const seen = new Set<boolean>()
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result: chat } = renderHook(() => {
+      const chat = useNotebookChat({ notebookId: 'n', sources: [], contextSelections: {} })
+      seen.add(chat.isEmpty)
+      return chat
+    }, { wrapper })
+    await waitFor(() => expect(onScreen(chat)).toEqual(OLD))
+    expect([...seen]).toEqual([false])
+
+    act(() => chat.current.deleteSession('s'))
+    await waitFor(() => expect(chat.current.isEmpty).toBe(true))
+  })
+
   it('stays on screen until the next one is loaded', async () => {
     server.chats.set('later', [])
     server.say('later', 'human', 'later question')

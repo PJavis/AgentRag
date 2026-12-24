@@ -12,7 +12,7 @@ interface UseChatStartersArgs {
 
 /**
  * Fetch document-aware starter questions for the empty chat state.
- * Only runs while `enabled` (caller passes true when messages.length === 0).
+ * Only runs while `enabled`: each answer is a model call, so not before the chat is known to be empty.
  * Errors are swallowed → starters: [] so the UI falls back to fixed chips.
  */
 export function useChatStarters({ kind, id, enabled }: UseChatStartersArgs) {

@@ -16,15 +16,20 @@ answer built while it existed (bumping the corpus version re-keys the cache).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shutil
 import uuid
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
+from weakref import WeakKeyDictionary
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agentrag.chat.history import CHAT_UPLOADS
 from src.agentrag.common.pictures import picture_folder
@@ -79,7 +84,9 @@ class PurgeRef:
         return StructMemService.normalize_group_id(self.source_id) if self.source_id else None
 
 
-SEARCH_INDEX_DOWN = "The search index does not answer, so nothing was deleted. Try again in a moment."
+SEARCH_INDEX_DOWN = "The search index does not answer, so the delete is not complete. Try again in a moment."
+_HALF_DELETED = ("This source is not completely deleted, because the search index did not answer. Answers may miss "
+                 "parts of it. Delete it again, or retry to keep it.")
 
 
 class SearchIndexDown(Exception):
@@ -87,12 +94,24 @@ class SearchIndexDown(Exception):
     kept then as well: without it no second delete could reach the passages, and they would be
     quoted for ever. When it is read again, the new version is not added next to the old one."""
 
+    def __init__(self, what: str, begun: Collection[str] = ()):
+        super().__init__(what)
+        #: Ids of documents that the index may have let go of, in part or completely.
+        self.begun = begun
+
 
 def purge_failed(purged: Any) -> bool:
     """Whether something of a document is still searchable: its entry in the
     result of `purge_document_artifacts`."""
     parts = purged.values() if isinstance(purged, dict) else [purged]
     return any(str(part).startswith("error") for part in parts)
+
+
+def _purge_begun(purged: Any) -> bool:
+    """Whether something of it may be gone. Not when no index could be reached. One that gave
+    no answer in time counts: Elasticsearch goes on with what it was told, also later."""
+    parts = purged.values() if isinstance(purged, dict) else [purged]
+    return any(part and part != "error:ConnectionError" and not str(part).startswith("kept") for part in parts)
 
 
 #: "/images/<folder>/<file>" of a passage that describes a picture.
@@ -194,17 +213,16 @@ async def _clear_search_index(refs: list[PurgeRef], others: _Others, *, must: bo
             purged[ref.document_id] = f"error: {type(exc).__name__}"
         if purge_failed(purged[ref.document_id]):
             if must:
-                raise SearchIndexDown(f"{ref.document_id}: {purged[ref.document_id]}")
+                raise SearchIndexDown(f"{ref.document_id}: {purged[ref.document_id]}",
+                                      begun=[i for i, parts in purged.items() if _purge_begun(parts)])
             logger.error("Document %s is deleted but still searchable. When Elasticsearch works again, run "
                          "scripts/ops/purge_orphan_segments.py --apply", ref.document_id)
     return purged
 
 
-async def _clean_up(session: Any, refs: list[PurgeRef], others: _Others, *, pictures: bool = True) -> None:
+async def _clean_up(refs: list[PurgeRef], others: _Others, *, pictures: bool = True) -> None:
     """What else is left of documents whose rows are gone: their pictures, and cached answers
     that quote them. A new corpus version makes the cache forget those."""
-    import asyncio
-
     if not refs:
         return
     folders: set[str] = set()
@@ -214,7 +232,9 @@ async def _clean_up(session: Any, refs: list[PurgeRef], others: _Others, *, pict
             folders.add(picture_folder(ref.source_id))
         folders.update(legacy_picture_folder(title) for title in ref.titles - others.titles)
     folders.discard(CHAT_UPLOADS)  # a document can be called that, but these are the pictures of the chats
-    for folder in folders - await _picture_folders_still_used(session, folders):
+    async with AsyncSessionLocal() as session:
+        folders -= await _picture_folders_still_used(session, folders)
+    for folder in folders:
         if folder.strip("."):  # "" and ".." would take everything with them
             shutil.rmtree(Path(settings.IMAGE_STORAGE_DIR) / folder, ignore_errors=True)
     try:
@@ -232,25 +252,78 @@ async def purge_document_artifacts(refs: list[PurgeRef], *, pictures: bool = Tru
     per-document results keyed by document id."""
     async with AsyncSessionLocal() as session:
         others = await _names_of_others(session, refs)
-        purged = await _clear_search_index(refs, others, must=False)
-        await _clean_up(session, refs, others, pictures=pictures)
+    # Without a connection to the database: this takes 10 s for each document when the index refuses.
+    purged = await _clear_search_index(refs, others, must=False)
+    await _clean_up(refs, others, pictures=pictures)
     return purged
 
 
-async def commit_delete(session: Any, refs: list[PurgeRef]) -> dict[str, Any]:
+#: Deletes at a time. Each keeps its transaction, and with it a connection to the database,
+#: until the search index has answered, and there are 15 connections for everybody.
+DELETES_AT_ONCE = 5
+
+
+class _Line:
+    def __init__(self) -> None:
+        self.turns = asyncio.Semaphore(DELETES_AT_ONCE)
+        self.refused = 0
+
+
+#: One for each event loop: a semaphore belongs to the loop in which somebody first waited for it.
+_lines: WeakKeyDictionary[asyncio.AbstractEventLoop, _Line] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def deleting() -> AsyncIterator[AsyncSession]:
+    """The session for a delete that ends with `commit_delete`, when it is its turn. If the
+    search index refuses another one meanwhile, this one is given up as well: it would only
+    take its 10 s to find out the same."""
+    line = _lines.setdefault(asyncio.get_running_loop(), _Line())
+    refused = line.refused
+    async with line.turns:
+        if line.refused != refused:
+            raise SearchIndexDown("the search index has just refused another delete")
+        try:
+            async with AsyncSessionLocal() as session:
+                yield session
+        except SearchIndexDown:
+            line.refused += 1
+            raise
+
+
+async def commit_delete(session: AsyncSession, refs: list[PurgeRef]) -> dict[str, Any]:
     """Commit a transaction that has deleted the rows of documents, once the search index
     has let go of them. Raises SearchIndexDown, with nothing committed, when it does not."""
     others = await _names_of_others(session, refs)
-    purged = await _clear_search_index(refs, others, must=True)
+    try:
+        purged = await _clear_search_index(refs, others, must=True)
+    except SearchIndexDown as refused:
+        await session.rollback()
+        await _say_what_is_half_deleted(refused.begun)
+        raise
     await session.commit()
     if any(others):
         # That other document may have been deleted at the same moment, and have left what goes
         # by the name to this one. Only now can one of the two see that the other is gone.
-        before, others = others, await _names_of_others(session, refs)
+        async with AsyncSessionLocal() as after:
+            before, others = others, await _names_of_others(after, refs)
         if others != before:
             await _clear_search_index(refs, others, must=False)
-    await _clean_up(session, refs, others)
+    await _clean_up(refs, others)
     return purged
+
+
+async def _say_what_is_half_deleted(document_ids: Collection[str]) -> None:
+    """Else the list shows a finished source that no question finds. As a failed one it can be
+    read again. An ingest that is running writes its passages, and its own status, at the end."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Document)
+            .where(Document.id.in_([uuid.UUID(i) for i in document_ids]),
+                   Document.graph_status.not_in(("pending", "parsing")))
+            .values(graph_status="failed", graph_last_error=_HALF_DELETED)
+        )
+        await session.commit()
 
 
 async def current_title(document_id: Any, otherwise: str) -> str:
@@ -297,8 +370,8 @@ async def rename_document(session: Any, doc: Document, title: str) -> None:
 
 async def delete_document(document_id: uuid.UUID) -> dict[str, Any] | None:
     """Delete one document everywhere. Returns None when it does not exist. Raises
-    SearchIndexDown, and deletes nothing, when it would stay searchable."""
-    async with AsyncSessionLocal() as session:
+    SearchIndexDown, and keeps it, when it would stay searchable."""
+    async with deleting() as session:
         refs = await delete_documents_in_session(session, [document_id])
         if not refs:
             return None

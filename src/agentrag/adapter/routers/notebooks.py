@@ -143,22 +143,24 @@ async def delete_preview(notebook_id: str):
 async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = False):
     from src.agentrag.services import document_service
 
-    refs: list = []
-    async with AsyncSessionLocal() as session:
-        nb_uuid = uuid.UUID(notebook_id)
-        if delete_exclusive_sources:
+    nb_uuid = uuid.UUID(notebook_id)
+    # Its documents are only unlinked by this (the link rows cascade).
+    delete_it = delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
+    if not delete_exclusive_sources:
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete_it)
+            await session.commit()
+        return {"message": "Notebook deleted"}
+    try:
+        async with document_service.deleting() as session:
             # Before its documents, as an upload into it does. None is linked from here on.
             await session.get(AdapterNotebook, nb_uuid, with_for_update=True)
-            # Shared documents are only unlinked (the link rows cascade).
-            doc_ids, _shared = await _linked_documents(session, nb_uuid)
-            refs = await document_service.delete_documents_in_session(session, doc_ids)
-        await session.execute(
-            delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
-        )
-        try:
+            only_here, _shared = await _linked_documents(session, nb_uuid)
+            refs = await document_service.delete_documents_in_session(session, only_here)
+            await session.execute(delete_it)
             await document_service.commit_delete(session, refs)
-        except document_service.SearchIndexDown:
-            raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
+    except document_service.SearchIndexDown:
+        raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
     return {"message": "Notebook deleted"}
 
 

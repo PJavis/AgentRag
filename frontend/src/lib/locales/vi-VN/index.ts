@@ -121,7 +121,7 @@ export const viVN = {
     invalidPassword: "Mật khẩu không đúng",
     noAnswerGenerated: "Không tạo được câu trả lời",
     genericError: "Đã xảy ra lỗi ngoài dự kiến",
-    searchIndexDown: "Chỉ mục tìm kiếm không phản hồi nên chưa có gì bị xóa. Hãy thử lại sau ít phút.",
+    searchIndexDown: "Chỉ mục tìm kiếm không phản hồi nên chưa xóa xong. Hãy thử lại sau ít phút.",
     tooManyRequests: "Quá nhiều yêu cầu trong một phút. Hãy đợi một lát rồi thử lại.",
   },
   connectionErrors: {

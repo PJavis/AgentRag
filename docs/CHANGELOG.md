@@ -96,8 +96,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
   `POST /ingest/upload` answers 422 for a file it cannot read, 415 for a type it does not know and
   503 when a server is away.
 - Text and CSV files must be UTF-8, or UTF-16 with a byte order mark.
-- Deleting a source, a document or a notebook with its sources answers 503 and deletes nothing while
-  the search index does not answer.
+- Deleting a source, a document or a notebook with its sources answers 503 while the search index
+  does not answer. The rows stay, so that the next try finds them. A source that may have lost some
+  of its passages by then has the status `failed`, and says why.
 - With `AUTH_ENABLED=false` the activity routes answer; they were a 401.
 - An answer that was stopped or broke off is kept with `reasoning_path: "interrupted"`.
 
@@ -149,6 +150,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
 **What deleting left behind**
 - Passages stayed in the index and were quoted when Elasticsearch did not answer at that moment, and
   facts and pictures when the background jobs came later.
+- Files whose names differ in letters with marks only ("Bỏng.pdf", "Băng.pdf") shared their extracted
+  facts: deleting one, or a new version of it, took those of the other along. Each fact names its
+  document now.
 - Not changed: `.cache/agentrag` keeps what the models wrote about each passage, also of deleted
   documents. It is never searched. `docker compose exec api find .cache/agentrag -type f -delete`
   empties it; the next ingest pays for those calls again.

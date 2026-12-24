@@ -41,6 +41,8 @@ class SearchIndex:
         #: Indexes that can be searched but not changed: just restarted, or the disk is full.
         self.refuses: set[str] = set()
         self.asked: list[str] = []
+        #: Called while something is being deleted.
+        self.meanwhile = lambda: None
         #: Indexes whose ids are text with a keyword field below, as `_reindex` makes them.
         self.as_text: set[str] = set()
         self.indices = SimpleNamespace(exists=self._exists, get_field_mapping=self._get_field_mapping,
@@ -113,6 +115,7 @@ class SearchIndex:
 
     async def delete_by_query(self, *, index, body, **_kw):
         self.asked.append(index)
+        self.meanwhile()
         await asyncio.sleep(0.05)
         if index in self.refuses:
             raise ApiError("index has read-only-allow-delete block", SimpleNamespace(status=429), {})

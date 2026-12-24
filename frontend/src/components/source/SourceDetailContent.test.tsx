@@ -88,7 +88,6 @@ it('has the lists loaded again after a new title', async () => {
 })
 
 it.each([
-  ['a delete', remove, api.delete, 'The search index does not answer, so nothing was deleted.', 'apiErrors.searchIndexDown'],
   ['a new title', rename, api.update, 'Source not found', 'apiErrors.sourceNotFound'],
   ['an insight', createInsight, api.createInsight, 'Source has no extracted text yet', 'Source has no extracted text yet'],
 ])('says why %s was refused', async (_, change, route, detail, shown) => {
@@ -98,4 +97,14 @@ it.each([
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(shown))
   expect(onClose).not.toHaveBeenCalled()
   expect(listIsOld()).toBe(false)
+})
+
+// The document is there, but may have lost some of its passages, and then the list says so.
+it('has the lists loaded again after a delete that was refused, too', async () => {
+  const { onClose, listIsOld } = show()
+  api.delete.mockRejectedValue(refusal(503, 'The search index does not answer, so the delete is not complete.'))
+  await remove()
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('apiErrors.searchIndexDown'))
+  expect(onClose).not.toHaveBeenCalled()
+  expect(listIsOld()).toBe(true)
 })

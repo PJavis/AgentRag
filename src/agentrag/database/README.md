@@ -13,6 +13,7 @@ truth for the relational schema; it does NOT contain business logic.
 | --- | --- |
 | `__init__.py` | Tạo async `engine` từ `settings.DATABASE_URL`, tạo session factory `AsyncSessionLocal` (`async_sessionmaker`, `expire_on_commit=False`), re-export `Base` + 6 model (`Project, Document, Segment, SyncLog, Conversation, ChatMessage`). `User` và `EventLog` **không** re-export ở đây — import qua `src.agentrag.database.models`. |
 | `base.py` | `class Base(DeclarativeBase)` — gốc declarative metadata mà mọi bảng (kể cả `ontology/models.py`, `adapter/db.py`) kế thừa và đăng ký vào `Base.metadata`. |
+| `locks.py` | `STAYS`, `CHANGES`: cách đọc một dòng mà người khác có thể đang xoá, và thứ tự khoá (notebook trước, document sau). |
 | `models.py` | Định nghĩa các ORM model cốt lõi: `User`, `Project`, `Document`, `Segment`, `SyncLog`, `Conversation`, `ChatMessage`, `EventLog`. |
 
 ## Public interface

@@ -168,7 +168,8 @@ as a `user_feedback` score on the turn's trace. See `docs/ops/langfuse-observabi
 
 | What you see | What to do |
 |---|---|
-| "The search index does not answer" when deleting or uploading | Look at `docker compose ps elasticsearch` and at the free disk space. On a disk that is 95% full, Elasticsearch refuses every change and says so only in its log; it allows them again by itself when there is space. Then delete, or press Retry, once more. Nothing was deleted, and an old version of a file can still be found |
+| "The search index does not answer" when deleting or uploading | Look at `docker compose ps elasticsearch` and at the free disk space. On a disk that is 95% full, Elasticsearch refuses every change and says so only in its log; it allows them again by itself when there is space. Then delete, or press Retry, once more. Until then an old version of a file can still be found |
+| A source is shown as failed: "not completely deleted" | The same happened while it was being deleted, and some of its passages are gone or will be. Delete it again. To keep it, press Retry, which reads the file again |
 | In the log: "is deleted but still searchable" or "What was remembered of the deleted chats" | When Elasticsearch works again: `docker compose exec api python scripts/ops/purge_orphan_segments.py`, then the same with `--apply` |
 | An older backup of Postgres was restored | The same script: the index can hold documents that this backup does not know |
 | A file stays "processing" after the worker crashed (after `docker compose restart worker` it goes on by itself) | The queue waits until the time of the job is over, an hour (`STRUCTMEM_JOB_TIMEOUT_SECONDS`), and runs it again then. Sooner: delete the source and upload the file once more |

@@ -40,7 +40,7 @@ beforeEach(() => error.mockClear())
 
 // It was "Error: Error" for a notebook.
 it.each(deletes)('says why a %s was not deleted', async (...one) => {
-  const down = 'The search index does not answer, so nothing was deleted. Try again in a moment.'
+  const down = 'The search index does not answer, so the delete is not complete. Try again in a moment.'
   expect(await toldAfter(one, answer(503, { detail: down }))).toEqual(['apiErrors.searchIndexDown'])
 })
 

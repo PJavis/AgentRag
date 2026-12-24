@@ -121,7 +121,7 @@ export const itIT = {
     invalidPassword: "Password non valida",
     noAnswerGenerated: "Nessuna risposta generata",
     genericError: "Si è verificato un errore imprevisto",
-    searchIndexDown: "L'indice di ricerca non risponde, quindi non è stato eliminato nulla. Riprova tra poco.",
+    searchIndexDown: "L'indice di ricerca non risponde, quindi l'eliminazione non è completa. Riprova tra poco.",
     tooManyRequests: "Troppe richieste in un minuto. Attendi un momento e riprova.",
   },
   connectionErrors: {

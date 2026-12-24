@@ -121,7 +121,7 @@ export const zhCN = {
     invalidPassword: "密码错误",
     noAnswerGenerated: "未能生成回答",
     genericError: "发生了意外错误",
-    searchIndexDown: "搜索索引没有响应，因此未删除任何内容。请稍后重试。",
+    searchIndexDown: "搜索索引没有响应，因此删除尚未完成。请稍后重试。",
     tooManyRequests: "一分钟内请求过多。请稍后重试。",
   },
   connectionErrors: {

@@ -24,6 +24,7 @@ from src.agentrag.adapter.db import AdapterNotebook, adapter_notebook_sources
 from src.agentrag.chat.history import ConversationStore
 from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
+from src.agentrag.database import engine
 from src.agentrag.database.models import Conversation, Document, Project, Segment, User
 from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion import dedupe_corpus
@@ -106,9 +107,58 @@ async def _left(db, ids) -> set[str]:
 ])
 async def test_nothing_is_deleted_while_search_cannot_delete_it(ui, db, ids, search_fails, path):
     answer = await ui.delete(path.format(**ids))
-    assert answer.status_code == 503
-    assert "nothing was deleted" in answer.json()["detail"]
+    assert (answer.status_code, answer.json()["detail"]) == (503, document_service.SEARCH_INDEX_DOWN)
     assert await _left(db, ids) == {"user", "document", "notebook"}
+
+
+async def _shown(ui, source: uuid.UUID) -> tuple[str, str]:
+    answer = (await ui.get(f"/on/api/sources/{source}/status")).json()
+    return answer["status"], answer["message"]
+
+
+@pytest.mark.parametrize("path", [
+    "/on/api/sources/{document}",
+    "/documents/{document}",
+    "/on/api/notebooks/{notebook}?delete_exclusive_sources=true",
+])
+@pytest.mark.parametrize("refuses", [{"mem"}, {"seg", "mem"}])
+async def test_a_source_that_the_index_may_have_begun_to_forget_says_so(ui, db, ids, index, path, refuses):
+    """Its passages were gone and only the facts were refused, or Elasticsearch went on with the
+    delete a minute later. The list said "completed", and no question found the source."""
+    index.refuses = refuses
+    assert (await ui.delete(path.format(**ids))).status_code == 503
+    status, why = await _shown(ui, ids["document"])
+    assert status == "failed" and "Delete it again, or retry to keep it" in why  # a retry reads it again
+
+
+async def test_a_source_that_the_index_never_heard_about_is_as_it_was(ui, ids, search_is_down):
+    assert (await ui.delete(f"/on/api/sources/{ids['document']}")).status_code == 503
+    assert await _shown(ui, ids["document"]) == ("completed", "")
+
+
+async def test_only_the_sources_that_were_begun_say_so(ui, db, ids, index):
+    second = uuid.uuid4()
+    async with db() as s:
+        first = await s.get(Document, ids["document"])
+        s.add(Document(id=second, project_id=first.project_id, source_type="pdf", source_id="y.pdf", title="y",
+                       graph_status="done"))
+        await s.flush()
+        await s.execute(adapter_notebook_sources.insert().values(notebook_id=ids["notebook"], document_id=second))
+        await s.commit()
+    index.refuses = {"mem"}
+    path = f"/on/api/notebooks/{ids['notebook']}?delete_exclusive_sources=true"
+    assert (await ui.delete(path)).status_code == 503
+    assert [(await _shown(ui, i))[0] for i in sorted((ids["document"], second))] == ["failed", "completed"]
+
+
+async def test_a_source_that_is_being_read_is_left_to_its_ingest(ui, db, ids, index):
+    """That writes its passages at the end, and the status."""
+    async with db() as s:
+        (await s.get(Document, ids["document"])).graph_status = "parsing"
+        await s.commit()
+    index.refuses = {"mem"}
+    assert (await ui.delete(f"/on/api/sources/{ids['document']}")).status_code == 503
+    assert await _shown(ui, ids["document"]) == ("processing", "")
 
 
 @pytest.mark.parametrize("refuses", ["seg", "mem"])
@@ -135,6 +185,45 @@ async def test_a_delete_gives_up_at_the_first_index_that_fails(ui, ids, index):
     index.refuses = {"seg", "mem"}
     await ui.delete("/on/api/sources/{document}".format(**ids))
     assert index.asked == ["seg"]
+
+
+@pytest.fixture
+async def many(db, ids) -> list[str]:
+    async with db() as s:
+        project_id = (await s.get(Document, ids["document"])).project_id
+        docs = [Document(id=uuid.uuid4(), project_id=project_id, source_type="pdf", title=f"{uuid.uuid4()}")
+                for _ in range(document_service.DELETES_AT_ONCE * 3)]
+        s.add_all(docs)
+        await s.commit()
+    return [f"/on/api/sources/{d.id}" for d in docs]
+
+
+async def test_a_few_deletes_at_once_and_the_others_wait(ui, index, many):
+    """Each holds a connection to the database until the index has answered. With more than 15
+    of them nobody else got one, and every page of the app waited as well."""
+    held = []
+    index.meanwhile = lambda: held.append(engine.pool.checkedout())
+    answers = await asyncio.gather(*(ui.delete(path) for path in many))
+    assert {a.status_code for a in answers} == {200}
+    assert max(held) == document_service.DELETES_AT_ONCE
+
+
+async def test_those_that_wait_are_told_when_the_index_refuses(ui, db, ids, index, many):
+    """Each would take 10 s to find out for itself."""
+    index.refuses = {"seg", "mem"}
+    answers = await asyncio.gather(*(ui.delete(path) for path in many))
+    assert {a.status_code for a in answers} == {503}
+    assert len(index.asked) == document_service.DELETES_AT_ONCE
+    index.refuses = set()
+    assert (await ui.delete(many[-1])).status_code == 200
+
+
+async def test_nobody_waits_for_a_connection_while_an_account_is_cleaned_up(ids, index):
+    held = []
+    index.meanwhile = lambda: held.append(engine.pool.checkedout())
+    index.refuses = {"seg", "mem"}
+    await delete_user_data(str(ids["user"]))
+    assert set(held) == {0}
 
 
 async def test_a_notebook_whose_documents_stay_needs_no_search(ui, db, ids, search_fails):

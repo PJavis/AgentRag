@@ -355,12 +355,13 @@ export function SourceDetailContent({
     if (confirm(t('sources.deleteSourceConfirm') || t('common.confirm'))) {
       try {
         await sourcesApi.delete(source.id)
-        queryClient.invalidateQueries({ queryKey: ['sources'] })
         toast.success(t('common.success'))
         onClose?.()
       } catch (error) {
         console.error('Failed to delete source:', error)
         toast.error(getApiErrorMessage(error, t, 'sources.failedToDeleteSource'))
+      } finally {
+        queryClient.invalidateQueries({ queryKey: ['sources'] })
       }
     }
   }

@@ -92,10 +92,10 @@ export function useDeleteNotebook() {
       id: string
       deleteExclusiveSources?: boolean
     }) => notebooksApi.delete(id, deleteExclusiveSources),
+    // Also invalidate sources, since some may have been deleted, in part when it was refused
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
-      // Also invalidate sources since some may have been deleted
-      queryClient.invalidateQueries({ queryKey: ['sources'] })
       toast({
         title: t('common.success'),
         description: t('notebooks.deleteSuccess'),

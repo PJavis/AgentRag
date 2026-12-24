@@ -2,10 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useNotebookSources } from './use-sources'
+import { useDeleteNotebook } from './use-notebooks'
+import { useDeleteSource, useNotebookSources } from './use-sources'
 
-const list = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/api/sources', () => ({ sourcesApi: { list } }))
+const { list, remove } = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }))
+vi.mock('@/lib/api/sources', () => ({ sourcesApi: { list, delete: remove } }))
+vi.mock('@/lib/api/notebooks', () => ({ notebooksApi: { delete: remove } }))
 
 const sources = (...states: string[]) => states.map((status, n) => ({ id: String(n), status }))
 const wrapper = ({ children }: { children: ReactNode }) =>
@@ -46,4 +48,19 @@ it('loads the next page after a reload that is under way, not instead of it', as
   void result.current.fetchNextPage() // at the end of the list
   await wait(300)
   expect(result.current.sources.map((s) => s.id)).toEqual(stored.map((s) => s.id))
+})
+
+// A source can have lost some of its passages by then, and the list says so.
+it.each<[string, () => { mutateAsync: (what: never) => Promise<unknown> }, unknown]>([
+  ['a source', useDeleteSource, 's'],
+  ['a notebook and its sources', useDeleteNotebook, { id: 'n', deleteExclusiveSources: true }],
+])('loads the lists again when the delete of %s is refused, too', async (_, useDelete, what) => {
+  const client = new QueryClient()
+  client.setQueryData(['sources', 'all'], {})
+  remove.mockRejectedValue(new Error('refused'))
+  const { result } = renderHook(useDelete, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  await act(() => result.current.mutateAsync(what as never).catch(() => {}))
+  expect(client.getQueryState(['sources', 'all'])!.isInvalidated).toBe(true)
 })

@@ -16,7 +16,7 @@ dựng tốn kém: LLM gateway, vision và domain router. Các service còn lạ
 | `context_assembly_service.py` | `ContextAssemblyService` — lớp mỏng trên `agent.context.ContextAssembler` (dedupe, rerank, trim, reorder). |
 | `security_service.py` | `SecurityService` — kiểm tra câu hỏi đầu vào, lọc kết quả theo `document_title`. |
 | `vision_service.py` | `VisionService` — bọc `ImageParser`. `enabled=False` khi chưa đặt `VISION_PROVIDER`. |
-| `document_service.py` | Xoá một tài liệu khỏi Postgres, Elasticsearch và ổ đĩa. |
+| `document_service.py` | Đổi tên một tài liệu, và xoá nó khỏi Postgres, Elasticsearch và ổ đĩa. Transaction của lệnh xoá mở đến khi Elasticsearch trả lời, nên chỉ `DELETES_AT_ONCE` lệnh chạy cùng lúc. |
 | `answer_cache.py` | Cache câu trả lời cho câu hỏi trùng khớp hoàn toàn (`ANSWER_CACHE_ENABLED`, mặc định tắt). |
 
 ## Public interface

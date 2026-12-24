@@ -75,7 +75,7 @@ parsed content (cache_path hoặc re-parse Excel/MarkItDown/text)
 
 **Consolidation** (`process_consolidation_job`):
 ```
-es_store.get_unconsolidated_entries(group_id)
+es_store.get_unconsolidated_entries(group_id, document_id)
   → embed buffer → mean vector → es_store.search_entries (top-K historical seeds)
   → es_store.get_entries_by_chunk_position (reconstruct context, dedupe buffer)
   → _run_synthesis  (LLM, reuses StructMemService._client/_model)
@@ -155,6 +155,9 @@ Vision (`config.py`):
   `StructMemService.normalize_group_id(source_id)`; retriever cũng normalize source_ids
   khi search. Mọi nơi đọc/ghi entries phải dùng cùng hàm normalize (regex
   `[^a-zA-Z0-9_-]+` → `_`).
+- **`group_id` không đủ để biết entry của ai**: "Bỏng.pdf" và "Băng.pdf" có chung một group. Mỗi
+  entry mang `document_id`; đọc và xoá theo `facts_of(group_ids, document_ids)` trong
+  `elasticsearch_store.py`. Entry ghi trước 2026-12-24 không có id, vẫn được tìm theo group và title.
 - **Vision position monotonicity**: `_flush` đọc `max(Segment.position)` của document
   **một lần** lúc đầu (`base_pos`) rồi gán tăng dần — không chịu được khi có job vision
   khác ghi song song cùng document. Vì vậy mỗi version của document chỉ có một job (job id cố định,

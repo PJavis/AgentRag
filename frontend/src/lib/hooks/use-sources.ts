@@ -104,11 +104,13 @@ export function useDeleteSource() {
 
   return useMutation({
     mutationFn: (id: string) => sourcesApi.delete(id),
-    onSuccess: (_, id) => {
-      // Invalidate ALL sources queries (both general and notebook-specific)
+    onSettled: (_, _error, id) => {
+      // Refused or not: the server may have deleted a part of it, and says so in the list.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // Also invalidate the specific source
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(id) })
+    },
+    onSuccess: () => {
       toast({
         title: t('common.success'),
         description: t('sources.sourceDeletedSuccess'),

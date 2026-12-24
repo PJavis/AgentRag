@@ -121,7 +121,7 @@ export const enUS = {
     invalidPassword: "Invalid password",
     noAnswerGenerated: "No answer could be generated",
     genericError: "An unexpected error occurred",
-    searchIndexDown: "The search index is not responding, so nothing was deleted. Try again in a moment.",
+    searchIndexDown: "The search index is not responding, so the deletion is not complete. Try again in a moment.",
     tooManyRequests: "Too many requests within one minute. Wait a moment and try again.",
   },
   connectionErrors: {

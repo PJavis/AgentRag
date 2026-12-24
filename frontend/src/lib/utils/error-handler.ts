@@ -23,7 +23,7 @@ const ERROR_MAP: Record<string, string> = {
   "Missing authorization header": "apiErrors.unauthorized",
   "No answer generated": "apiErrors.noAnswerGenerated",
   "Rate limit exceeded": "apiErrors.tooManyRequests",
-  "The search index does not answer, so nothing was deleted": "apiErrors.searchIndexDown",
+  "The search index does not answer, so the delete is not complete": "apiErrors.searchIndexDown",
 };
 
 /** What the server gave as the reason. A list of refused fields, "Request failed

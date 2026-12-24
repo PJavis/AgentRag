@@ -121,7 +121,7 @@ export const esES = {
     invalidPassword: "Contraseña inválida",
     noAnswerGenerated: "No se pudo generar una respuesta",
     genericError: "Ocurrió un error inesperado",
-    searchIndexDown: "El índice de búsqueda no responde, así que no se ha eliminado nada. Inténtalo de nuevo en un momento.",
+    searchIndexDown: "El índice de búsqueda no responde, así que la eliminación no se ha completado. Inténtalo de nuevo en un momento.",
     tooManyRequests: "Demasiadas solicitudes en un minuto. Espera un momento e inténtalo de nuevo.",
   },
   connectionErrors: {

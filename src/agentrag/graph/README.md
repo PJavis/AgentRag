@@ -34,6 +34,7 @@ Job dataclasses (input contracts, primitive kwargs):
 class GraphIngestJob:
     document_id: uuid.UUID; folder_path: str; source_id: str
     title: str; parsed_cache_path: str | None = None
+    content_hash: str | None = None       # version của file; file đã đổi → job dừng
 
 @dataclass(frozen=True)
 class ConsolidationJob:

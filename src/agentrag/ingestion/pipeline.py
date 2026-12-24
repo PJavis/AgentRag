@@ -731,6 +731,7 @@ async def ingest_folder(
                         source_id=doc["source_id"],
                         title=doc["title"],
                         parsed_cache_path=parsed_cache_path,
+                        content_hash=doc["content_hash"],
                     )
 
                 if defer and status != "retry" and (want_contextualize or want_raptor):

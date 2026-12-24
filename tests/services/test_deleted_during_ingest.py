@@ -306,7 +306,7 @@ def memory(monkeypatch):
     return _Memory
 
 
-async def _extract_facts(db, document_id, tmp_path) -> list[str]:
+async def _extract_facts(db, document_id, tmp_path, content_hash=None) -> list[str]:
     """Runs the job. Returns the names of the jobs it queued."""
     async with db() as s:
         source_id = await s.scalar(select(Document.source_id).where(Document.id == document_id))
@@ -323,7 +323,7 @@ async def _extract_facts(db, document_id, tmp_path) -> list[str]:
         await delete_document(document_id)
     await graph_jobs.process_graph_job(graph_jobs.GraphIngestJob(
         document_id=document_id, folder_path=str(tmp_path), source_id=source_id, title="benh-an",
-        parsed_cache_path=str(parsed)), arq_pool=_Pool())
+        parsed_cache_path=str(parsed), content_hash=content_hash), arq_pool=_Pool())
     assert not parsed.exists()  # it holds the whole text
     return queued
 
@@ -338,6 +338,28 @@ async def test_facts_of_a_document_deleted_during_the_extraction_are_removed(db,
     _Extractor.meanwhile = lambda: delete_document(indexed)
     assert await _extract_facts(db, indexed, tmp_path) == []
     assert memory.facts == []
+
+
+@pytest.mark.parametrize("changed", ["before the job", "during the extraction", "not at all"])
+async def test_facts_of_an_older_version_of_the_file_are_not_kept(db, indexed, memory, tmp_path, changed):
+    """The old dose stood next to the new one: the job of the new version removes nothing."""
+    async def new_version():
+        async with db() as s:
+            (await s.get(Document, indexed)).content_hash = "new"
+            await s.commit()
+
+    async with db() as s:
+        old = await s.scalar(select(Document.content_hash).where(Document.id == indexed))
+    if changed == "before the job":
+        await new_version()
+    elif changed == "during the extraction":
+        _Extractor.meanwhile = new_version
+    queued = await _extract_facts(db, indexed, tmp_path, content_hash=old)
+    kept = changed == "not at all"
+    assert (len(memory.facts), queued) == ((1, ["consolidate"]) if kept else (0, []))
+    assert _Extractor.asked == (0 if changed == "before the job" else 1)
+    async with db() as s:
+        assert ((await s.get(Document, indexed)).graph_status == "done") is kept
 
 
 async def test_facts_stay_while_another_document_has_the_same_source_id(db, indexed, memory, tmp_path):

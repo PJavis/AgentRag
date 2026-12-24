@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import exists, or_, update
+from sqlalchemy import exists, or_, select, update
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -37,6 +37,7 @@ class GraphIngestJob:
     source_id: str
     title: str
     parsed_cache_path: str | None = None
+    content_hash: str | None = None  # the version of the file this is about
 
 
 async def _get_structmem_service() -> StructMemService:
@@ -52,6 +53,14 @@ def _remove_parsed_copy(path: Path | None) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+async def _file_changed(job: GraphIngestJob) -> bool:
+    """A newer version of the file was ingested. It has a job of its own, which would
+    leave the facts of this one where they are: the old dose next to the new one."""
+    async with AsyncSessionLocal() as session:
+        current = await session.scalar(select(Document.content_hash).where(Document.id == job.document_id))
+    return job.content_hash not in (None, current)
 
 
 async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
@@ -75,7 +84,7 @@ async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
 async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = None) -> None:
     # Set by pipeline.py: the whole text of the document.
     cache_path = Path(job.parsed_cache_path) if job.parsed_cache_path else None
-    if await purge_if_deleted(job.document_id, job.title, job.source_id):
+    if await purge_if_deleted(job.document_id, job.title, job.source_id) or await _file_changed(job):
         _remove_parsed_copy(cache_path)
         return
 
@@ -149,6 +158,9 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             document_ref=str(job.document_id),
             progress_callback=on_progress,
         )
+        if await _file_changed(job):
+            _remove_parsed_copy(cache_path)
+            return
         group_id = StructMemService.normalize_group_id(job.source_id)
         index_stats = await index_structmem_views(
             es_store=es_store,

@@ -235,6 +235,28 @@ async def _pictures_waiting(document_id: Any, content_hash: str) -> bool:
         return False
 
 
+async def _report_failure(report: dict[str, Any], reason: str) -> None:
+    """Say why, in the report and on the document if the file came that far."""
+    report["status"], report["skip_reason"] = "failed", reason
+    if "document_id" not in report:
+        return
+    if await purge_if_deleted(report["document_id"], report["title"], report["source_id"]):
+        report["status"] = "deleted"
+        return
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Document)
+            .where(Document.id == report["document_id"])
+            .values(
+                graph_synced=False,
+                graph_status="failed",
+                graph_last_error=reason[:8000],
+                graph_failed_chunks=report.get("graph_chunks", 0),
+            )
+        )
+        await session.commit()
+
+
 async def ingest_folder(
     folder_path: str,
     graph_ingest_mode: Literal["sync", "async"] | None = None,
@@ -307,19 +329,16 @@ async def ingest_folder(
     if mode == "sync":
         structmem_service = StructMemService()
 
-    ingested_count = 0
-    doc_reports: list[dict[str, Any]] = []
-    totals_ms: dict[str, float] = {}
-
-    async with AsyncSessionLocal() as session:
-        for doc in documents:
-            doc["title"] = await _kept_title(session, doc) or doc["title"]
+    async def ingest_file(doc: dict[str, Any], report: dict[str, Any]) -> None:
+        """Read, store and index one file. `report` is filled on the way: when this
+        raises, it tells how far the file came."""
+        if "error" in doc:
+            raise doc["error"]
+        async with AsyncSessionLocal() as session:
+            doc["title"] = report["title"] = await _kept_title(session, doc) or doc["title"]
             file_path = doc["file_path"]
-            report: dict[str, Any] = {
-                "source_id": doc["source_id"],
-                "title": doc["title"],
-            }
             timings: dict[str, float] = {}
+            report["timings_ms"] = timings
             _pdf_images: list[dict] = []
 
             if skip_content_duplicates:
@@ -330,8 +349,7 @@ async def ingest_folder(
                     report["document_id"] = dup_of
                     logger.info("ingest: %r has the same content as document %s; skipped",
                                 doc["source_id"], dup_of)
-                    doc_reports.append(report)
-                    continue
+                    return
 
             unchanged = await pg_store.unchanged_document(session, doc, _pictures_waiting)
             if unchanged:
@@ -341,8 +359,7 @@ async def ingest_folder(
                     "This file is indexed already. New chunk, context or embedding settings "
                     "reach it only after you delete the document and ingest it again."
                 )
-                doc_reports.append(report)
-                continue
+                return
 
             # ── Parse theo source_type ─────────────────────────────────────
             source_type = doc.get("source_type", "markdown")
@@ -353,8 +370,7 @@ async def ingest_folder(
                 if image_parser is None:
                     report["status"] = "skipped"
                     report["skip_reason"] = "VISION_PROVIDER not configured"
-                    doc_reports.append(report)
-                    continue
+                    return
                 parse_result = await image_parser.parse(file_path, doc["source_id"])
                 content = parse_result["parsed_content"]
                 report["pages"] = 1
@@ -469,8 +485,7 @@ async def ingest_folder(
                     "No readable text was found: nothing in this file is at least 80 characters long. "
                     "A scan needs OCR."
                 )
-                doc_reports.append(report)
-                continue
+                return
 
             t0 = time.perf_counter()
             chunks_graph = graph_chunker.chunk(
@@ -538,11 +553,7 @@ async def ingest_folder(
             report["status"] = status
 
             if status == "skipped":
-                report["timings_ms"] = timings
-                for k, v in timings.items():
-                    totals_ms[k] = totals_ms.get(k, 0.0) + v
-                doc_reports.append(report)
-                continue
+                return
 
             if status not in ("retry", "deleted"):
                 t0 = time.perf_counter()
@@ -594,8 +605,7 @@ async def ingest_folder(
             # Deleted while it was read or indexed. The reading also left pictures.
             if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
                 report["status"] = "deleted"
-                doc_reports.append(report)
-                continue
+                return
 
             skip_graph = not settings.STRUCTMEM_ENABLED or (
                 settings.STRUCTMEM_SKIP_SPREADSHEETS and source_type in _EXCEL_SOURCE_TYPES
@@ -645,8 +655,7 @@ async def ingest_folder(
                     )
                     if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
                         report["status"] = "deleted"
-                        doc_reports.append(report)
-                        continue
+                        return
                     timings["structmem_ms"] = (time.perf_counter() - t0) * 1000
                     await session.execute(
                         update(Document)
@@ -769,31 +778,27 @@ async def ingest_folder(
                     )
                     report["vision_status"] = "queued" if queued else "already_queued"
                     report["pdf_images_pending"] = len(_pending_vision_records)
-            except Exception as e:
-                await session.execute(
-                    update(Document)
-                    .where(Document.id == doc_id)
-                    .values(
-                        graph_synced=False,
-                        graph_status="failed",
-                        graph_last_error=str(e)[:8000],
-                        graph_failed_chunks=len(chunks_graph),
-                    )
-                )
-                await session.commit()
+            except Exception:
                 report["graph_status"] = "failed"
-                report["graph_error"] = str(e)
-                report["timings_ms"] = timings
-                for k, v in timings.items():
-                    totals_ms[k] = totals_ms.get(k, 0.0) + v
-                doc_reports.append(report)
-                continue
+                report["graph_chunks"] = len(chunks_graph)
+                raise
 
-            ingested_count += 1
-            report["timings_ms"] = timings
-            for k, v in timings.items():
-                totals_ms[k] = totals_ms.get(k, 0.0) + v
-            doc_reports.append(report)
+    doc_reports: list[dict[str, Any]] = []
+    for doc in documents:
+        report = {"source_id": doc["source_id"], "title": doc["title"]}
+        doc_reports.append(report)
+        try:
+            await ingest_file(doc, report)
+        except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
+            logger.exception("ingest of %r failed", doc["source_id"])
+            await _report_failure(report, str(exc) or type(exc).__name__)
+
+    statuses = [report["status"] for report in doc_reports]
+    failed = statuses.count("failed")
+    totals_ms: dict[str, float] = {}
+    for report in doc_reports:
+        for k, v in report.get("timings_ms", {}).items():
+            totals_ms[k] = totals_ms.get(k, 0.0) + v
 
     # A new corpus generation now exists — publish it so anything caching an
     # answer derived from the old one stops matching. Best-effort: a failure
@@ -807,8 +812,9 @@ async def ingest_folder(
         logger.exception("corpus version bump failed")
 
     return {
-        "status": "success",
-        "ingested": ingested_count,
+        "status": "success" if not failed else "partial" if failed < len(statuses) else "failed",
+        "ingested": statuses.count("ingested"),
+        "failed": failed,
         "total": len(documents),
         "corpus_version": corpus_version,
         "graph_ingest_mode": mode,

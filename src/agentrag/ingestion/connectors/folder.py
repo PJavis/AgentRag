@@ -129,20 +129,20 @@ class FolderConnector:
             if not path.is_file():
                 continue
             file_path = path.resolve()
-            raw_sha = hashlib.sha256(file_path.read_bytes()).hexdigest()
-            content_hash = _document_cache_key(file_path, path.suffix.lower())
-            documents.append(
-                {
-                    "source_id": str(path.relative_to(self.folder_path)),
-                    "title": path.stem,
-                    "file_path": str(file_path),
-                    "content_hash": content_hash,
-                    # Identity of the FILE, independent of parser settings.
-                    # Derived artefacts that do NOT depend on the parse (the
-                    # contextualizer's per-chunk blurb) key on this instead, so
-                    # a parser-flag flip does not discard them.
-                    "source_bytes_sha": raw_sha,
-                    "source_type": SOURCE_TYPE_BY_EXT.get(path.suffix.lower(), "unknown"),
-                }
-            )
+            document = {
+                "source_id": str(path.relative_to(self.folder_path)),
+                "title": path.stem,
+                "file_path": str(file_path),
+                "source_type": SOURCE_TYPE_BY_EXT.get(path.suffix.lower(), "unknown"),
+            }
+            try:
+                # Identity of the FILE, independent of parser settings.
+                # Derived artefacts that do NOT depend on the parse (the
+                # contextualizer's per-chunk blurb) key on this instead, so
+                # a parser-flag flip does not discard them.
+                document["source_bytes_sha"] = hashlib.sha256(file_path.read_bytes()).hexdigest()
+                document["content_hash"] = _document_cache_key(file_path, path.suffix.lower())
+            except OSError as exc:
+                document["error"] = exc  # the ingest reports it and goes on with the next file
+            documents.append(document)
         return documents

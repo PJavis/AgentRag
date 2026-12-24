@@ -15,6 +15,12 @@ def read_text(path: str | Path) -> str:
         mark = file.read(2)
     encoding = "utf-16" if mark in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"
     try:
-        return Path(path).read_text(encoding=encoding)
-    except UnicodeDecodeError as exc:
-        raise ValueError("This text is not saved as UTF-8. Save the file as UTF-8 and upload it again.") from exc
+        text = Path(path).read_text(encoding=encoding)
+        if "\0" not in text:  # UTF-16 without its mark has one beside each plain letter
+            return text
+    except UnicodeDecodeError:
+        pass
+    raise ValueError(
+        "This text file is neither UTF-8 nor UTF-16 with a byte order mark. "
+        "Save it as UTF-8 and add it again."
+    )

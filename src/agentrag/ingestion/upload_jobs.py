@@ -158,8 +158,8 @@ async def run_upload_ingest(
             return None
         doc_id = docs[0].get("document_id")
         segment_count = docs[0].get("segments_indexed") or docs[0].get("chunks")
-        if not doc_id:
-            error_msg = docs[0].get("skip_reason") or "the ingest stored nothing"
+        if not doc_id or docs[0].get("status") == "failed":
+            error_msg = (docs[0].get("skip_reason") or "the ingest stored nothing")[:500]
             return None
         async with AsyncSessionLocal() as session:
             doc = await session.get(Document, uuid.UUID(doc_id))

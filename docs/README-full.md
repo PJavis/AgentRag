@@ -918,7 +918,12 @@ curl http://127.0.0.1:8000/health/providers
 curl -X POST http://127.0.0.1:8000/ingest/folder \
   -H "Content-Type: application/json" \
   -d '{"folder_path": "data/docs", "graph_ingest_mode": "async"}'
+# {"status": "partial", "ingested": 11, "failed": 1, "total": 12, "documents": [
+#   {"source_id": "cu/phac-do.txt", "status": "failed", "skip_reason": "This text file is neither UTF-8 ..."}, ...]}
 ```
+
+Một file không đọc được không dừng cả thư mục, và câu trả lời vẫn là HTTP 200: xem `status`
+(`success` / `partial` / `failed`) và `skip_reason` của từng file. File text phải là UTF-8, hoặc UTF-16 có BOM.
 
 ### `POST /ingest/upload`
 ```bash

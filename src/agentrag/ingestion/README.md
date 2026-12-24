@@ -20,7 +20,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 | `parsers/pdf_parser.py` | `PDFParser` — page-aware (PyMuPDF) + Tesseract/vision OCR escalation; page markers; `extract_images()` |
 | `parsers/markitdown_parser.py` | `MarkItDownParser` — DOCX/PPTX/HTML → Markdown (không có page info) |
 | `parsers/excel_parser.py` | `ExcelParser` — XLSX/XLS/CSV → markdown table hoặc CSV-for-SQL |
-| `parsers/text_file.py` | `read_text()` — TXT/MD/CSV ở UTF-8 hoặc UTF-16 (Notepad, Excel) |
+| `parsers/text_file.py` | `read_text()` — .md/.txt/.csv: UTF-8 (có hoặc không BOM), UTF-16 có BOM; encoding khác → lỗi, không đoán |
 | `parsers/image_parser.py` | `ImageParser` — mô tả ảnh qua Vision LLM (standalone + PDF-extracted) |
 | `parsers/audio_parser.py` | `AudioParser` — Whisper transcription (faster-whisper / OpenAI) với timestamp markers |
 | `chunkers/hybrid_chunker.py` | `HybridChunker` — split theo heading/paragraph/token; strip page markers → `page_start/page_end` |
@@ -35,7 +35,9 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 - **`ingest_folder(folder_path, graph_ingest_mode=None, user_id=None) -> dict`**
   (`pipeline.py`) — hàm chính. Gọi trực tiếp (không qua ServiceContainer). Upstream:
   `adapter/routers/sources.py` (background task sau upload) và `eval/freshness.py`.
-  Trả về report `{status, ingested, total, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
+  Trả về report `{status, ingested, failed, total, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
+  Một file lỗi không dừng cả thư mục: file đó có `status="failed"` + `skip_reason`, các file sau vẫn
+  chạy. `status` chung = `success` | `partial` (có file lỗi) | `failed` (mọi file đều lỗi).
 - **`ElasticsearchStore`** (`stores/elasticsearch_store.py`) — KHÔNG chỉ dùng khi
   ingest. Đây là search backend cho retrieval: `sparse_search` / `dense_search` /
   `hybrid_search` (RRF fuse), `visual_search` (kNN trên `image_embedding`),
@@ -64,7 +66,7 @@ ingest_folder(folder_path, graph_ingest_mode)
       word   → MarkItDownParser.parse()
       excel/csv → ExcelParser.parse(mode=EXCEL_INGEST_MODE)
       audio  → AudioParser.parse()            (Whisper)
-      markdown → text_file.read_text()
+      markdown → text_file.read_text()        (.md, .txt)
     ── HybridChunker (search: SEARCH_CHUNK_*) → chunk < 80 chars gộp vào chunk sau (PDF: drop) ──
     ── HybridChunker (graph: STRUCTMEM_CHUNK_*) → chunks_graph (cho StructMem) ──
     ── [TAGGING_ENABLED]            SectionTagger.tag_chunk  → system/specialty/canonical

@@ -181,7 +181,7 @@ async def _turn(places: asyncio.Semaphore | None, document_id: str | None) -> As
     """Wait for one of the places. That can take longer than INTERRUPTED_AFTER, so the row
     is touched meanwhile; a lock would cost a connection for every upload that waits."""
     async def _touch() -> None:
-        while True:
+        while waiting:
             await asyncio.sleep(INTERRUPTED_AFTER.total_seconds() / 3)
             try:
                 async with AsyncSessionLocal() as session:
@@ -195,10 +195,12 @@ async def _turn(places: asyncio.Semaphore | None, document_id: str | None) -> As
     if places is None:
         yield
         return
+    waiting = True
     touching = asyncio.create_task(_touch())
     try:
         await places.acquire()
     finally:
+        waiting = False  # the database driver can turn the cancel into an error of its own
         touching.cancel()
     try:
         yield

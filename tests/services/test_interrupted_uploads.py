@@ -234,6 +234,32 @@ async def test_an_upload_that_waits_for_its_turn_is_left_alone(db, ingest, queue
     assert not places.locked()  # the place is free for the next one
 
 
+async def test_the_sign_that_an_upload_waits_ends_with_the_waiting(monkeypatch):
+    """The database driver can turn a cancel into an error of its own. The sign went on then, and
+    this upload was never found when its ingest was cut off later."""
+    class _Database:
+        async def __aenter__(self):
+            touches.append(1)
+            if len(touches) == 3:
+                raise asyncio.CancelledError  # so that a failure of this test ends
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                raise ConnectionError("connection was closed in the middle of operation") from None
+
+        async def __aexit__(self, *_exc):
+            pass
+
+    touches = []
+    monkeypatch.setattr(upload_jobs, "AsyncSessionLocal", _Database)
+    monkeypatch.setattr(upload_jobs, "INTERRUPTED_AFTER", timedelta(seconds=0.03))
+    places = asyncio.Semaphore(0)
+    asyncio.get_running_loop().call_later(0.03, places.release)  # while the first touch is under way
+    async with upload_jobs._turn(places, str(uuid.uuid4())):
+        await asyncio.sleep(0.2)
+    assert len(touches) == 1
+
+
 async def test_the_api_looks_for_them_as_long_as_it_runs(monkeypatch):
     """What a restart has cut off is not ten minutes old at that moment, and there may be
     no worker to look later. The api starts without waiting for it and in spite of it."""

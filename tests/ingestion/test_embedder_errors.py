@@ -22,6 +22,7 @@ async def test_a_server_that_is_away_is_named_without_its_password():
 @pytest.mark.parametrize("provider", [OpenAIEmbeddingProvider, hf_inference_embedder.HFInferenceEmbeddingProvider])
 async def test_a_server_that_takes_the_request_and_never_answers_is_given_up(monkeypatch, provider):
     """The worker has few job slots, and one of them was held for half an hour, or for ever."""
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)  # of tests/conftest.py
     async def _silent(_reader, writer):
         await asyncio.sleep(3)
         writer.close()

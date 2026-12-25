@@ -261,12 +261,12 @@ export function AddSourceDialog({
         setProcessingStatus({ message: t('sources.processingFiles') })
         const results = await submitBatch(run)
 
-        // Show summary toast. Which files failed has to be read: it stays until it is closed.
+        // Show summary toast. Which files failed takes a while to read.
         const failed = results.failed.length
         const which = {
           description: results.failed.join('\n'),
           classNames: { description: 'whitespace-pre-line wrap-anywhere max-h-60 overflow-y-auto' },
-          duration: Infinity,
+          duration: 30_000,
           closeButton: true,
         }
         if (failed === 0) {

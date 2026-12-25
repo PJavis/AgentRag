@@ -12,6 +12,10 @@ from redis.asyncio import ConnectionPool
 from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
+#: How long the queue keeps a job that nobody has run. arq drops it after a day: the computer
+#: was off over a weekend, and the pictures of a scan were never described.
+JOBS_ARE_KEPT_MS = 30 * 24 * 3600 * 1000
+
 _pool: ArqRedis | None = None
 
 
@@ -22,6 +26,7 @@ async def init_pool(redis_url: str) -> ArqRedis:
     await (await create_pool(RedisSettings.from_dsn(redis_url))).aclose()
     limits = {name: value for name, value in REDIS_OPTIONS.items() if name != "decode_responses"}
     _pool = ArqRedis.from_pool(ConnectionPool.from_url(redis_url, **limits))
+    _pool.expires_extra_ms = JOBS_ARE_KEPT_MS
     return _pool
 
 

@@ -330,3 +330,28 @@ async def test_new_layout_ingests_the_staging_root(monkeypatch, tmp_path):
     assert seen["source_ids"] == [f"{doc_id}/a.pdf"]
     assert seen["titles"] == ["a"]  # the title shown to the user is unchanged
     assert not stage.exists()  # the whole staging dir is cleaned, not just the doc dir
+
+
+async def test_facts_and_waiting_jobs_outlast_restarts_and_a_long_pause(monkeypatch):
+    """After a second restart of the worker the queue gave the facts of a document up, and after
+    a day every job that still waited. The source was "enriching" for ever, and Retry is only
+    there for a failed one."""
+    from arq.worker import create_worker
+
+    import src.agentrag.worker.pool as pool_mod
+    from src.agentrag.worker.settings import WorkerSettings
+
+    worker = create_worker(WorkerSettings, handle_signals=False, redis_pool=object())
+    assert worker.functions["graph_ingest"].max_tries == 10
+
+    async def create_pool(_redis):
+        return SimpleNamespace(aclose=nothing)
+
+    async def nothing():
+        pass
+
+    monkeypatch.setattr(pool_mod, "create_pool", create_pool)
+    monkeypatch.setattr(pool_mod, "_pool", None)
+    of_the_api = await pool_mod.init_pool("redis://127.0.0.1:1/0")
+    a_month = 30 * 24 * 3600 * 1000
+    assert (worker.expires_extra_ms, of_the_api.expires_extra_ms) == (a_month, a_month)

@@ -26,7 +26,7 @@ from src.agentrag.worker.functions import (
     upload_ingest,
     vision_extract,
 )
-from src.agentrag.worker.pool import set_pool
+from src.agentrag.worker.pool import JOBS_ARE_KEPT_MS, set_pool
 
 log_lines()
 logging.getLogger("arq").propagate = False  # the arq command gives it a handler of its own
@@ -53,9 +53,10 @@ async def _on_startup(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = [
-        graph_ingest, consolidate, chat_memory, upload_ingest, enrich_segments,
+        consolidate, chat_memory, upload_ingest, enrich_segments,
         # Each run goes on where the last one stopped, so a long scan may take several, and a
         # few restarts of the worker as well.
+        func(graph_ingest, max_tries=10),
         func(vision_extract, max_tries=10),
     ]
     cron_jobs = [cron(interrupted_uploads, minute=set(range(0, 60, 10)))]
@@ -77,3 +78,4 @@ class WorkerSettings:
     # A job that the worker did not finish, because it was stopped or killed, is run once more.
     # One that fails is not.
     max_tries = 2
+    expires_extra_ms = JOBS_ARE_KEPT_MS

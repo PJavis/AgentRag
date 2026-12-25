@@ -26,7 +26,7 @@ tương thích open-notebook.
 - **Semantic hybrid retrieval** — BM25 + kNN + RRF + StructMem KG, rerank
   cross-encoder, abstain-on-thin-context khi thiếu căn cứ.
 - **Domain partition** — KB chia theo `hệ cơ quan × chuyên khoa` (15×14), shared
-  ontology + `pg_trgm` fuzzy + `DomainRouter` SLM.
+  ontology + `pg_trgm` fuzzy, bộ lọc "Lĩnh vực" trong khung chat.
 - **StructMem** — bộ nhớ tri thức (factual + relational + synthesis) cho document
   và hội thoại, thay sliding-window.
 - **Page-aware citations · Vision LLM · Mindmap & Summary** —
@@ -73,7 +73,7 @@ make dev            # api + worker + frontend (Ctrl+C dừng tất cả)
 | http://localhost:8000/admin | Admin reasoning panel |
 
 Day-to-day: `make up-bg` (chạy nền) · `make logs` · `make stop`.
-Verify: `make health` · `make test`. Toàn bộ target: `make help`.
+Verify: `AGENTRAG_API_TOKEN=<token> make health` · `make test`. Toàn bộ target: `make help`.
 Chi tiết cài đặt / production / `.env` / troubleshooting → [`docs/README-full.md`](./docs/README-full.md).
 
 ## Cấu trúc thư mục
@@ -95,10 +95,10 @@ interface · data flow · config · gotchas):
 | Module | Mô tả |
 |---|---|
 | [agent](./src/agentrag/agent/README.md) | LangGraph semantic loop (classify→plan→retrieve→answer→critique) |
-| [retrieval](./src/agentrag/retrieval/README.md) | hybrid BM25+kNN+RRF + rerank + RAPTOR + semantic cache |
+| [retrieval](./src/agentrag/retrieval/README.md) | hybrid BM25+kNN+RRF + rerank + RAPTOR |
 | [ingestion](./src/agentrag/ingestion/README.md) | parse→chunk→[contextualize]→embed→index + RAPTOR |
 | [graph](./src/agentrag/graph/README.md) | StructMem extraction + consolidation + vision jobs |
-| [services](./src/agentrag/services/README.md) | ServiceContainer DI + LLM/embedding/retrieval facades |
+| [services](./src/agentrag/services/README.md) | ServiceContainer DI + LLM gateway + knowledge service |
 | [ontology](./src/agentrag/ontology/README.md) | medical taxonomy + TermResolver |
 | [orchestration](./src/agentrag/orchestration/README.md) | DomainRouter (system/specialty routing) |
 | [chat](./src/agentrag/chat/README.md) | conversation persistence + chat StructMem |

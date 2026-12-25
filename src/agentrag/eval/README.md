@@ -28,8 +28,6 @@ Tất cả truy cập là **direct import theo submodule** (không qua `ServiceC
 - `refusal.is_abstention(answer, citations) -> bool`, `refusal.is_hallucination(answer) -> bool`, `refusal.classify_refusal(answer, citations) -> str` — phân loại phản hồi out-of-corpus; dùng `agent.service._has_uncertainty` nội bộ.
 - `refusal.group_contexts(contexts, group_size) -> list[str]` — gộp danh sách gold contexts thành docs nhiều đoạn cho ingest; `group_size <= 0` giữ nguyên hành vi cũ.
 
-Mọi report dataclass có `.as_dict()` để serialize ra JSON.
-
 ## Data flow
 **Callers (scripts/eval/):**
 - `run_benchmark.py` → `load_suite` (benchmark_datasets) + `build_judge`/`score_cases`/`CaseInput`/`METRIC_TARGETS` (deepeval) + `extract_context_texts` (ragas) + `run_freshness_check` (freshness) + `group_contexts` (refusal) = 9-metric benchmark. Cũng gọi `health.providers.collect_provider_health` làm preflight kiểm tra env trước khi chạy.

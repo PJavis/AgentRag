@@ -37,7 +37,7 @@ quote in the trace.
 ## What IS verified working (2026-07-18)
 - Tracing: a chat turn produces one Langfuse trace with the time and tokens of each model
   call; the turns of a chat share a session. The text honours `OBSERVABILITY_CAPTURE_CONTENT`.
-- Feedback: `POST /on/api/feedback {turn_id, rating:+1}` (and `score_trace(...)`)
+- Feedback: `POST /on/api/chat/feedback {turn_id, rating:+1}` (and `score_trace(...)`)
   attach a `user_feedback` NUMERIC score to the turn's trace.
 - Graceful degradation: with the `langfuse` container stopped, a chat turn still
   succeeds — every `langfuse_client` call is best-effort. Locked by

@@ -4,7 +4,7 @@ from __future__ import annotations
 FastMCP app — expose AgentRag tools via MCP protocol.
 
 Mounted at /mcp in the FastAPI app (streamable HTTP transport).
-MCP clients (e.g. Claude Desktop) connect to: http://host/mcp/
+MCP clients (e.g. Claude Desktop) connect to: http://host:8000/mcp/mcp
 
 Tools:
   - search:            hybrid retrieval (BM25 + dense + graph)

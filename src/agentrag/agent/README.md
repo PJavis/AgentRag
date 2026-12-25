@@ -130,7 +130,7 @@ chỉ áp lên **bản prompt**, packed_context trả về vẫn giữ relevance
 | `AGENT_TOTAL_TIMEOUT_S` | `90` | Giới hạn cả lượt, cả hai luồng |
 | `DEEPSEEK_NO_THINKING_TASKS` | `""` | Các task DeepSeek trả lời không "thinking". Mặc định của DeepSeek là có: chữ đầu tiên đến muộn và `AGENT_TEMPERATURE` không có tác dụng |
 | `AGENT_MAX_STEPS` | `2` | 2 = chỉ bootstrap search, không gọi decide; mỗi +1 thêm một vòng decide→tool (~3 s). Xem `config.py` cho A/B 2026-11-28 |
-| `AGENT_TOOL_TOP_K` | `5` | top_k mặc định khi LLM không chỉ định |
+| `AGENT_TOOL_TOP_K` | `30` | top_k mặc định khi LLM không chỉ định |
 | `AGENT_MAX_CONTEXT_CHUNKS` | `8` | Chunk-count cap (chỉ dùng khi token budget = 0) |
 | `AGENT_MAX_CONTEXT_TOKENS` | `6000` | Token-aware budget cho packed context (ưu tiên) |
 | `AGENT_MAX_OUTPUT_TOKENS` | `131072` | max_tokens cho mọi `AgentLLM` call |

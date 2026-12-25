@@ -49,15 +49,15 @@ Downstream deps: `src.agentrag.config.settings`, `redis`/`redis.asyncio` (cost);
 | Flag | Default | Effect |
 |------|---------|--------|
 | `LLM_COST_TRACKING_ENABLED` | `False` | Gate cho `record_llm_call`. Off → no-op, ledger trống. |
-| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Backend stream của cost ledger. `None`/unreachable → latch `_VALKEY_DISABLED`, dùng deque in-process. |
+| `REDIS_URL` | `redis://127.0.0.1:6379/0` | Backend stream của cost ledger. `None`/unreachable → dùng deque in-process cho lần gọi đó, lần sau thử lại. |
 
 `activity.py` không đọc settings trực tiếp (chỉ phụ thuộc DB session).
 
 ## Gotchas
 - **Cost tracking default OFF.** `cost_summary` trả rỗng đến khi `LLM_COST_TRACKING_ENABLED=true`. Đây là nguyên nhân thường gặp khi dashboard không có số.
-- **In-process fallback không gộp giữa các worker.** Khi Valkey unreachable, `_VALKEY_DISABLED` latch `True` (không tự retry trong process đó), mỗi worker chỉ thấy deque riêng → dashboard có thể partial. `summary["backend"]` cho biết `"valkey"` hay `"in-process"`.
+- **In-process fallback không gộp giữa các worker.** Trong lúc Valkey unreachable, mỗi worker chỉ thấy deque riêng → dashboard có thể partial. `summary["backend"]` cho biết `"valkey"` hay `"in-process"`.
 - **`reset_ledger` xoá cả hai** (deque + `DELETE` stream key) — destructive, dùng cho dev/test.
 - **USD chỉ là ước lượng.** Pricing hard-code trong `_PRICE_PER_1M`; model lạ fallback về `gemini-2.5-flash`. Token có thể là char-density heuristic (`~4 chars/tok` ASCII, `~1.8` cho VN/CJK) nếu provider không trả `usage`.
 - **Async persist là fire-and-forget** (`loop.create_task`), không await — entry chắc chắn vào deque nhưng việc ghi stream có thể fail im lặng (chỉ `logger.warning`).
 - **`record_event` không phân loại `event_type`** — không có enum/validation; caller tự quy ước string. `event_type` cap `String(32)` trong model.
-- Module **không touch** các tính năng RAG mới 2026-06 (Contextual Retrieval, RAPTOR, CRAG, semantic cache, adaptive routing); không có flag nào của chúng đọc ở đây.
+- Module **không touch** các tính năng RAG mới 2026-06 (Contextual Retrieval, RAPTOR, CRAG); không có flag nào của chúng đọc ở đây.

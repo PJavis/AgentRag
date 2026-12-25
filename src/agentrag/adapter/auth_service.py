@@ -244,7 +244,7 @@ async def authenticate(email: str, password: str) -> User | None:
 
 
 async def make_admin(email: str) -> bool:
-    """Promote an existing account (`agentrag users make-admin`, run by someone
+    """Promote an existing account (`python cli.py users make-admin`, run by someone
     with access to the server). False when there is no such account."""
     async with AsyncSessionLocal() as session:
         user = (await session.execute(

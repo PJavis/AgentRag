@@ -77,7 +77,7 @@ Khi fallback có thể thêm `domain_filter_fallback` / `domain_filter_attempted
 | `RETRIEVAL_MAX_IMAGE_RATIO` | `0.3` | Tỉ lệ tối đa segment ảnh trong top_k (nới 0.7 khi query đòi hình). |
 | `VISUAL_EMBEDDING_ENABLED` | `true` | Bật nhánh multi-vector CLIP visual kNN. |
 | `RAPTOR_SUMMARY_MAX_RATIO` | `0.4` | Tỉ lệ tối đa node summary (`node_level>=1`) trong kết quả. |
-| `DOMAIN_FILTER_ENABLED` | `true` | Nếu `false`, chat không gọi `DomainRouter` nên không có domain filter. |
+| `DOMAIN_FILTER_ENABLED` | `false` | Nếu `true`, chat gọi `DomainRouter` để đoán domain filter. Lĩnh vực người dùng chọn thì luôn được lọc. |
 
 > Module này KHÔNG đọc `CONTEXTUAL_RETRIEVAL_ENABLED` — Contextual Retrieval xảy ra
 > ở ingestion (`ingestion/contextualizer.py`); retrieval chỉ search text đã giàu context.

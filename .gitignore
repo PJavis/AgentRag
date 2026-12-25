@@ -28,3 +28,6 @@ docker-compose.override.yml
 
 # Built by `uv sync` / `pip install -e`
 *.egg-info/
+
+# database dumps
+*.sql

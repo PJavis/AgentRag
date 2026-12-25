@@ -10,7 +10,8 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 
 ## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected 2026-12-24)
 84 findings of an audit, then a review of those changes. What was fixed is in the commit messages of
-these two days. About 18,000 lines of code fewer, 10,000 lines of tests and documentation more.
+these two days. About 17,000 lines of code and interface texts fewer, 10,000 lines of
+tests more.
 
 **When you update a running installation**, in this order. The commands are for Docker; without
 it, run the `python` ones in the project folder with `uv run` in front.
@@ -30,7 +31,11 @@ it, run the `python` ones in the project folder with `uv run` in front.
      `API_URL` sends the browser to another host than `FRONTEND_URL`, only the second way works:
      `<API_URL>/api/auth/google/callback`.
    - New values in `.env.example` do not reach an existing `.env`. Worth copying:
-     `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`.
+     `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`, `DOMAIN_FILTER_ENABLED=false` (the guess of the
+     medical field left out passages that answer the question).
+   - The chat in the web app now ends an answer after `AGENT_TOTAL_TIMEOUT_S`, 90 seconds unless set,
+     with "Hệ thống đang bận, vui lòng thử lại sau giây lát.". If your models are slower, write a
+     higher number, at most 300 behind nginx.
 3. When no document is being processed: `docker compose --profile app up -d --build`, or
    `make docker-deploy` for the published images. The web app and the worker need their new image
    as much as the API. The API container brings the database up to date before it starts. If it
@@ -40,6 +45,13 @@ it, run the `python` ones in the project folder with `uv run` in front.
    - Without Docker: `make migrate`, `npm install` in `frontend/`, then restart API, worker and
      web app. If models were picked in the old settings page, the API stops and prints them. Copy
      them to `.env` and delete `data/model_overrides.json`.
+   - If API and worker stop with "Embedder returns …-dim vectors but index … holds …": an index was
+     left over from an earlier embedding model, and no new fact or no chat was remembered since. Delete
+     the index that the message names (`docs/DEPLOY-RUNBOOK.md`, section 9).
+   - `RETRIEVAL_RERANK_BACKEND=tei`: add `--profile tei-rerank` to `docker compose` commands. The
+     `make docker-…` targets do it by themselves.
+   - The API downloads the reranker (about 2 GB) once more, this time into a volume. Questions can end
+     with "the system is busy" until `docker compose logs api` says that it is ready.
 4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
    containers only when it starts; with the old file, the search page went to the API.
 5. Clean the search index, in this order. Without `--apply` both only list what they would do:
@@ -100,6 +112,8 @@ it, run the `python` ones in the project folder with `uv run` in front.
   does not answer. The rows stay, so that the next try finds them. A source that may have lost some
   of its passages by then has the status `failed`, and says why.
 - With `AUTH_ENABLED=false` the activity routes answer; they were a 401.
+- Behind nginx, `POST /search` and `GET /config/validate` go to the web app, which has pages of these
+  names. Scripts call them on port 8000.
 - An answer that was stopped or broke off is kept with `reasoning_path: "interrupted"`.
 
 **New**
@@ -154,8 +168,27 @@ it, run the `python` ones in the project folder with `uv run` in front.
   facts: deleting one, or a new version of it, took those of the other along. Each fact names its
   document now.
 - Not changed: `.cache/agentrag` keeps what the models wrote about each passage, also of deleted
-  documents. It is never searched. `docker compose exec api find .cache/agentrag -type f -delete`
-  empties it; the next ingest pays for those calls again.
+  documents. It is never searched. This empties it, except for uploads that wait for the worker; the
+  next ingest pays for those calls again:
+  `docker compose exec api find .cache/agentrag -type f -not -path '*/uploads/*' -delete`
+
+**Installing and running it**
+- `docker compose --profile app up` starts on a machine without an NVIDIA card. It also started the
+  reranker container, which needs one, and then the app stayed down.
+- With `AUTH_ALLOW_SIGNUP=false`, signing in with Google opened an account for any Google address.
+- `make health` fails when Postgres, Elasticsearch, Valkey or a model server cannot be reached, and says
+  which. It needs the token of an account.
+- The API loads the reranker when it starts, not inside the first question.
+- `make scaler` stops a worker only when no job waits or runs, and reads `SCALER_*` from `.env`.
+- `make use-preset` changes the vision model and the reranker as well. After a cloud preset, pictures
+  went on being sent to Google.
+- `make api-prod` lets a request take 600 s, as the image does, instead of 30.
+- The image contains the file for counting tokens. Without it, a new container could read no document
+  where the network does not reach `openaipublic.blob.core.windows.net`.
+- `scripts/eval/run_ablation.py` deletes all documents before each run. It never said so, and now it
+  starts only with `--delete-all-documents`.
+- The guides called the search index rebuildable. It is not: `docs/DEPLOY-RUNBOOK.md`, section 8, lists
+  what a backup needs.
 
 **Privacy and limits**
 - Phoenix received the text of every question and passage through the embeddings, also with

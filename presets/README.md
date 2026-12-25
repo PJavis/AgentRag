@@ -18,6 +18,9 @@ make use-preset TIER=3a
 This replaces the keys of the preset in `.env` and keeps every other line, such as passwords and
 API keys. The old file stays next to it as `.env.bak-<time>`.
 
-A preset with another embedding model needs new vectors: delete the search index and ingest the
-documents again. The API refuses to start when the vector size does not match the index, but two
-models with the same size (768: `nomic-embed-text`, `agentrag-embed-v1`) cannot be told apart.
+A preset with another embedding model needs new vectors. Delete the documents in the app while the
+old model still runs, change the preset, then upload them again: an upload of a document that is
+still listed is skipped. When the vector size changes too, also delete the three indexes
+(`ELASTICSEARCH_INDEX_NAME`, `STRUCTMEM_INDEX`, `CHAT_MEMORY_INDEX`) before the API starts again; it
+refuses to start and names those that do not fit. Two models with the same size (768:
+`nomic-embed-text`, `agentrag-embed-v1`) cannot be told apart.

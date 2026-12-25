@@ -27,3 +27,4 @@ data/eval/
 data/docs/
 data/benchmarks/
 data/model_overrides.json
+*.sql

@@ -133,7 +133,7 @@ Read directly by this module (real names from `src/agentrag/config.py`):
 | `UPLOAD_MAX_BYTES` | `100 MB` | upload size cap |
 | `UPLOAD_DEDUPE_BY_HASH` | `True` | content-hash dedupe on upload |
 | `PUBLIC_BASE_URL` | (opt) | absolute URL for chat-uploaded images |
-| `DOMAIN_FILTER_ENABLED` | `True` | auto domain routing in chat |
+| `DOMAIN_FILTER_ENABLED` | `False` | auto domain routing in chat; a field that the user picks is always a filter |
 | `STRUCTMEM_ENABLED` | `True` | picks `hybrid_kg` vs `hybrid` in `_direct_rag` |
 | `RETRIEVAL_RERANK_ENABLED` | `False` | rerank toggle passed to retriever |
 | `AGENT_MAX_CONTEXT_CHUNKS` | `8` | context cap in `_direct_rag` |
@@ -160,9 +160,8 @@ the orchestrator described:
 ## Gotchas
 - **Mount-prefix paths in middleware.** Because the sub-app is mounted at `/on`,
   `request.url.path` seen by the middlewares is `/on/api/config`, not
-  `/api/config`. `auth._is_public()` matches by prefix **and** suffix **and**
-  mid-path component to stay robust to the mount point. New public endpoints
-  must be added to `_PUBLIC_PREFIXES`.
+  `/api/config`. `auth._is_public()` takes `/on` off and then compares whole path
+  components from the start. New public endpoints must be added to `_PUBLIC_PREFIXES`.
 - **Middleware order is inverted.** Starlette runs later-added middleware first;
   `app.py` adds RateLimit **before** Auth so that Auth runs first and RateLimit
   can key on the resolved per-user identity. Don't reorder.

@@ -16,9 +16,11 @@ Your home GPU: **RTX 5060 Ti 16 GB** (the embedding/reranker/KTO/ORPO trains fit
 RETRIEVAL_RERANK_BACKEND=local_cross_encoder
 RETRIEVAL_RERANK_MODEL=BAAI/bge-reranker-v2-m3         # cached, free, GPU
 
-# LLM — committed default is self-hosted: Ollama llama3.2:3b orchestration + DeepSeek
-# for plan/answer.  Needs DEEPSEEK_API_KEY + `ollama pull llama3.2:3b`.
+# LLM — .env.example asks Ollama (qwen2.5:14b-instruct) for everything. With this line the
+# map LLM_TASK_MODEL_MAP decides per task: llama3.2:3b prepares, DeepSeek plans and answers.
+# Needs DEEPSEEK_API_KEY + `ollama pull llama3.2:3b`.
 # Cloud alternative: GEMINI_API_KEY + swap LLM_TASK_MODEL_MAP to the gemini-2.5-* line.
+LLM_ROUTING_ENABLED=true
 
 # Embeddings — live config serves the fine-tuned e5 (retrieval gate: recall@10 +0.21)
 # via TEI on :8080 (`make serve-embed`; 768-dim, --pooling=mean). Fresh-deploy fallback:
@@ -35,16 +37,19 @@ OBSERVABILITY_CAPTURE_CONTENT=false
 ## 1. Bring up the app
 
 ```bash
-cp .env.example .env && $EDITOR .env          # keys + the §0 gotchas
-make docker-up                                 # postgres + elasticsearch + valkey + reranker
+make env && $EDITOR .env                       # .env and frontend/.env.local; keys + the §0 gotchas
+make docker-up                                 # postgres + elasticsearch + valkey
+make uv-sync frontend-install                  # Python and web packages
 docker compose --profile local-llm up -d ollama  # or an Ollama already running on this machine
 ollama pull llama3.2:3b                         # orchestration (skip if cloud LLM)
 ollama pull nomic-embed-text                    # default embeddings
 make migrate                                    # alembic upgrade head (incl. adapter_chat_feedback)
 make seed-ontology                              # REQUIRED — ontology resolver + section tagger
-make health
 make up-bg                                      # api + worker + frontend (or `make dev`)
 ```
+
+Sign up at http://localhost:3000, then `AGENTRAG_API_TOKEN=<token> make health` says what the API
+cannot reach (`DEPLOY-RUNBOOK.md` §3 shows how to get the token).
 
 | URL | What |
 |---|---|

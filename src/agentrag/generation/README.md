@@ -11,7 +11,7 @@ trên prompt. Đây là các "one-shot generators" cho UI (notebook summary, min
 | File | Responsibility |
 |---|---|
 | `summary_service.py` | `SummaryService` — 3 đường sinh tóm tắt: per-section template (`generate`), quick-review 1-call (`_quick_review`), và map-reduce toàn văn (`generate_full` / `iter_sections`). |
-| `mindmap_service.py` | `MindmapService` — sinh Mermaid mindmap + concept list, cache Valkey/Redis TTL 24h, có `invalidate()`. |
+| `mindmap_service.py` | `MindmapService` — sinh Mermaid mindmap + concept list, cache Valkey/Redis TTL 24h. |
 | `__init__.py` | Rỗng (không re-export — caller import trực tiếp module path). |
 
 ## Public interface
@@ -48,7 +48,6 @@ nào khác biệt theo style trừ `quick_review`.
 ```python
 async def generate(document_title: str, focus_topic: str | None = None,
                    max_depth: int = 3) -> dict   # {mermaid, concepts[], cached}
-async def invalidate(document_title: str) -> None  # xóa mọi cache key của document
 ```
 
 ### REST endpoints (`main.py`, không phải router trong `adapter/routers/`)
@@ -57,18 +56,18 @@ async def invalidate(document_title: str) -> None  # xóa mọi cache key của 
 | `POST /generate/mindmap` | `MindmapService().generate(document_title, focus_topic, max_depth)` |
 | `POST /generate/summary` | `SummaryService().generate(document_title, style)` — `style` validate ∈ {study_note, clinical, quick_review} |
 
-`POST /metrics` cũng ở `main.py` (LLM cost) nhưng không thuộc module này.
+`GET /metrics` cũng ở `main.py` (LLM cost) nhưng không thuộc module này.
 
 ## Data flow
 
 **Mindmap** (`main.py /generate/mindmap` → `MindmapService.generate`):
 ```
 generate(title, focus_topic, max_depth)
-  → cache_get (Valkey, key=sha256("title|focus|depth"))  ── hit → return {...,"cached":true}
+  → cache_get (Valkey, key=sha256("corpus version|title|focus|depth"))  ── hit → return {...,"cached":true}
   → ElasticsearchStore.sparse_search(query=focus_topic|title, top_k=30, document_title=title)
   → _build_context: 30 chunks, content cắt 600 ký tự, kèm section_path
   → LLMGateway.json_response(task="mindmap")  → {mermaid, concepts}
-  → cache_set (key + thêm vào doc-index set để invalidate)  → return
+  → cache_set  → return
 ```
 Document rỗng (không chunk) → trả mermaid stub `mindmap\n  root((Title))\n    Không tìm thấy nội dung`.
 
@@ -113,12 +112,9 @@ map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1
 | `LLM_ROUTING_ENABLED` + `LLM_TASK_MODEL_MAP` | Quyết định model cho task `"mindmap"` / `"summary"` / `"answer"` qua `LLMGateway._resolve_client(task)`. Map riêng cho từng task nếu muốn (vd batch dùng flash). |
 
 ## Gotchas
-- **Mindmap cache giờ là Valkey/Redis, không còn in-process dict** (README cũ sai). Survive restart,
-  share giữa worker. Cache key = `sha256("title|focus|max_depth")`; mỗi document có thêm một
-  Redis SET index (`_doc_index_key`) gom mọi cache key của nó để `invalidate()` xóa sạch.
-  **Phải gọi `MindmapService().invalidate(title)` sau khi re-ingest** nếu không UI thấy mindmap cũ tới 24h.
-- **Redis lỗi → tự disable cache, không crash**: `RedisError` set `_valkey_disabled=True` (class-level)
-  và mọi call sau đó bỏ qua cache cho tới khi process restart.
+- **Mindmap cache nằm trong Valkey/Redis**, dùng chung giữa các process. Key có corpus version
+  (`common/corpus_version.py`), nên sau khi tài liệu được thêm, xoá hay đọc lại thì không cần gọi gì.
+- **Redis lỗi → bỏ qua cache cho lần gọi đó**, ghi một dòng warning; lần sau thử lại.
 - **`task="answer"` trong `_summarize_batch` là cố ý, không phải bug.** Map-reduce phát hàng chục call
   song song nên dùng model nhanh; nếu route batch sang pro model sẽ chậm/đắt. Overview + per-section
   vẫn dùng `task="summary"`.

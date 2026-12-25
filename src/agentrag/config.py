@@ -238,7 +238,7 @@ class Settings(BaseSettings):
     # Vision LLM — for describing images extracted from PDFs and standalone image files.
     # If VISION_PROVIDER is None, image extraction is skipped (text-only ingestion).
     VISION_PROVIDER: Literal["openai", "gemini", "ollama"] | None = None
-    VISION_MODEL: str | None = None          # e.g. gpt-4o | gemini-1.5-flash | llava:13b
+    VISION_MODEL: str | None = None          # e.g. gpt-4o | gemini-2.5-flash | llava:13b
     VISION_BASE_URL: str | None = None
     IMAGE_STORAGE_DIR: str = "data/images"
     # Persist original uploaded bytes (PDF/DOCX/XLSX/MD) so users can re-download
@@ -330,9 +330,6 @@ class Settings(BaseSettings):
     #: and blocks the far better vision path. A correctly-read scanned A4
     #: medical page yields ~1500-2000 chars.
     PDF_OCR_VISION_THRESHOLD: int = 250
-    # PDF parser backend escalation when PyMuPDF text-layer is thin:
-    #   hybrid (default) → Tesseract → vision LLM
-    PDF_PARSER_BACKEND: str = "hybrid"
     # Lost-in-the-middle: reorder packed chunks so the top-ranked entries sit
     # at the start AND end of the prompt, weaker middle. Set false for plain
     # rank-order packing.
@@ -417,9 +414,6 @@ class Settings(BaseSettings):
     #: every entry rather than leaving answers that cite deleted segments.
     ANSWER_CACHE_ENABLED: bool = False
     ANSWER_CACHE_TTL_SECONDS: int = 86400
-
-    # Observability (ADR 0001 Phase B)
-    OBSERVABILITY_TRACE_ENABLED: bool = True
 
     # ── Langfuse LLM tracing ───────────────────────────────────────────────────
     # When enabled, every LLM call (agent / vision / reranker) is traced via the

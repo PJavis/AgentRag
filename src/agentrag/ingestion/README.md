@@ -115,7 +115,6 @@ ra citation. ES lưu cả `content` và `context_text`; `sparse_search` boost
 | `STRUCTMEM_CACHE_DIR` | `.cache/agentrag/extract` | Cache parsed text cho ARQ worker (`/parsed/`) |
 | `ELASTICSEARCH_INDEX_NAME` | `agentrag_segments` | Index segment retrieval |
 | **PDF / OCR** | | |
-| `PDF_PARSER_BACKEND` | `hybrid` | `hybrid`=PyMuPDF→Tesseract→vision (escalation). (Lưu ý gotcha) |
 | `PDF_OCR_VISION_FALLBACK` | `True` | Cho phép gửi page ảnh qua VISION_PROVIDER khi text-layer mỏng |
 | **Vision images** | | |
 | `VISION_PROVIDER` / `VISION_MODEL` | `None` | `None`=bỏ qua image parsing hoàn toàn |
@@ -164,9 +163,8 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   `VISUAL_EMBEDDING_ENABLED`.
 
 ## Gotchas
-- **`PDF_PARSER_BACKEND` = `hybrid` (PyMuPDF → Tesseract → vision escalation).** Mọi PDF
-  luôn route qua `PDFParser` (pipeline `_PYMUPDF_SOURCE_TYPES = {"pdf"}` cố định);
-  `PDFParser` đọc config cho escalation nội bộ `hybrid` (mặc định, khuyến nghị).
+- **Mọi PDF đi qua `PDFParser`**: PyMuPDF trước, trang nào quá ít chữ thì Tesseract, rồi vision LLM
+  (`PDF_OCR_*`).
 - **Page markers `\x00P{N}\x00`** là ký tự null không in được, embed trong full text.
   `HybridChunker._resolve_page_numbers` strip chúng + gán `page_start/page_end` rồi
   **recompute `content_hash`**. Đừng dedupe/so hash trước khi qua chunker.

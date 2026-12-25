@@ -73,7 +73,7 @@ Read from `src/agentrag/config.py` (`settings.*`):
 |---|---|---|
 | `DOMAIN_ROUTER_CONFIDENCE_THRESHOLD` | `0.7` | At/above this confidence, collapse to the single top-1 system. |
 | `DOMAIN_ROUTER_TOP_K` | `3` | Max systems (when below threshold) and max specialties returned. |
-| `DOMAIN_FILTER_ENABLED` | `True` | Gates whether `chat.py` invokes routing at all. Read by the caller, **not** by `DomainRouter` itself. |
+| `DOMAIN_FILTER_ENABLED` | `False` | Gates whether `chat.py` invokes routing at all. Read by the caller, **not** by `DomainRouter` itself. |
 
 Routing model selection is governed indirectly by `LLM_ROUTING_ENABLED` +
 `LLM_TASK_MODEL_MAP` via the `task="domain_router"` tag (see `services/llm_gateway.py`).

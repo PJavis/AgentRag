@@ -10,8 +10,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
   tiếp, chữ hiện ra khi model đang viết). Xem [§5.6b](#56b-chat-flow-context-plan-critique)
   và [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 - **Domain partition** (S5) — KB chia theo `hệ cơ quan × chuyên khoa` (15×14).
-  Shared ontology + `pg_trgm` fuzzy + `DomainRouter` SLM + UI override dropdown
-  trên ChatPanel. Xem `src/agentrag/ontology/README.md`.
+  Shared ontology + `pg_trgm` fuzzy + bộ lọc "Lĩnh vực" trên ChatPanel. Xem `src/agentrag/ontology/README.md`.
 - **Cost & token dashboard** (S1) — `/cost` page, per-task / per-model summary
   với p50/p95 latency, recent-calls feed.
 - **Reasoning trace** (S2) — Nút "Trace" trên mỗi AI bubble → LangGraph-style
@@ -188,7 +187,7 @@ make dev                  # api + worker + frontend foreground (Ctrl+C all)
 ### Verify install
 
 ```bash
-make health                                          # /config/validate + /on/api/auth/status
+AGENTRAG_API_TOKEN=<token> make health               # API với tới được những gì; lấy token: §17
 make test                                            # test nào thiếu Postgres/Tesseract thì tự bỏ qua
 curl http://localhost:8000/on/api/ontology/systems   # S5 — 15 medical systems
 curl http://localhost:8000/on/api/metrics/cost       # S1 — ledger
@@ -215,7 +214,7 @@ curl http://localhost:8000/on/api/metrics/cost       # S1 — ledger
 
 | Target | Mô tả |
 |---|---|
-| `make docker-up` | Start postgres + elasticsearch + valkey (default services) |
+| `make docker-up` | Start postgres + elasticsearch + valkey (+ `tei-rerank` khi `.env` dùng backend `tei`) |
 | `make docker-down` | Stop infra services |
 | `make docker-up-llm` | + Ollama container (GPU profile), pull every model referenced in `.env` (`EMBEDDING_MODEL`, `EXTRACTION_MODEL`, `AGENT_MODEL`, `RETRIEVAL_RERANK_MODEL`, `VISION_MODEL` when provider=ollama, plus `OLLAMA_EXTRA_MODELS`) |
 | `make ollama-pull` | Pull models from `.env` without restarting compose |
@@ -268,7 +267,7 @@ VISION_BASE_URL=http://127.0.0.1:11434/v1/
 
 | Target | Mô tả |
 |---|---|
-| `make health` | Probe `/config/validate` + `/on/api/auth/status` |
+| `make health` | Hỏi API đang chạy: Postgres, Elasticsearch, Valkey, model server nào không với tới được. Cần `AGENTRAG_API_TOKEN` (hoặc `OPEN_NOTEBOOK_PASSWORD`); exit code 0 chỉ khi mọi thứ ổn |
 | `make test` | `pytest -q` (full — cần Postgres + ES) |
 | `make cost-reset` | **S1** — clear in-memory LLM cost ledger |
 | `make dashboard-open` | **S1** — open `/cost` dashboard in browser |
@@ -355,6 +354,7 @@ curl localhost:8000/on/api/config
 
 # Reset khi schema/data hỏng
 make reset
+```
 
 ### Manual (nếu không dùng Makefile)
 
@@ -365,6 +365,7 @@ docker compose --profile local-llm up -d   # tuỳ chọn Ollama+GPU
 uv sync
 uv run alembic upgrade head
 cd frontend && npm install && cd ..
+printf 'API_URL=http://localhost:8000/on\nINTERNAL_API_URL=http://localhost:8000/on\n' > frontend/.env.local
 # 4 process song song:
 uv run uvicorn main:app --reload --port 8000
 uv run arq src.agentrag.worker.settings.WorkerSettings
@@ -409,17 +410,17 @@ Multi-worker: `make api-prod UVICORN_WORKERS=4`. Docker image luôn chạy 4 wor
 ### Ingest tài liệu
 
 ```bash
-curl -X POST http://127.0.0.1:8000/ingest/folder \
+curl -X POST http://127.0.0.1:8000/ingest/folder -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"folder_path": "data/docs", "graph_ingest_mode": "async"}'
 
 # Upload single file
-curl -X POST http://127.0.0.1:8000/ingest/upload \
+curl -X POST http://127.0.0.1:8000/ingest/upload -H "Authorization: Bearer $TOKEN" \
   -F "file=@report.pdf"
 
 # Theo dõi tiến độ
-curl http://127.0.0.1:8000/documents/<document_id>/graph-status
-curl http://127.0.0.1:8000/ingest/queue
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/documents/<document_id>/graph-status
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/ingest/queue
 ```
 
 ---
@@ -483,7 +484,7 @@ make stop-embed
 - CPU-only boxes: `docker compose -f deploy/tei.compose.yml --profile cpu up -d` runs the `tei-cpu` service instead, serving `BAAI/bge-m3` (no GPU required).
 - **Blackwell GPUs (RTX 50xx, compute cap sm_120):** pinned TEI images are sm_80-only and fail with `Runtime compute cap 120 is not compatible`. The compose defaults to `text-embeddings-inference:cuda-1.9` (all-arch PTX: runs on sm_120 and older GPUs, but JIT-compiles for ~4-5 min per start on sm_120). On RTX 50xx set `TEI_IMAGE=ghcr.io/huggingface/text-embeddings-inference:120-1.9` in `.env` (native build, ready in ~35 s). Do not use `cuda-latest`: the 2026-04 build fails with `CUDA_ERROR_NO_DEVICE` on Windows driver 621 / WSL and silently serves on CPU.
 - TEI ignores the bearer key, so `OPENAI_API_KEY` holding a DeepSeek key is harmless.
-- **Switching embed model changes the vector dimension** (agentrag-embed-v1 / e5 768-dim vs bge-m3 1024-dim vs nomic 768-dim) → delete + re-ingest the index.
+- **Switching embed model changes the vector dimension** (agentrag-embed-v1 / e5 768-dim vs bge-m3 1024-dim vs nomic 768-dim) → delete the documents in the app and upload them again; see the end of `presets/README.md`.
 
 ### 5.2 Database & Cache
 
@@ -505,7 +506,7 @@ STRUCTMEM_ENABLED=true
 STRUCTMEM_INGEST_MODE=async          # sync | async
 STRUCTMEM_CONSOLIDATION_THRESHOLD=20
 STRUCTMEM_CONSOLIDATION_HISTORY_TOP_K=15
-STRUCTMEM_MAX_CONCURRENCY=1           # giữ 1 cho local Ollama (tránh GPU thrash)
+STRUCTMEM_MAX_CONCURRENCY=3           # đặt 1 nếu GPU local bị thrash
 STRUCTMEM_CHUNK_TIMEOUT_SECONDS=300
 STRUCTMEM_CHUNK_RETRIES=3
 STRUCTMEM_ENABLE_CACHE=true
@@ -526,7 +527,7 @@ CHAT_MEMORY_TOP_K=8
 RETRIEVAL_TOP_K=10
 RETRIEVAL_NUM_CANDIDATES=50
 RETRIEVAL_RRF_K=60
-RETRIEVAL_RERANK_ENABLED=false
+RETRIEVAL_RERANK_ENABLED=true
 RETRIEVAL_RERANK_BACKEND=local_cross_encoder   # llm_chat | local_cross_encoder (default) | tei
 RETRIEVAL_RERANK_MODEL=dengcao/bge-reranker-v2-m3
 
@@ -542,11 +543,12 @@ Rerank backends:
 | Backend | Model | Deps | Cost | Notes |
 |---|---|---|---|---|
 | `local_cross_encoder` | `dengcao/bge-reranker-v2-m3` | bundled (`sentence-transformers`) | free | **Default.** Local CPU/GPU, no API. Lifts relevant chunks to the top. |
-| `llm_chat` | any chat model | none | varies | Rank via a chat LLM (slow); fallback when no cross-encoder available. |
+| `tei` | `BAAI/bge-reranker-v2-m3` | container `tei-rerank`, NVIDIA GPU | free | The same model on the GPU, `make docker-up`. |
+| `llm_chat` | any chat model | none | varies | Rank via a chat LLM (slow). Gives no scores: the relevance gates above do nothing. |
 
 #### RAG enhancement (2026-06)
 
-Năm workstream nâng cao chất lượng/độ trễ retrieval. **Tất cả mặc định OFF** —
+Ba workstream nâng cao chất lượng/độ trễ retrieval. **Tất cả mặc định OFF** —
 bật từng cờ để A/B. Thiết kế chi tiết / Design specs (2026-06):
 `docs/superpowers/specs/2026-06-10-rag-enhancement-design.md` (RAG backend) +
 `docs/superpowers/specs/2026-06-10-ui-enhancement-design.md` (UI signal surfacing:
@@ -592,18 +594,10 @@ Task keys: `classify`, `decide`, `answer`, `mindmap`, `summary`, `transformation
 > Prefix → provider: `gemini-`/`gemma-` → Gemini, `gpt-`/`o1`/`o3` → OpenAI,
 > `deepseek*` → DeepSeek, otherwise the default `AGENT_PROVIDER` (Ollama).
 
-> **Speed tuning (Phase C).** The default `LLM_TASK_MODEL_MAP` routes
-> the fast tasks (`decide` / `classify` / `domain_router` / `followup`)
-> to a cheap small model (`llama3.2:3b`) and reserves the finetuned
-> `qwen-agentrag` (or its fallback `qwen2.5:7b-instruct`) for the
-> `answer` step only. Pair this with `AGENT_MAX_STEPS=2` and
-> `AGENT_PLAN_TRIGGER_MIN_CHARS=120` to cut the decide-loop overhead
-> from ~30s → ~10s on local Ollama. Pull both tags up front:
->
-> ```bash
-> docker exec agentrag-ollama ollama pull llama3.2:3b
-> docker exec agentrag-ollama ollama pull qwen2.5:7b-instruct
-> ```
+> **Speed.** The map in `.env.example` sends the short tasks (`decide` / `classify` /
+> `domain_router` / `followup`) to `llama3.2:3b` and the others to DeepSeek. It counts only with
+> `LLM_ROUTING_ENABLED=true`. Pull the small model first:
+> `docker exec agentrag-ollama ollama pull llama3.2:3b`.
 
 When cost tracking is on, every LLM call is logged in a process-local ring
 buffer (last 5000 calls) with estimated USD via public Gemini / OpenAI pricing.
@@ -741,7 +735,7 @@ AGENT_BACKEND=graph
 UNDERSTAND_TIMEOUT_S=8
 
 # Token-aware context budget (replaces chunk-count cap when >0)
-AGENT_MAX_CONTEXT_TOKENS=6000
+AGENT_MAX_CONTEXT_TOKENS=12000
 # Lost-in-the-middle reorder: best chunks at start + end of packed context
 AGENT_LOST_IN_MIDDLE_REORDER=true
 
@@ -796,8 +790,6 @@ SCALER_COOLDOWN_SECONDS=30
 PDF parsing uses the `hybrid` tier path: PyMuPDF text-layer → Tesseract OCR → Vision LLM fallback (per page, escalates only when thin).
 
 ```env
-PDF_PARSER_BACKEND=hybrid
-
 # Tesseract path
 PDF_OCR_LANG=vie+eng
 PDF_OCR_MIN_TEXT_CHARS=50
@@ -809,7 +801,7 @@ PDF_OCR_VISION_THRESHOLD=250
 ```env
 # Vision LLM (used by hybrid backend tier-3 + standalone image ingest).
 VISION_PROVIDER=openai           # openai | gemini | ollama
-VISION_MODEL=gpt-4o              # gpt-4o | gemini-1.5-flash | llava:13b
+VISION_MODEL=gpt-4o              # gpt-4o | gemini-2.5-flash | llava:13b
 VISION_BASE_URL=                 # override endpoint (cho Ollama)
 IMAGE_STORAGE_DIR=data/images
 IMAGE_MIN_SIZE_BYTES=5000        # bỏ qua icon nhỏ
@@ -832,12 +824,12 @@ ORIGINALS_DIR=data/originals
 ```
 
 Image-heavy PDFs (e.g. 100-page scanned thesis):
-- `PDF_PARSER_BACKEND=hybrid` → `vision_extract` ARQ job describes each thin page with the vision LLM, embeds, then upserts segments to Postgres + Elasticsearch in batches. ES `docs.count` climbs every batch instead of one bulk write at the end.
+- The `vision_extract` ARQ job describes each thin page with the vision LLM, embeds, then upserts segments to Postgres + Elasticsearch in batches. ES `docs.count` climbs every batch instead of one bulk write at the end.
 
 ### 5.9 Open-Notebook Adapter
 
 ```env
-OPEN_NOTEBOOK_PASSWORD=demo123        # bỏ trống = no auth
+OPEN_NOTEBOOK_PASSWORD=demo123        # chỉ có tác dụng khi AUTH_ENABLED=true (§17)
 ADAPTER_ADMIN_TOKEN=admin_secret_123  # bỏ trống = admin disabled
 ADAPTER_VERSION=0.7.0
 ```
@@ -847,13 +839,16 @@ ADAPTER_VERSION=0.7.0
 Knowledge base chia theo **hệ cơ quan × chuyên khoa lâm sàng** với shared
 ontology + cross-domain federation. Mọi chunk được gắn `system_tag`
 (15 hệ: `tim_mach`, `ho_hap`, `tieu_hoa`, …) và `specialty_tag`
-(14 chuyên khoa: `noi`, `ngoai`, `san`, …). Mỗi câu hỏi đi qua
-`DomainRouter` (SLM, JSON-only) chấm điểm domain rồi bộ lọc của lượt chat
-giữ top-1 (confidence ≥ 0.7) hoặc top-K khi mơ hồ.
+(14 chuyên khoa: `noi`, `ngoai`, `san`, …). Người dùng chọn hệ và chuyên khoa
+trên ChatPanel thì lượt chat chỉ tìm trong các chunk đó.
+
+`DOMAIN_FILTER_ENABLED=true` để `DomainRouter` (SLM) tự đoán lĩnh vực của câu hỏi
+rồi lọc. Mặc định tắt: đoán hẹp thì mất đoạn cần tìm (một câu hỏi về chống chỉ định
+chỉ còn 1 trong 4 đoạn), và mọi số đo trong `docs/eval` không dùng nó.
 
 ```env
 TAGGING_ENABLED=true
-DOMAIN_FILTER_ENABLED=true
+DOMAIN_FILTER_ENABLED=false
 DOMAIN_ROUTER_CONFIDENCE_THRESHOLD=0.7
 DOMAIN_ROUTER_TOP_K=3
 ```
@@ -861,8 +856,7 @@ DOMAIN_ROUTER_TOP_K=3
 Tagging dùng **section-primary với content fallback**: `SectionTagger`
 quét `section_path` qua ontology trước (strict, no fuzzy), nếu không bắt
 được hệ thì rơi xuống `find_in_text` trên chunk content. UI override:
-dropdown `DomainFilter` trên ChatPanel (Hệ cơ quan + Chuyên khoa) — khi
-user chọn thủ công thì bỏ qua router.
+dropdown `DomainFilter` trên ChatPanel (Hệ cơ quan + Chuyên khoa).
 
 **Seed ontology** (idempotent, upsert theo `(canonical_norm, source)`):
 
@@ -1029,6 +1023,7 @@ curl -X POST http://127.0.0.1:8000/generate/mindmap \
 
 ```bash
 curl -X POST http://127.0.0.1:8000/generate/summary \
+  -H "Content-Type: application/json" \
   -d '{"document_title": "giai_phau", "style": "clinical"}'
 # style: study_note | clinical | quick_review
 # {"title", "overview", "sections": [{heading, summary, key_points, important_terms}]}
@@ -1193,7 +1188,8 @@ queue depth 10–14 → 3 workers
 queue depth ≥ 15 → 4 workers (SCALER_MAX_WORKERS)
 ```
 
-Cooldown 30s giữa các lần rescale để tránh thrashing.
+Cooldown 30s giữa các lần rescale để tránh thrashing. Worker thừa chỉ bị dừng khi queue
+trống (queue đếm cả job đang chạy).
 
 ---
 
@@ -1226,8 +1222,7 @@ LLM_TASK_MODEL_MAP={"classify":"llama3.2:3b","answer":"qwen2.5:32b-instruct"}
 AgentRag expose tools qua **FastMCP** (Model Context Protocol) tại `/mcp`.
 
 ```
-GET /mcp    → MCP server info
-POST /mcp   → MCP tool calls (streamable HTTP transport)
+POST /mcp/mcp   → MCP tool calls (streamable HTTP transport)
 ```
 
 **Tools có sẵn:**
@@ -1301,6 +1296,7 @@ Sinh Mermaid mindmap + concept hierarchy:
 
 ```bash
 curl -X POST http://localhost:8000/generate/mindmap \
+  -H "Content-Type: application/json" \
   -d '{"document_title": "giai_phau", "max_depth": 3}'
 ```
 
@@ -1312,7 +1308,7 @@ curl -X POST http://localhost:8000/generate/mindmap \
 }
 ```
 
-In-process cache TTL 24h (key = `title|focus_topic|depth`).
+Cache 24h trong Valkey; tài liệu được thêm, xoá hay đọc lại thì cache cũ không còn dùng.
 
 ### Summary (`POST /generate/summary`)
 
@@ -1357,15 +1353,15 @@ Hoặc thủ công:
 
 ```bash
 cd frontend
-cp .env.local.example .env.local      # API_URL=http://localhost:8000/on
+printf 'API_URL=http://localhost:8000/on\nINTERNAL_API_URL=http://localhost:8000/on\n' > .env.local
 npm install
 npm run dev
 ```
 
 Đăng nhập:
 - **Email/password** — đăng ký trực tiếp ở trang `/login` (tab "Đăng ký").
-- **Google** — set `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` trong `.env`, redirect URI `http://localhost:8000/on/api/auth/google/callback`.
-- **Legacy bearer** — `OPEN_NOTEBOOK_PASSWORD` trong `.env` vẫn hoạt động (backward compat).
+- **Google** — set `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` trong `.env`, redirect URI `http://localhost:3000/api/auth/google/callback` (xem §17).
+- **Legacy bearer** — `OPEN_NOTEBOOK_PASSWORD` trong `.env`, dùng làm Bearer token khi `AUTH_ENABLED=true`.
 
 ### Hai mode chat
 
@@ -1418,8 +1414,8 @@ Trace lấy từ `ChatMessage` model — `reasoning_path`, `timings_ms`,
 
 Trên ChatPanel có nút **"Lĩnh vực"** (Filter icon) — popover chọn
 `Hệ cơ quan` × `Chuyên khoa`. Khi user pick, request gắn
-`domain_filter: {system, specialties}` → backend bỏ qua DomainRouter, lọc
-trực tiếp. Để trống → router chạy bình thường.
+`domain_filter: {system, specialties}` → backend lọc trực tiếp. Để trống → tìm
+trong mọi lĩnh vực.
 
 Xem [adapter README](../src/agentrag/adapter/README.md).
 
@@ -1433,12 +1429,12 @@ Khi `AUTH_ENABLED=true`, mọi `/on/api/*` (trừ public) yêu cầu Bearer toke
 
 ```bash
 # Signup
-curl -X POST http://localhost:8000/on/api/auth/signup \
+curl -X POST http://localhost:8000/on/api/auth/signup -H "Content-Type: application/json" \
   -d '{"email": "user@example.com", "password": "...", "name": "..."}'
-# → {"token": "<jwt>", "user": {...}}
+# → {"access_token": "<jwt>", "token_type": "bearer", "user": {...}}
 
 # Login
-curl -X POST http://localhost:8000/on/api/auth/login \
+curl -X POST http://localhost:8000/on/api/auth/login -H "Content-Type: application/json" \
   -d '{"email": "user@example.com", "password": "..."}'
 ```
 
@@ -1454,7 +1450,7 @@ GET /on/api/auth/google/callback?code  → exchange code → JWT, set cookie, re
 Cấu hình:
 ```env
 AUTH_ENABLED=true
-AUTH_ALLOW_SIGNUP=true                    # cho phép signup mở (false: chỉ admin tạo user)
+AUTH_ALLOW_SIGNUP=true                    # ai cũng tự đăng ký được (false: không tạo tài khoản mới, kể cả qua Google)
 JWT_SECRET=<long-random-string>           # để trống = tự sinh ngẫu nhiên vào .cache/jwt_secret
 JWT_TTL_DAYS=7
 
@@ -1473,7 +1469,7 @@ FRONTEND_URL=http://localhost:3000
 | `POST /on/api/auth/signup` | Tạo user mới |
 | `POST /on/api/auth/login` | Đổi email+password lấy JWT |
 | `GET  /on/api/auth/me` | Profile user hiện tại (cần Bearer) |
-| `GET  /on/api/auth/status` | Public — báo `auth_enabled` + `signup_enabled` để frontend hiện form |
+| `GET  /on/api/auth/status` | Public — báo `auth_enabled` + `allow_signup` để frontend hiện form |
 | `GET  /on/api/auth/google/start` | Bắt đầu OAuth flow |
 | `GET  /on/api/auth/google/callback` | OAuth callback |
 | `POST /on/api/auth/logout` | Clear cookie |
@@ -1482,7 +1478,7 @@ FRONTEND_URL=http://localhost:3000
 
 Khi `RATE_LIMIT_ENABLED=true`:
 - `RATE_LIMIT_PER_MIN_DEFAULT=120` per-user/min cho chat + search; các request chỉ đọc (GET) có hạn mức riêng, gấp 10 lần
-- `RATE_LIMIT_UPLOAD_PER_MIN=20` per-user/min cho upload
+- `RATE_LIMIT_UPLOAD_PER_MIN=120` per-user/min cho upload
 - `UPLOAD_MAX_BYTES=104857600` (100 MB)
 - `UPLOAD_DEDUPE_BY_HASH=true` — skip re-ingest nếu đã thấy bytes
 
@@ -1490,7 +1486,7 @@ Implementation: `src/agentrag/adapter/rate_limit.py` + `upload_dedupe.py` (Valke
 
 ### Legacy shared password
 
-Nếu cả `AUTH_ENABLED=false` và `OPEN_NOTEBOOK_PASSWORD` được set, middleware vẫn check Bearer token = password (tương thích deployment cũ).
+Với `AUTH_ENABLED=true`, `OPEN_NOTEBOOK_PASSWORD` cũng dùng được làm Bearer token, và ai có nó thì có quyền admin. Với `AUTH_ENABLED=false` không có gì được kiểm tra, kể cả mật khẩu này: mọi API mở cho ai truy cập được port.
 
 ---
 
@@ -1590,8 +1586,8 @@ make dev
 |---|---|---|
 | `Connection refused :9200` | Elasticsearch chưa sẵn sàng | Chờ 30s sau `docker compose up` |
 | `ARQ pool not initialized` | Chạy app trước khi Valkey sẵn sàng | Đảm bảo Valkey đang chạy |
-| `unsupported value: NaN` | Embedding không ổn định | Đổi sang `nomic-embed-text` |
-| `agentrag_memory_doc` rỗng (kind=entry) | `STRUCTMEM_ENABLED=false` hoặc worker chưa chạy | Chạy `arq worker` hoặc `python scaler.py` |
+| `unsupported value: NaN` | Embedding không ổn định | Đổi sang `nomic-embed-text`, hoặc `bge-m3` qua TEI |
+| `agentrag_memory_doc` rỗng (kind=entry) | `STRUCTMEM_ENABLED=false` hoặc worker chưa chạy | Chạy `make worker` hoặc `make scaler` |
 
 ---
 

@@ -115,13 +115,13 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             if candidate.exists():
                 path = candidate
         if suffix in (".xlsx", ".xls"):
-            parse_result = ExcelParser().parse(str(path), mode=settings.EXCEL_INGEST_MODE)
+            parse_result = await asyncio.to_thread(ExcelParser().parse, str(path), mode=settings.EXCEL_INGEST_MODE)
             content = parse_result["parsed_content"]
         elif suffix == ".csv":
-            parse_result = ExcelParser().parse(str(path), mode="markdown")
+            parse_result = await asyncio.to_thread(ExcelParser().parse, str(path), mode="markdown")
             content = parse_result["parsed_content"]
         elif suffix in (".pdf", ".docx", ".pptx", ".html", ".epub"):
-            parse_result = MarkItDownParser().parse(str(path))
+            parse_result = await asyncio.to_thread(MarkItDownParser().parse, str(path))
             content = parse_result["parsed_content"]
         else:
             content = read_text(path)

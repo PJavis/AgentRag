@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -357,6 +358,8 @@ async def ingest_folder(
                 return
 
             # ── Parse theo source_type ─────────────────────────────────────
+            # In a thread. That can take minutes, in which the worker renews its sign of life
+            # and the api answers others.
             source_type = doc.get("source_type", "markdown")
             await _mark_ingest_progress(doc["source_id"], 0, 0)
             t0 = time.perf_counter()
@@ -374,19 +377,25 @@ async def ingest_folder(
                 doc["_image_path"] = parse_result.get("image_path", "")
 
             elif source_type in _PYMUPDF_SOURCE_TYPES:
-                parse_result = pdf_parser.parse(file_path)
+                try:
+                    parse_result = await asyncio.to_thread(pdf_parser.parse, file_path)
+                    if image_parser is not None:
+                        _pdf_images = await asyncio.to_thread(
+                            pdf_parser.extract_images, file_path, doc["source_id"])
+                except asyncio.CancelledError:
+                    pdf_parser.stop()
+                    raise
                 content = parse_result["parsed_content"]
                 report["pages"] = parse_result.get("pages", 1)
-                if image_parser is not None:
-                    _pdf_images = pdf_parser.extract_images(file_path, doc["source_id"])
 
             elif source_type in _MARKITDOWN_SOURCE_TYPES:
-                parse_result = markitdown_parser.parse(file_path)
+                parse_result = await asyncio.to_thread(markitdown_parser.parse, file_path)
                 content = parse_result["parsed_content"]
                 report["pages"] = parse_result.get("pages", 1)
 
             elif source_type in _EXCEL_SOURCE_TYPES:
-                parse_result = excel_parser.parse(file_path, mode=settings.EXCEL_INGEST_MODE)
+                parse_result = await asyncio.to_thread(
+                    excel_parser.parse, file_path, mode=settings.EXCEL_INGEST_MODE)
                 content = parse_result["parsed_content"]
                 report["sheets"] = parse_result.get("sheets", [])
                 report["total_rows"] = parse_result.get("total_rows", 0)
@@ -394,7 +403,7 @@ async def ingest_folder(
             elif source_type in _AUDIO_SOURCE_TYPES:
                 from .parsers.audio_parser import AudioParser
                 audio_parser = AudioParser()
-                parse_result = audio_parser.parse(file_path, doc["title"])
+                parse_result = await asyncio.to_thread(audio_parser.parse, file_path, doc["title"])
                 content = parse_result["content"]
                 _md = parse_result.get("metadata", {}) or {}
                 report["audio_duration_s"] = _md.get("duration_s")

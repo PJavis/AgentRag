@@ -10,8 +10,11 @@ Per page:
 """
 from __future__ import annotations
 
+import functools
 import io
 import logging
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,18 @@ logger = logging.getLogger(__name__)
 
 PAGE_MARKER_PREFIX = "\x00P"
 PAGE_MARKER_SUFFIX = "\x00"
+
+_PYMUPDF = threading.Lock()
+
+
+def _one_at_a_time(read: Callable[..., Any]) -> Callable[..., Any]:
+    """Files are read in threads, and PyMuPDF must not run in two of them at once."""
+    @functools.wraps(read)
+    def _read(*args: Any, **kwargs: Any) -> Any:
+        with _PYMUPDF:
+            return read(*args, **kwargs)
+
+    return _read
 
 
 def make_page_marker(page_num: int) -> str:
@@ -89,6 +104,15 @@ def _append_table_markdown(page, text: str) -> str:
 class PDFParser:
     """Page-aware PDF parser with hybrid Tesseract + Vision LLM OCR fallback."""
 
+    def __init__(self) -> None:
+        self._stopped = threading.Event()
+
+    def stop(self) -> None:
+        """Nobody waits for the result any more: end after the present page. Otherwise the next
+        PDF would have to wait until this one is read."""
+        self._stopped.set()
+
+    @_one_at_a_time
     def parse(self, file_path: str) -> dict[str, Any]:
         """Per-page text extraction with OCR fallback.
 
@@ -120,6 +144,8 @@ class PDFParser:
         page_data: list[dict[str, Any]] = []
 
         for page_num, page in enumerate(doc, start=1):
+            if self._stopped.is_set():
+                break
             source = "text"
             text = page.get_text("text", sort=True)
             stripped = text.strip()
@@ -192,6 +218,7 @@ class PDFParser:
             "page_data": page_data,
         }
 
+    @_one_at_a_time
     def extract_images(
         self,
         file_path: str,
@@ -226,6 +253,8 @@ class PDFParser:
         seen_byte_hashes: set[str] = set()
 
         for page_num, page in enumerate(doc, start=1):
+            if self._stopped.is_set():
+                break
             for img_idx, img_info in enumerate(page.get_images(full=True)):
                 xref = img_info[0]
                 if xref in seen_xrefs:

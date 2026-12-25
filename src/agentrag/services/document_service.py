@@ -333,6 +333,14 @@ async def current_title(document_id: Any, otherwise: str) -> str:
     return title or otherwise
 
 
+async def locked_version(session: AsyncSession, document_id: Any, content_hash: str | None) -> Document | None:
+    """The document, for work that writes what it has made from this version of the file. None
+    when it was deleted, or when a new version was saved. A delete and a new version wait until
+    the session ends, and then remove what was written as well."""
+    doc = await session.get(Document, document_id, with_for_update=STAYS)
+    return doc if doc is not None and content_hash in (None, doc.content_hash) else None
+
+
 async def purge_if_deleted(
     document_id: Any, title: str, source_id: str | None = None, *, pictures: bool = False,
 ) -> bool:

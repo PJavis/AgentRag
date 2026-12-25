@@ -27,6 +27,7 @@ from src.agentrag.ingestion import pipeline, raptor
 from src.agentrag.ingestion.chunkers.hybrid_chunker import HybridChunker
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 from src.agentrag.ingestion.stores import elasticsearch_store
+from src.agentrag.worker import functions
 from src.agentrag.services.document_service import (
     SearchIndexDown,
     delete_document,
@@ -357,6 +358,7 @@ class _Extractor:
 
     asked = 0
     meanwhile = None
+    facts = [{"content": FACT}]
 
     normalize_group_id = staticmethod(StructMemService.normalize_group_id)
 
@@ -364,7 +366,7 @@ class _Extractor:
         _Extractor.asked += 1
         if _Extractor.meanwhile:
             await _Extractor.meanwhile()
-        return [{"chunk_position": 0, "factual_entries": [{"content": FACT}]}]
+        return [{"chunk_position": 0, "factual_entries": _Extractor.facts}]
 
 
 @pytest.fixture
@@ -411,8 +413,25 @@ async def test_facts_are_not_extracted_from_a_deleted_document(db, indexed, memo
     assert (_Extractor.asked, memory.facts) == (0, [])
 
 
-async def test_facts_of_a_document_deleted_during_the_extraction_are_removed(db, indexed, memory, tmp_path):
-    _Extractor.meanwhile = lambda: delete_document(indexed)
+class _Meanwhile(_Embedder):
+    """Something happens while the facts are embedded."""
+
+    def __init__(self, what):
+        self.what = what
+
+    async def embed(self, texts):
+        await self.what()
+        return await super().embed(texts)
+
+
+@pytest.mark.parametrize("deleted", ["while they are extracted", "while they are embedded"])
+async def test_facts_of_a_document_deleted_during_the_extraction_are_not_kept(
+        db, indexed, memory, tmp_path, monkeypatch, deleted):
+    if deleted == "while they are extracted":
+        _Extractor.meanwhile = lambda: delete_document(indexed)
+    else:
+        embedder = _Meanwhile(lambda: delete_document(indexed))
+        monkeypatch.setattr(graph_jobs, "build_embedding_provider", lambda _s: embedder)
     assert await _extract_facts(db, indexed, tmp_path) == []
     assert memory.facts == []
 
@@ -441,7 +460,8 @@ async def test_facts_do_not_hide_that_a_delete_was_refused(db, indexed, memory, 
 
 
 @pytest.mark.parametrize("changed", ["before the job", "during the extraction", "not at all"])
-async def test_facts_of_an_older_version_of_the_file_are_not_kept(db, indexed, memory, tmp_path, changed):
+@pytest.mark.parametrize("facts", [1, 0])
+async def test_facts_of_an_older_version_of_the_file_are_not_kept(db, indexed, memory, monkeypatch, tmp_path, changed, facts):
     """The old dose stood next to the new one: the job of the new version removes nothing."""
     async def new_version():
         async with db() as s:
@@ -454,12 +474,87 @@ async def test_facts_of_an_older_version_of_the_file_are_not_kept(db, indexed, m
         await new_version()
     elif changed == "during the extraction":
         _Extractor.meanwhile = new_version
+    monkeypatch.setattr(_Extractor, "facts", _Extractor.facts[:facts])
     queued = await _extract_facts(db, indexed, tmp_path, content_hash=old)
     kept = changed == "not at all"
-    assert (len(memory.facts), queued) == ((1, ["consolidate"]) if kept else (0, []))
+    assert (len(memory.facts), queued) == ((facts, ["consolidate"]) if kept else (0, []))
     assert _Extractor.asked == (0 if changed == "before the job" else 1)
     async with db() as s:
         assert ((await s.get(Document, indexed)).graph_status == "done") is kept
+
+
+@pytest.mark.parametrize("moment", [
+    "while they are embedded", "while they are stored", "while they are summed up", "while the summary is stored"])
+async def test_a_new_version_that_comes_at_the_last_moment_leaves_no_old_facts(
+        db, indexed, memory, monkeypatch, tmp_path, moment):
+    """Storing the facts takes some seconds, and summing them up asks a model. What was written
+    after the new version had cleaned up stayed: the old dose stood next to the new one."""
+    ingests = []
+
+    async def _new_version():
+        async with db() as s:  # as the ingest saves it
+            (await s.get(Document, indexed, with_for_update=True)).content_hash = "v2"
+            await s.commit()
+        memory.facts = []
+
+    async def _comes(*_args):
+        if not ingests:
+            ingests.append(asyncio.create_task(_new_version()))
+            await asyncio.wait(ingests, timeout=0.5)
+
+    class _Slow(memory):
+        async def index_entries(self, docs):
+            await _comes()
+            await super().index_entries(docs)
+
+        index_synthesis = index_entries
+
+    async def _synthesis(**kw):
+        if moment == "while they are summed up":
+            await _comes()
+        return [{"content": FACT, "group_id": kw["group_id"], "document_title": "benh-an"}]
+
+    module = graph_jobs if moment in ("while they are embedded", "while they are stored") else consolidation_jobs
+    if "stored" in moment:
+        monkeypatch.setattr(module, "ElasticsearchStore", _Slow)
+    if module is graph_jobs:
+        if moment == "while they are embedded":
+            monkeypatch.setattr(graph_jobs, "build_embedding_provider", lambda _s: _Meanwhile(_comes))
+        await _extract_facts(db, indexed, tmp_path, content_hash="v1")
+    else:
+        monkeypatch.setattr(consolidation_jobs, "_run_synthesis", _synthesis)
+        memory.facts = [{"group_id": "g", "content": FACT, "document_title": "benh-an"}]
+        await consolidation_jobs.process_consolidation_job(consolidation_jobs.ConsolidationJob(
+            group_id="g", document_id=indexed, trigger_chunk_count=1))
+    await ingests[0]
+    assert memory.facts == []
+
+
+async def test_the_facts_of_an_older_version_are_not_summed_up(db, indexed, memory, monkeypatch, tmp_path):
+    """The new version is saved before the old facts are removed. A job that began in between
+    took them for its own, and what it concluded from them stayed."""
+    asked, queued = [], []
+
+    async def _synthesis(**kw):
+        asked.append(kw)
+        return []
+
+    class _Pool:
+        async def enqueue_job(self, name, **kw):
+            queued.append((name, kw))
+
+    monkeypatch.setattr(consolidation_jobs, "_run_synthesis", _synthesis)
+    (tmp_path / "parsed.txt").write_text(RECORD, encoding="utf-8")
+    await graph_jobs.process_graph_job(graph_jobs.GraphIngestJob(
+        document_id=indexed, folder_path=str(tmp_path), source_id="benh-an.pdf", title="benh-an",
+        parsed_cache_path=str(tmp_path / "parsed.txt"), content_hash="v1"), arq_pool=_Pool())
+    [(name, job)] = queued
+    async with db() as s:
+        (await s.get(Document, indexed)).content_hash = "v2"
+        await s.commit()
+    assert (name, len(memory.facts)) == ("consolidate", 1)
+    await functions.consolidate({}, **job)
+    assert asked == []
 
 
 async def test_facts_stay_while_another_document_has_the_same_source_id(db, indexed, memory, tmp_path):
@@ -522,7 +617,7 @@ async def test_conclusions_from_the_facts_of_a_deleted_document_are_not_kept(db,
         assert memory.facts == []
 
 
-@pytest.mark.parametrize("deleted", ["before the job", "during the extraction"])
+@pytest.mark.parametrize("deleted", ["before the job", "during the extraction", "while they are embedded"])
 async def test_the_fact_job_leaves_the_pictures_of_a_new_ingest_alone(db, indexed, memory, monkeypatch, tmp_path, deleted):
     """The document was deleted, and its file ingested again. That saves its row last: the job
     found no document to which the pictures belong, and the new one was "done" without them."""
@@ -539,8 +634,10 @@ async def test_the_fact_job_leaves_the_pictures_of_a_new_ingest_alone(db, indexe
 
     if deleted == "before the job":
         await _again()
-    else:
+    elif deleted == "during the extraction":
         _Extractor.meanwhile = _again
+    else:
+        monkeypatch.setattr(graph_jobs, "build_embedding_provider", lambda _s: _Meanwhile(_again))
     await graph_jobs.process_graph_job(graph_jobs.GraphIngestJob(
         document_id=indexed, folder_path=str(tmp_path), source_id=source_id, title="benh-an",
         parsed_cache_path=str(parsed), content_hash="v1"))

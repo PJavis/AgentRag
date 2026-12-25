@@ -115,6 +115,7 @@ async def consolidate(
     group_id: str,
     document_id: str,
     trigger_chunk_count: int,
+    content_hash: str | None = None,
 ) -> None:
     """Cross-chunk consolidation — synthesise higher-level hypotheses from buffered entries."""
     from src.agentrag.graph.consolidation_jobs import ConsolidationJob, process_consolidation_job
@@ -123,6 +124,7 @@ async def consolidate(
         group_id=group_id,
         document_id=uuid.UUID(document_id),
         trigger_chunk_count=trigger_chunk_count,
+        content_hash=content_hash,
     )
     await process_consolidation_job(job)
 

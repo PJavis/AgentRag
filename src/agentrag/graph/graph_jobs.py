@@ -22,7 +22,6 @@ from src.agentrag.ingestion.parsers.excel_parser import ExcelParser
 from src.agentrag.ingestion.parsers.markitdown_parser import MarkItDownParser
 from src.agentrag.ingestion.parsers.text_file import read_text
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import purge_if_deleted
 from src.agentrag.worker.pool import time_is_up
 
 if TYPE_CHECKING:
@@ -60,8 +59,7 @@ def _remove_parsed_copy(path: Path | None) -> None:
 
 async def _outdated(job: GraphIngestJob) -> bool:
     """The document was deleted, or a newer version of the file was ingested. That has a job of
-    its own, which would leave the facts of this one where they are: the old dose next to the
-    new one."""
+    its own."""
     async with AsyncSessionLocal() as session:
         current = (await session.execute(
             select(Document.content_hash).where(Document.id == job.document_id)
@@ -161,9 +159,6 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             document_ref=str(job.document_id),
             progress_callback=on_progress,
         )
-        if await _outdated(job):
-            _remove_parsed_copy(cache_path)
-            return
         group_id = StructMemService.normalize_group_id(job.source_id)
         index_stats = await index_structmem_views(
             es_store=es_store,
@@ -172,8 +167,9 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
             document_title=job.title,
             group_id=group_id,
             document_id=job.document_id,
+            content_hash=job.content_hash,
         )
-        if await purge_if_deleted(job.document_id, job.title, job.source_id):
+        if index_stats is None:  # outdated by now
             _remove_parsed_copy(cache_path)
             return
         logger.info(
@@ -189,6 +185,7 @@ async def process_graph_job(job: GraphIngestJob, arq_pool: ArqRedis | None = Non
                     group_id=group_id,
                     document_id=str(job.document_id),
                     trigger_chunk_count=total_chunks,
+                    content_hash=job.content_hash,
                 )
             except Exception as ce:
                 logger.warning("Failed to enqueue consolidation job: %s", ce)

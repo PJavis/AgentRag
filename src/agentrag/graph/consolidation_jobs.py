@@ -26,7 +26,7 @@ from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import current_title, purge_if_deleted
+from src.agentrag.services.document_service import locked_version
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,14 @@ class ConsolidationJob:
     group_id: str
     document_id: uuid.UUID
     trigger_chunk_count: int
+    content_hash: str | None = None  # the version of the file the facts are from
 
 
 async def process_consolidation_job(job: ConsolidationJob) -> None:
     async with AsyncSessionLocal() as session:
         document = await session.get(Document, job.document_id)
-    if document is None:
-        logger.info("Document %s was deleted — nothing to consolidate", job.document_id)
+    if document is None or job.content_hash not in (None, document.content_hash):
+        logger.info("Document %s was deleted or replaced — nothing to consolidate", job.document_id)
         return
 
     embedder = build_embedding_provider(settings)
@@ -135,13 +136,15 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
     if synthesis_docs:
         synth_texts = [d["content"] for d in synthesis_docs]
         synth_embeddings = await embedder.embed(synth_texts)
-        title = await current_title(document.id, document.title)
-        for doc, emb in zip(synthesis_docs, synth_embeddings):
-            doc["embedding"] = emb
-            doc["document_title"] = title
-        await es_store.index_synthesis(synthesis_docs)
-        if await purge_if_deleted(document.id, document.title, document.source_id):
-            return
+        async with AsyncSessionLocal() as session:
+            current = await locked_version(session, document.id, document.content_hash)
+            if current is None:
+                logger.info("Document %s was deleted or replaced — nothing stored", job.document_id)
+                return
+            for doc, emb in zip(synthesis_docs, synth_embeddings):
+                doc["embedding"] = emb
+                doc["document_title"] = current.title
+            await es_store.index_synthesis(synthesis_docs)
         logger.info("Indexed %s synthesis entries for group %s", len(synthesis_docs), job.group_id)
 
     # 6. Mark buffer entries as consolidated

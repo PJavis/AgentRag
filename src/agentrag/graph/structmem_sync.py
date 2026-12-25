@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
 
+from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.ingestion.embedders.base import BaseEmbeddingProvider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
-from src.agentrag.services.document_service import current_title
+from src.agentrag.services.document_service import locked_version
 
 
 def _make_entry_id(document_id: str, chunk_position: int, entry_type: str, content: str) -> str:
@@ -104,23 +105,23 @@ async def index_structmem_views(
     document_title: str,
     group_id: str,
     document_id: Any,
-) -> dict[str, int]:
-    """Embed entries và bulk-index vào pam_entries."""
+    content_hash: str | None = None,
+) -> dict[str, int] | None:
+    """Embed entries và bulk-index vào pam_entries. None, and nothing is stored, when the
+    document was deleted or its file is no longer the version `content_hash`."""
     docs = build_entry_docs(
         structmem_results=structmem_results,
         document_title=document_title,
         group_id=group_id,
         document_id=str(document_id),
     )
-    if not docs:
-        return {"entries_indexed": 0}
-
-    texts = [doc["content"] for doc in docs]
-    embeddings = await embedder.embed(texts)
-    title = await current_title(document_id, document_title)
-    for doc, embedding in zip(docs, embeddings):
-        doc["embedding"] = embedding
-        doc["document_title"] = title
-
-    await es_store.index_entries(docs)
+    embeddings = await embedder.embed([doc["content"] for doc in docs]) if docs else []
+    async with AsyncSessionLocal() as session:
+        document = await locked_version(session, document_id, content_hash)
+        if document is None:
+            return None
+        for doc, embedding in zip(docs, embeddings):
+            doc["embedding"] = embedding
+            doc["document_title"] = document.title
+        await es_store.index_entries(docs)
     return {"entries_indexed": len(docs)}

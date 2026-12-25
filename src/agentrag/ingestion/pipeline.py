@@ -653,6 +653,7 @@ async def ingest_folder(
                         document_title=doc["title"],
                         group_id=group_id,
                         document_id=doc_id,
+                        content_hash=doc["content_hash"],
                     )
                     if await purge_if_deleted(doc_id, doc["title"], doc["source_id"], pictures=True):
                         report["status"] = "deleted"

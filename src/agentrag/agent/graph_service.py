@@ -42,6 +42,7 @@ from src.agentrag.agent.service import (
     _attach_source_ids,
     _is_chitchat,
     _lang_instruction,
+    question_in_full,
 )
 from src.agentrag.common.langfuse_client import current_trace_id, observe_chat_turn, update_turn_trace
 from src.agentrag.config import settings
@@ -531,7 +532,7 @@ class GraphAgentService:
         update_turn_trace(name=(question or "")[:80], session_id=conversation_id)
 
         # Exact-match answer cache (default off). Only stateless first turns are
-        # eligible; a follow-up is rewritten from history below, so an identical
+        # eligible; a follow-up gets its subject from the history below, so an identical
         # question string can legitimately need a different answer.
         from src.agentrag.services.answer_cache import (
             AnswerCache,
@@ -557,28 +558,8 @@ class GraphAgentService:
             if _cached is not None:
                 _cached["cache_hit"] = True
                 return _cached
-        # Verbose / summary follow-ups like "viết dài hơn được không?" have no
-        # domain terms → retrieval misses everything. Rewrite the question by
-        # prepending the most recent prior user question so the retriever
-        # (planner + tool calls) has something to match against. Keep the
-        # rewrite simple natural Vietnamese — bracketed payloads confuse 7B
-        # JSON models.
-        from src.agentrag.agent.service import _is_verbose_followup
-        effective_question = question
-        if (
-            _is_verbose_followup(question)
-            and chat_history
-            and len(question.strip()) < 80
-        ):
-            prior_user = next(
-                (m.get("content", "") for m in reversed(chat_history)
-                 if m.get("role") == "user" and (m.get("content") or "").strip() != question.strip()),
-                None,
-            )
-            if prior_user:
-                effective_question = f"{prior_user} (yêu cầu chi tiết hơn)"
         initial: ChatState = {
-            "question": effective_question,
+            "question": question_in_full(question, chat_history),
             "document_title": document_title,
             "chat_history": chat_history or [],
             "conversation_id": conversation_id,
@@ -656,20 +637,9 @@ class GraphAgentService:
         def _sse(event: str, data: Any) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
         try:
-            from src.agentrag.agent.service import _is_verbose_followup
-            effective_question = question
-            if _is_verbose_followup(question) and chat_history and len(question.strip()) < 80:
-                prior_user = next(
-                    (m.get("content", "") for m in reversed(chat_history)
-                     if m.get("role") == "user" and (m.get("content") or "").strip() != question.strip()),
-                    None,
-                )
-                if prior_user:
-                    effective_question = f"{prior_user} (yêu cầu chi tiết hơn)"
-
             yield _sse("status", {"step": "retrieve"})
             initial: ChatState = {
-                "question": effective_question,
+                "question": question_in_full(question, chat_history),
                 "document_title": document_title,
                 "chat_history": chat_history or [],
                 "conversation_id": conversation_id,

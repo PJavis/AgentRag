@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
+from collections.abc import Collection, Iterable
 from typing import Any
 
 _VI_RE = re.compile(
@@ -9,9 +11,21 @@ _VI_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Chit-chat / small-talk patterns (Vietnamese + English). Matched as substrings
-# on lowercased message. Short messages with these tokens skip retrieval and
-# get a quick warm reply from the cheap model.
+
+def _any_of(phrases: Iterable[str]) -> re.Pattern[str]:
+    """Matches these phrases, the longest first, where they stand as whole words."""
+    longest_first = sorted(phrases, key=len, reverse=True)
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, longest_first))})(?!\w)")
+
+
+def _nothing_but(text: str, phrases: re.Pattern[str], words: Collection[str]) -> bool:
+    """One of the phrases at least, and besides them only these words."""
+    rest, found = phrases.subn(" ", unicodedata.normalize("NFC", text or "").lower())
+    return found > 0 and all(word in words for word in re.findall(r"[^\W_]+", rest))
+
+
+# Greetings and thanks (Vietnamese + English). A message that holds nothing else but the
+# words below skips retrieval and gets a quick warm reply from the cheap model.
 _CHITCHAT_TOKENS = (
     "hi", "hello", "hey", "yo", "sup",
     "chào", "xin chào", "alo",
@@ -22,35 +36,23 @@ _CHITCHAT_TOKENS = (
     "you there", "still there", "wassup",
     "ok thanks", "ok cool", "got it", "đã hiểu",
 )
+_CHITCHAT = _any_of(_CHITCHAT_TOKENS)
+_CHITCHAT_WORDS = frozenset(
+    """
+    bạn em anh chị cô thầy bác sĩ mọi người các cả nhà trợ lý bot ai mình tôi tớ cậu ơi ạ à nhé nha
+    nhá vâng dạ ừ ok oke okay rồi rất nhiều lắm quá thật và vì đã của này trên có ở đó không là một lần
+    nữa buổi sáng trưa chiều tối ngày mới hôm nay giúp đỡ câu trả lời hay tốt tuyệt vời hữu ích dễ hiểu
+    hẹn gặp lại
+    a again all and answer are day evening everyone for friend good great help helpful is it lot me
+    morning much my night so that the there to today u very you your
+    """.split()
+)
 
 
 def _is_chitchat(question: str) -> bool:
-    """Heuristic — short message containing a greeting/thanks token and no
-    obvious request-for-info signal. Conservative; LLM still answers when
-    in doubt by running full pipeline.
-    """
-    if not question:
-        return False
-    q = question.strip().lower()
-    if len(q) > 60:
-        return False
-    # Strong information-request signals → not chitchat.
-    if any(c in q for c in ("?", "tại sao", "vì sao", "what", "why", "how do",
-                            "explain", "tóm tắt", "summarize", "list", "compare",
-                            "khi nào", "ở đâu", "what is", "là gì", "định nghĩa",
-                            "ví dụ", "example")):
-        return False
-    # Whole-word match — short tokens ("hi", "yo", "ok") must not substring-match
-    # inside Vietnamese words ("hi" in "hiếm", "khi"; "yo" in ...). Multi-word
-    # tokens ("xin chào", "how are you") are still matched as phrases.
-    words = set(re.findall(r"[^\W_]+", q, re.UNICODE))
-    for tok in _CHITCHAT_TOKENS:
-        if " " in tok:
-            if tok in q:
-                return True
-        elif tok in words:
-            return True
-    return False
+    """A greeting or thanks and nothing else. With a question next to it, or in "ty thể", it is
+    a question: its answer has to come from the documents."""
+    return _nothing_but(question, _CHITCHAT, _CHITCHAT_WORDS)
 
 
 def _lang_instruction(question: str) -> str:
@@ -216,6 +218,70 @@ def _is_verbose_followup(question: str) -> bool:
         any(tok in q for tok in _VERBOSE_TOKENS)
         or any(tok in q for tok in _SUMMARY_TOKENS)
     )
+
+
+# "Chi tiết hơn", "cho ví dụ": what to do with the last answer, but not what it is about.
+# "Tóm tắt tài liệu" is about the document.
+_FOLLOW_UP = _any_of([
+    *_VERBOSE_TOKENS,
+    *(token for token in _SUMMARY_TOKENS if "tài liệu" not in token),
+    "giải thích", "ví dụ", "ngắn gọn", "ngắn hơn", "đơn giản", "dễ hiểu", "điểm chính", "ý chính",
+    "explain", "example", "examples", "shorter", "simpler",
+])
+_FOLLOW_UP_WORDS = _CHITCHAT_WORDS.union(
+    *(token.split() for token in _CHITCHAT_TOKENS),
+    """
+    viết nói làm cho hãy xin vui lòng ơn với thể được hơn thêm chút cách đi về phần đoạn mục ý điểm nội
+    dung chưa còn vẫn đây kia những liệt kê cụ minh hoạ họa dưới dạng gạch đầu dòng thành theo bằng ra
+    vừa nêu
+    about above an as bullet can could give i in into last more of on one please points previous
+    simple simply this us with would
+    """.split(),
+)
+
+# What points at the answer above. "Trên" is also a place in the body ("chi trên", "phần trên của
+# dạ dày") and "on" ("thuốc trên thận"): only these words are followed by it, and only the end of
+# the phrase or one of the second list comes after it.
+_POINTS_ABOVE = re.compile(
+    r"""(?<!\w)(?:
+        (?:nội\ dung|câu\ trả\ lời|thông\ tin|giải\ thích|phần|mục|đoạn|ý|điều|điểm|vấn\ đề|câu|bảng|danh\ sách
+          |trường\ hợp|bệnh|thuốc|triệu\ chứng)\s+
+        (?:vừa\s+(?:rồi|nêu|nói)
+          |(?:(?:ở|bên|phía)\s+)?trên(?=\s*(?:[^\w\s]|$)
+            |\s+(?:một\ cách|dưới\ dạng|cho|giúp|thành|theo|với|và|là|có|được|thì|hơn|khi|ở|không|để|nhé|ạ|đi)(?!\w)))
+        |the\ above|your\ answer|(?:above|previous|last)\ (?:answer|explanation|text|points?)
+        |(?:answer|explanation|text|points?)\ above
+    )(?!\w)""",
+    re.VERBOSE,
+)
+
+
+def _asks_for_more(question: str) -> bool:
+    return _nothing_but(question, _FOLLOW_UP, _FOLLOW_UP_WORDS)
+
+
+def question_in_full(question: str, chat_history: list[dict[str, Any]] | None) -> str:
+    """The question as it was typed. When it goes on from the answer above it ("chi tiết hơn", "so
+    sánh nội dung trên với metformin"), what it goes on from stands in front of it, or the search
+    would not know the subject. That is the last question with a subject of its own and what
+    follow-ups have added to it since."""
+
+    def goes_on(text: str) -> bool:
+        return bool(_POINTS_ABOVE.search(unicodedata.normalize("NFC", text).lower()))
+
+    if _is_chitchat(question) or not (_asks_for_more(question) or goes_on(question)):
+        return question
+    before: list[str] = []
+    for message in reversed(chat_history or []):
+        earlier = (message.get("content") or "").strip()
+        if message.get("role") != "user" or not earlier or earlier == question.strip():
+            continue
+        if _is_chitchat(earlier) or _asks_for_more(earlier):
+            continue
+        before.insert(0, earlier)
+        if not goes_on(earlier):
+            break
+    return "\n".join([*before, question])
 
 
 # Shared Markdown formatting rules. Both the semantic _answer prompt and the

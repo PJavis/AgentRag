@@ -1,10 +1,10 @@
 """One model call that turns a chat message into what the search needs.
 
 It replaces three steps of the LangGraph flow: the planner that splits a long
-question, the hypothetical passage (HyDE) written for each search, and the
-"previous question + (yêu cầu chi tiết hơn)" patch for follow-ups. The patch only
-knew a list of phrases, so "Liều của nó cho người già?" was searched without the
-drug's name.
+question, the hypothetical passage (HyDE) written for each search, and
+`question_in_full`, which puts the previous question in front of a follow-up. That
+only knows a list of phrases, so it searches "Liều của nó cho người già?" without
+the drug's name.
 
 The call can only add to a search. It has a time limit, and on any failure the
 turn goes on with the question as typed.

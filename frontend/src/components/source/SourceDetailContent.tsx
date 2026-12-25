@@ -4,7 +4,6 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
@@ -64,6 +63,7 @@ import {
 import { formatDistanceToNow } from 'date-fns'
 import { getDateLocale } from '@/lib/utils/date-locale'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
+import { gfm } from '@/lib/utils/markdown'
 import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
@@ -539,7 +539,7 @@ export function SourceDetailContent({
                   const parsedNode = (
                 <div className="prose prose-base prose-neutral dark:prose-invert max-w-none prose-headings:font-semibold prose-a:text-blue-600 prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-p:mb-4 prose-p:leading-7 prose-li:mb-2 prose-img:rounded-md prose-img:border prose-img:border-border">
                   <ReactMarkdown
-                    remarkPlugins={[remarkGfm, remarkMath]}
+                    remarkPlugins={[gfm, remarkMath]}
                     rehypePlugins={[[rehypeKatex, { strict: 'ignore', throwOnError: false }]]}
                     components={{
                       p: ({ children }) => <p className="mb-4">{children}</p>,

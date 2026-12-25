@@ -3,12 +3,12 @@
 import * as HoverCard from '@radix-ui/react-hover-card'
 import { FileText, Image as ImageIcon, Layers } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { Badge } from '@/components/ui/badge'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { gfm } from '@/lib/utils/markdown'
 import type { Citation } from '@/lib/types/api'
 
 interface CitationHoverCardProps {
@@ -52,7 +52,7 @@ function renderExcerptBody(citation: Citation) {
   return (
     <div className="prose prose-xs prose-neutral dark:prose-invert max-w-none break-words">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[gfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { strict: 'ignore', throwOnError: false }]]}
       >
         {excerpt}

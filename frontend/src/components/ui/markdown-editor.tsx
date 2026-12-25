@@ -2,11 +2,15 @@
 
 import dynamic from 'next/dynamic'
 import { forwardRef } from 'react'
+import { gfm } from '@/lib/utils/markdown'
 
 const MDEditor = dynamic(
   () => import('@uiw/react-md-editor').then((mod) => mod.default),
   { ssr: false }
 )
+
+// The preview adds the same plugin once more, without options: these stay.
+const previewOptions = { remarkPlugins: [gfm] }
 
 export interface MarkdownEditorProps {
   value?: string
@@ -30,6 +34,7 @@ export const MarkdownEditor = forwardRef<HTMLDivElement, MarkdownEditorProps>(
           preview={preview}
           height={height}
           hideToolbar={hideToolbar}
+          previewOptions={previewOptions}
           textareaProps={{
             placeholder: placeholder || 'Enter markdown...',
             id: textareaId,

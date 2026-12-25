@@ -11,8 +11,8 @@ import { Play, Loader2 } from 'lucide-react'
 import { Transformation } from '@/lib/types/transformations'
 import { useExecuteTransformation } from '@/lib/hooks/use-transformations'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { gfm } from '@/lib/utils/markdown'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 
 interface TransformationPlaygroundProps {
   transformations: Transformation[] | undefined
@@ -109,7 +109,7 @@ export function TransformationPlayground({ transformations, selectedTransformati
                   <CardContent className="pt-6">
                     <div className="prose prose-sm max-w-none dark:prose-invert">
                       <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
+                        remarkPlugins={[gfm]}
                         components={{
                           table: ({ children }) => (
                             <div className="my-4 overflow-x-auto">

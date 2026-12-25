@@ -2,7 +2,6 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
@@ -11,6 +10,7 @@ import { InlineImageCitation } from '@/components/source/InlineImageCitation'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import type { Citation } from '@/lib/types/api'
+import { gfm } from '@/lib/utils/markdown'
 import { citationPage, openOriginalAtPage } from '@/lib/utils/open-original'
 import {
   convertReferencesToCompactMarkdown,
@@ -104,7 +104,7 @@ export const AnswerMarkdown = memo(function AnswerMarkdown({
         <InlineImageCitation key={`img-${i}-${c.content_hash ?? i}`} citation={c} />
       ))}
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[gfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
           a: LinkComponent,

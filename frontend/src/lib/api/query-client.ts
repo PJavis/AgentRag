@@ -22,7 +22,9 @@ export const QUERY_KEYS = {
   notebooks: ['notebooks'] as const,
   notebook: (id: string) => ['notebooks', id] as const,
   notes: (notebookId?: string) => ['notes', notebookId] as const,
-  note: (id: string) => ['notes', id] as const,
+  // Not below `notes`: saving or deleting any note would load the one in the editor again,
+  // and what somebody else has saved would replace what is being written.
+  note: (id: string) => ['note', id] as const,
   sources: (notebookId?: string) => ['sources', notebookId] as const,
   sourcesInfinite: (notebookId: string) => ['sources', 'infinite', notebookId] as const,
   source: (id: string) => ['sources', id] as const,

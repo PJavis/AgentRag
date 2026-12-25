@@ -91,7 +91,6 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
         notebook_id: notebookId,
       })
     }
-    reset()
     onOpenChange(false)
   }
 

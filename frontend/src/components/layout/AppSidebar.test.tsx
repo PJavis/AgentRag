@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { AppSidebar } from './AppSidebar'
 import { useSidebarStore } from '@/lib/stores/sidebar-store'
 
@@ -13,6 +13,8 @@ vi.mock('@/components/ui/tooltip', () => ({
 }))
 
 describe('AppSidebar', () => {
+  afterEach(() => { vi.mocked(useSidebarStore).mockReset() })
+
   it('renders correctly when expanded', () => {
     render(<AppSidebar />)
 

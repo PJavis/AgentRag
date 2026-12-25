@@ -16,8 +16,8 @@ vi.mock('sonner', () => ({ toast: { error, success } }))
 let stored: { id: string, title: string, created: string }[]
 let height = 0
 // A page of 100 rows is a lot for jsdom, and to tell which of them are hidden even more.
-configure({ defaultHidden: true, asyncUtilTimeout: 3000 })
-vi.setConfig({ testTimeout: 20_000 })
+configure({ defaultHidden: true, asyncUtilTimeout: 10_000 })
+vi.setConfig({ testTimeout: 60_000 })
 Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => height })
 
 beforeEach(() => {

@@ -13,6 +13,10 @@ from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
 
+#: What one request writes. Elasticsearch refuses a request of more than 100 MB, and a passage
+#: takes 20 to 70 kB of it, by the length of its embedding.
+_ENTRIES_PER_REQUEST = 500
+
 
 # Process-wide AsyncElasticsearch singleton. Each new ElasticsearchStore()
 # previously spun up its own aiohttp pool — when the owning script exited
@@ -361,6 +365,37 @@ class ElasticsearchStore:
         except Exception:
             pass  # field already exists or index unavailable — safe to ignore
 
+    async def _bulk(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Send pairs of an action and its content, in as many requests as it takes. The last
+        one makes all of them visible. Returns what Elasticsearch says about refused entries."""
+        refused: list[dict[str, Any]] = []
+        size = 2 * _ENTRIES_PER_REQUEST
+        for start in range(0, len(actions), size):
+            response = await self.client.bulk(
+                body=actions[start : start + size], refresh=start + size >= len(actions)
+            )
+            if response.get("errors"):
+                refused += [
+                    result for item in response["items"] for result in item.values() if result.get("error")
+                ]
+        return refused
+
+    async def _index(self, actions: list[dict[str, Any]]) -> None:
+        """All of them, or none when something fails. The rest of a failed document would be
+        found, and its next try would not see, and not replace, what is not refreshed yet."""
+        try:
+            refused = await self._bulk(actions)
+            if refused:
+                raise RuntimeError(
+                    f"Elasticsearch refused {len(refused)} of {len(actions) // 2} entries: {refused[0]['error']}"
+                )
+        except Exception:
+            try:
+                await self.client.bulk(body=[{"delete": action["index"]} for action in actions[::2]], refresh=True)
+            except Exception as exc:  # noqa: BLE001 — the first error says more
+                logger.warning("a part of what could not be indexed may be left: %s", exc)
+            raise
+
     async def index_segments(
         self,
         chunks: list[dict[str, Any]],
@@ -410,9 +445,7 @@ class ElasticsearchStore:
                 doc_body["image_embedding"] = chunk["image_embedding"]
             actions.append(doc_body)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch bulk indexing had errors: {response}")
+        await self._index(actions)
 
     async def fetch_all_segments(
         self,
@@ -502,16 +535,11 @@ class ElasticsearchStore:
         for seg_id, fields in updates:
             actions.append({"update": {"_index": self.index_name, "_id": seg_id}})
             actions.append({"doc": fields})
-        response = await self.client.bulk(body=actions, refresh=True)
-        missing = 0
-        if response.get("errors"):
-            for item in response.get("items", []):
-                result = item.get("update", {})
-                if result.get("status") == 404:
-                    missing += 1
-                elif result.get("error"):
-                    raise RuntimeError(f"Elasticsearch segment update failed: {result['error']}")
-        return missing
+        refused = await self._bulk(actions)
+        for result in refused:
+            if result.get("status") != 404:
+                raise RuntimeError(f"Elasticsearch segment update failed: {result['error']}")
+        return len(refused)
 
     async def enrichment_counts(self, document_ids: list[str]) -> dict[str, dict[str, int]]:
         """Per document: leaf segments, image segments, leaves carrying a
@@ -898,9 +926,7 @@ class ElasticsearchStore:
             actions.append({"index": {"_index": self.memory_doc_index, "_id": doc_id}})
             actions.append(entry)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch entries indexing had errors: {response}")
+        await self._index(actions)
 
     async def search_entries(
         self,
@@ -1092,9 +1118,7 @@ class ElasticsearchStore:
             actions.append({"index": {"_index": self.memory_doc_index, "_id": doc_id}})
             actions.append(doc)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch synthesis indexing had errors: {response}")
+        await self._index(actions)
 
     async def search_synthesis(
         self,

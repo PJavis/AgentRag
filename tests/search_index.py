@@ -86,17 +86,19 @@ class SearchIndex:
         pass
 
     async def bulk(self, *, body, **_kw):
-        """Writes, and changes what `mark_entries_consolidated` marks."""
-        for action, what in zip(body[::2], body[1::2]):
+        """Writes, deletes by id, and changes what `mark_entries_consolidated` marks."""
+        lines = iter(body)
+        for action in lines:
             (kind, where), = action.items()
             rows = self.rows[where["_index"]]
             there = next((row for row in rows if row.get("_id") == where["_id"]), None)
             if kind == "update":
-                there.update(what["doc"])
+                there.update(next(lines)["doc"])
                 continue
             if there is not None:
                 rows.remove(there)
-            rows.append({**what, "_id": where["_id"]})
+            if kind == "index":
+                rows.append({**next(lines), "_id": where["_id"]})
         return {"errors": False}
 
     async def count(self, *, index, query=None, body=None):

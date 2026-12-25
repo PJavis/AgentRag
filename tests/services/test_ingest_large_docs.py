@@ -10,8 +10,16 @@ import asyncio
 import inspect
 from types import SimpleNamespace
 
+import pytest
+from elasticsearch import ApiError
+
+from src.agentrag.config import settings
 from src.agentrag.ingestion import pipeline
 from src.agentrag.ingestion.contextualizer import Contextualizer
+from src.agentrag.ingestion.stores import elasticsearch_store
+from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from tests.search_index import SearchIndex
+from tests.services.test_reingest_in_place import ingest  # noqa: F401
 
 
 def test_spreadsheets_skip_contextualize(monkeypatch):
@@ -249,3 +257,76 @@ async def test_a_finished_document_is_still_skipped():
         Session(), {"source_id": "a.pdf", "content_hash": "h"}, [], project_id="p"
     )
     assert status == "skipped"
+
+
+class _Elasticsearch(SearchIndex):
+    """Refuses a large request, and a delete by query does not see what was written since the
+    last refresh. `answers`: what it does with the next requests that write."""
+
+    def __init__(self):
+        super().__init__(seg=[], mem=[])
+        self.unseen, self.answers = [], []
+
+    async def bulk(self, *, body, refresh=False):
+        writes = "delete" not in body[0]
+        answer = self.answers.pop(0) if writes and self.answers else None
+        if len(body) > 2 * 1000 or answer == "fails":
+            raise ApiError("413", SimpleNamespace(status=413), None)
+        await super().bulk(body=body)
+        ids = [next(iter(action.values()))["_id"] for action in body[::2]] if writes else []
+        self.unseen = [] if refresh else self.unseen + ids
+        if answer == "refuses one":
+            return {"errors": True, "items": [{"index": {"_id": ids[0], "status": 429, "error": {"reason": "too busy"}}}]}
+        return {"errors": False}
+
+    async def delete_by_query(self, *, index, **kw):
+        unseen = [row for row in self.rows.get(index, []) if row["_id"] in self.unseen]
+        result = await super().delete_by_query(index=index, **kw)
+        self.rows[index] += [row for row in unseen if row not in self.rows[index]]
+        return result
+
+
+@pytest.fixture
+def elasticsearch(monkeypatch) -> _Elasticsearch:
+    index = _Elasticsearch()
+    monkeypatch.setattr(elasticsearch_store, "_SHARED_ES_CLIENT", index)
+    monkeypatch.setattr(settings, "ELASTICSEARCH_INDEX_NAME", "seg")
+    monkeypatch.setattr(settings, "STRUCTMEM_INDEX", "mem")
+    return index
+
+
+async def test_a_book_is_indexed_in_several_requests(elasticsearch):
+    """It was read and embedded completely, and then failed with "ApiError(413, 'None')"."""
+    store = ElasticsearchStore()
+    await store.index_segments([{"content": str(n), "embedding": [0.0]} for n in range(1700)], "Dược thư")
+    await store.index_entries([{"_id": str(n), "content": str(n), "embedding": [0.0]} for n in range(1700)])
+    for index in ("seg", "mem"):
+        assert [row["content"] for row in elasticsearch.rows[index]] == [str(n) for n in range(1700)]
+    changed = [(row["_id"], {"context_text": "c"}) for row in elasticsearch.rows["seg"]]
+    assert await store.update_segments(changed) == 0
+    assert all(row["context_text"] == "c" for row in elasticsearch.rows["seg"])
+    assert elasticsearch.unseen == []
+
+
+@pytest.mark.needs_postgres
+@pytest.mark.parametrize("answer", ["fails", "refuses one"])
+async def test_nothing_is_found_of_a_book_that_was_indexed_in_part(ingest, elasticsearch, monkeypatch, answer):  # noqa: F811
+    class _Pages:
+        def __init__(self, **_kw):
+            pass
+
+        def chunk(self, content, metadata=None):
+            return [{"content": f"{content} {n}", "content_hash": str(n), "segment_type": "text", "section_path": "",
+                     "position": n, "metadata": {}} for n in range(1200)]
+
+    monkeypatch.setattr(pipeline, "ElasticsearchStore", ElasticsearchStore)
+    monkeypatch.setattr(pipeline, "HybridChunker", _Pages)
+    await ingest(ingest.old)
+    elasticsearch.answers = [None, answer]
+    failed = await ingest(ingest.new)
+    assert (failed["status"], elasticsearch.rows["seg"]) == ("failed", [])
+    assert ("too busy" if answer == "refuses one" else "413") in failed["skip_reason"]
+
+    elasticsearch.answers = []
+    assert (await ingest(ingest.new))["status"] == "ingested"
+    assert [row["content"] for row in elasticsearch.rows["seg"]] == [f"{ingest.new} {n}" for n in range(1200)]

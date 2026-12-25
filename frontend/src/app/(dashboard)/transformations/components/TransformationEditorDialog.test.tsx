@@ -23,13 +23,13 @@ beforeEach(() => {
 
 function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5 * 60 * 1000 } } })
-  const listed = { ...stored }
+  const listed = { ...stored }, close = vi.fn()
   const page = (open: boolean) =>
     <QueryClientProvider client={client}>
-      <TransformationEditorDialog open={open} onOpenChange={() => {}} transformation={open ? listed : undefined} />
+      <TransformationEditorDialog open={open} onOpenChange={close} transformation={open ? listed : undefined} />
     </QueryClientProvider>
   const { rerender } = render(page(true))
-  return { set: (open: boolean) => rerender(page(open)) }
+  return { set: (open: boolean) => rerender(page(open)), close }
 }
 
 // Saving the text of five minutes ago removed what somebody else had changed since.
@@ -49,4 +49,17 @@ it('saves that the description was removed', async () => {
   fireEvent.change(screen.getByLabelText('notebooks.addDescription'), { target: { value: '' } })
   fireEvent.click(screen.getByRole('button', { name: 'common.editTransformation' }))
   await waitFor(() => expect(stored.description).toBe(''))
+})
+
+it('does not lose a text by Escape', async () => {
+  const close = show().close
+  await waitFor(() => expect(screen.getByLabelText('prompt')).toHaveValue('Tóm tắt trong 5 ý'))
+  fireEvent.change(screen.getByLabelText('prompt'), { target: { value: 'Tóm tắt trong 3 ý' } })
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(screen.getByLabelText('prompt')).toHaveValue('Tóm tắt trong 3 ý')
+  expect(close).not.toHaveBeenCalled()
+
+  fireEvent.change(screen.getByLabelText('prompt'), { target: { value: 'Tóm tắt trong 5 ý' } })
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(close).toHaveBeenCalledWith(false)
 })

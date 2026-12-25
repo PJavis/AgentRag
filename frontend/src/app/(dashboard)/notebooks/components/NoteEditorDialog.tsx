@@ -37,7 +37,7 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
   const {
     handleSubmit,
     control,
-    formState: { errors },
+    formState: { errors, isDirty },
     reset,
     setValue,
   } = useForm<CreateNoteFormData>({
@@ -102,16 +102,22 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
     onOpenChange(false)
   }
 
+  // A text is not to be lost by a slip; the buttons still close. In the title,
+  // Escape or a click beside it ends the title.
+  const keepUnsaved = (e: Event) => {
+    if (isDirty || document.activeElement?.id === 'note-title') e.preventDefault()
+  }
+
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className={cn(
+      <DialogContent onEscapeKeyDown={keepUnsaved} onInteractOutside={keepUnsaved} className={cn(
           "sm:max-w-3xl w-full max-h-[90vh] overflow-hidden p-0",
           isEditorFullscreen && "!max-w-screen !max-h-screen border-none w-screen h-screen"
       )}>
         <DialogTitle className="sr-only">
           {isEditing ? t('sources.editNote') : t('sources.createNote')}
         </DialogTitle>
-        <form onSubmit={handleSubmit(onSubmit)} className="flex h-full flex-col min-w-0">
+        <form onSubmit={handleSubmit(onSubmit)} className={cn("flex flex-col min-w-0", isEditorFullscreen ? "h-full" : "max-h-[90vh]")}>
           {isEditing && noteLoading ? (
             <div className="flex-1 flex items-center justify-center py-10">
               <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
@@ -123,7 +129,7 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
                   id="note-title"
                   name="title"
                   value={watchTitle ?? ''}
-                  onSave={(value) => setValue('title', value || '')}
+                  onSave={(value) => setValue('title', value || '', { shouldDirty: true })}
                   placeholder={t('sources.addTitle')}
                   emptyText={t('sources.untitledNote')}
                   className="text-xl font-semibold"

@@ -48,7 +48,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
   const {
     control,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isDirty },
     reset,
   } = useForm<TransformationFormData>({
     resolver: zodResolver(transformationSchema),
@@ -105,18 +105,27 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
     onOpenChange(false)
   }
 
+  // A text is not to be lost by a slip; the buttons still close.
+  const keepUnsaved = (e: Event) => {
+    if (isDirty) e.preventDefault()
+  }
+
   const isSaving = transformation ? updateTransformation.isPending : createTransformation.isPending
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-4xl w-full max-h-[90vh] overflow-hidden p-0">
+      <DialogContent
+        className="sm:max-w-4xl w-full max-h-[90vh] overflow-hidden p-0"
+        onEscapeKeyDown={keepUnsaved}
+        onInteractOutside={keepUnsaved}
+      >
         <DialogTitle className="sr-only">
           {isEditing ? t('common.edit') : t('transformations.createNew')}
         </DialogTitle>
         <DialogDescription className="sr-only">
            {isEditing ? t('common.editTransformation') : t('transformations.createNew')}
         </DialogDescription>
-        <form onSubmit={handleSubmit(onSubmit)} className="flex h-full flex-col">
+        <form onSubmit={handleSubmit(onSubmit)} className="flex max-h-[90vh] flex-col">
           {isEditing && isLoading ? (
             <div className="flex-1 flex items-center justify-center py-10">
               <span className="text-sm text-muted-foreground">{t('common.loading')}</span>

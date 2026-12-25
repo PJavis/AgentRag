@@ -136,7 +136,8 @@ export default function CostDashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold">LLM Cost & Token Dashboard</h1>
           <p className="text-sm text-muted-foreground">
-            In-memory ledger — cleared on server restart. Auto-refresh every 5s.
+            The last 5,000 LLM calls, counted only while the server runs with
+            LLM_COST_TRACKING_ENABLED=true (off by default). Auto-refresh every 5s.
           </p>
         </div>
         <Button

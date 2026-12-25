@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import json
 import logging
 import threading
 import time
@@ -27,6 +26,7 @@ from typing import Any
 
 from redis.exceptions import RedisError
 
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,6 @@ _ID_SEQ = itertools.count(1)
 # ── Valkey clients (lazily created; one per loop is fine for our load) ───────
 _ASYNC_CLIENT = None
 _SYNC_CLIENT = None
-_VALKEY_DISABLED = False  # latched true after first failure
 
 _PRICE_PER_1M = {
     "gemini-2.5-pro":          (1.25, 10.00),
@@ -103,32 +102,20 @@ def _price_for(model: str) -> tuple[float, float]:
 
 def _sync_client():
     """Sync Redis/Valkey client for blocking contexts (e.g. tests)."""
-    global _SYNC_CLIENT, _VALKEY_DISABLED
-    if _VALKEY_DISABLED or not settings.REDIS_URL:
-        return None
-    if _SYNC_CLIENT is None:
-        try:
-            from redis import Redis  # sync client
-            _SYNC_CLIENT = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-        except Exception as exc:  # pragma: no cover — import-only guard
-            logger.debug("cost: sync redis init failed (%s); using fallback", exc)
-            _VALKEY_DISABLED = True
-            return None
+    global _SYNC_CLIENT
+    if _SYNC_CLIENT is None and settings.REDIS_URL:
+        from redis import Redis  # sync client
+
+        _SYNC_CLIENT = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     return _SYNC_CLIENT
 
 
 def _async_client():
-    global _ASYNC_CLIENT, _VALKEY_DISABLED
-    if _VALKEY_DISABLED or not settings.REDIS_URL:
-        return None
-    if _ASYNC_CLIENT is None:
-        try:
-            from redis.asyncio import Redis as AsyncRedis
-            _ASYNC_CLIENT = AsyncRedis.from_url(settings.REDIS_URL, decode_responses=True)
-        except Exception as exc:  # pragma: no cover
-            logger.debug("cost: async redis init failed (%s); using fallback", exc)
-            _VALKEY_DISABLED = True
-            return None
+    global _ASYNC_CLIENT
+    if _ASYNC_CLIENT is None and settings.REDIS_URL:
+        from redis.asyncio import Redis as AsyncRedis
+
+        _ASYNC_CLIENT = AsyncRedis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
     return _ASYNC_CLIENT
 
 
@@ -144,6 +131,7 @@ def _coerce_entry(fields: dict[str, str], entry_id: str | None = None) -> dict[s
         "out_tokens": int(fields.get("out_tokens", 0) or 0),
         "usd": float(fields.get("usd", 0.0) or 0.0),
         "usage_source": fields.get("usage_source", "estimate"),
+        "reasoning_tokens": int(fields.get("reasoning_tokens", 0) or 0),
         "cache_hit_tokens": int(fields.get("cache_hit_tokens", 0) or 0),
         "cache_miss_tokens": int(fields.get("cache_miss_tokens", 0) or 0),
     }
@@ -151,7 +139,6 @@ def _coerce_entry(fields: dict[str, str], entry_id: str | None = None) -> dict[s
 
 def _stream_xadd_sync(entry: dict[str, Any]) -> bool:
     """Push entry to Valkey stream synchronously. Returns False on failure."""
-    global _VALKEY_DISABLED
     client = _sync_client()
     if client is None:
         return False
@@ -160,13 +147,11 @@ def _stream_xadd_sync(entry: dict[str, Any]) -> bool:
         client.xadd(_STREAM_KEY, fields, maxlen=_STREAM_MAXLEN, approximate=True)
         return True
     except RedisError as exc:
-        logger.warning("cost: stream XADD failed (%s); disabling Valkey ledger", exc)
-        _VALKEY_DISABLED = True
+        logger.warning("cost: only this process knows of one call: XADD failed (%s)", exc)
         return False
 
 
 async def _stream_xadd_async(entry: dict[str, Any]) -> bool:
-    global _VALKEY_DISABLED
     client = _async_client()
     if client is None:
         return False
@@ -175,8 +160,7 @@ async def _stream_xadd_async(entry: dict[str, Any]) -> bool:
         await client.xadd(_STREAM_KEY, fields, maxlen=_STREAM_MAXLEN, approximate=True)
         return True
     except RedisError as exc:
-        logger.warning("cost: async XADD failed (%s); disabling Valkey ledger", exc)
-        _VALKEY_DISABLED = True
+        logger.warning("cost: only this process knows of one call: async XADD failed (%s)", exc)
         return False
 
 
@@ -202,6 +186,7 @@ def record_llm_call(
     out_tokens: int | None = None
     hit_tokens = 0
     miss_tokens: int | None = None
+    reasoning_tokens = 0
     if usage is not None:
         in_tokens = getattr(usage, "prompt_tokens", None)
         out_tokens = getattr(usage, "completion_tokens", None)
@@ -209,6 +194,9 @@ def record_llm_call(
         hit_tokens = int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0)
         raw_miss = getattr(usage, "prompt_cache_miss_tokens", None)
         miss_tokens = int(raw_miss) if raw_miss is not None else None
+        # Part of completion_tokens. More than 0 means the model was thinking.
+        details = getattr(usage, "completion_tokens_details", None)
+        reasoning_tokens = int(getattr(details, "reasoning_tokens", 0) or 0)
     if in_tokens is None:
         in_tokens = _estimate_tokens(in_text)
     if out_tokens is None:
@@ -232,6 +220,7 @@ def record_llm_call(
         "latency_ms": round(latency_ms, 2),
         "in_tokens": int(in_tokens),
         "out_tokens": int(out_tokens),
+        "reasoning_tokens": reasoning_tokens,
         "usd": usd,
         "usage_source": "provider" if usage is not None else "estimate",
         "cache_hit_tokens": int(hit_tokens),
@@ -251,17 +240,18 @@ def record_llm_call(
         _stream_xadd_sync(entry)
 
 
-def _read_entries() -> list[dict[str, Any]]:
-    """Read full ledger (Valkey stream if available, else deque)."""
+def _read_entries() -> tuple[list[dict[str, Any]], str]:
+    """The full ledger and where it is from: Valkey's stream if available, else the deque."""
     client = _sync_client()
     if client is not None:
         try:
-            raw = client.xrange(_STREAM_KEY, min="-", max="+", count=_STREAM_MAXLEN)
-            return [_coerce_entry(fields, entry_id) for entry_id, fields in raw]
+            # All of it: the stream may be a little longer than _STREAM_MAXLEN.
+            raw = client.xrange(_STREAM_KEY)
+            return [_coerce_entry(fields, entry_id) for entry_id, fields in raw], "valkey"
         except RedisError as exc:
             logger.warning("cost: XRANGE failed (%s); falling back to in-process ledger", exc)
     with _LOCK:
-        return list(_LEDGER)
+        return list(_LEDGER), "in-process"
 
 
 def _percentile(values: list[float], p: float) -> float:
@@ -279,7 +269,7 @@ def _percentile(values: list[float], p: float) -> float:
 
 def recent(n: int = 20) -> list[dict[str, Any]]:
     """Last n ledger entries, oldest first. Test/debug introspection."""
-    return _read_entries()[-n:]
+    return _read_entries()[0][-n:]
 
 
 def reset_ledger() -> None:
@@ -289,7 +279,7 @@ def reset_ledger() -> None:
 
 
 def cost_summary() -> dict[str, Any]:
-    entries = _read_entries()
+    entries, backend = _read_entries()
     per_task: dict[str, dict[str, Any]] = {}
     per_model: dict[str, dict[str, Any]] = {}
     per_task_lat: dict[str, list[float]] = {}
@@ -322,7 +312,6 @@ def cost_summary() -> dict[str, Any]:
             samples = lat_bucket.get(k, [])
             s["p50_latency_ms"] = round(_percentile(samples, 50), 1)
             s["p95_latency_ms"] = round(_percentile(samples, 95), 1)
-    backend = "valkey" if (_sync_client() is not None and not _VALKEY_DISABLED) else "in-process"
     # Provider-side prefix cache accounting. These are counts the provider
     # reported, not estimates — a low hit rate on a workload with a large stable
     # prefix means the prompt is shaped wrong, not that caching is unavailable.
@@ -347,7 +336,7 @@ def cost_summary() -> dict[str, Any]:
 def recent_calls(limit: int = 50, since: float | None = None) -> list[dict[str, Any]]:
     """Most-recent calls, newest first. Optional `since` filters by epoch seconds."""
     limit = max(1, min(limit, 500))
-    entries = _read_entries()
+    entries, _ = _read_entries()
     if since is not None:
         entries = [e for e in entries if e.get("timestamp", 0) >= since]
     entries.reverse()
@@ -361,8 +350,8 @@ def recent_calls(limit: int = 50, since: float | None = None) -> list[dict[str, 
     ]
 
 
-def reset_ledger() -> None:
-    """Clear both Valkey stream and in-process fallback."""
+def clear_shared_ledger() -> None:
+    """Delete the stored call history (Valkey stream) and the in-process copy."""
     with _LOCK:
         _LEDGER.clear()
     client = _sync_client()

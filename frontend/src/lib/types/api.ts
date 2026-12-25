@@ -32,10 +32,8 @@ export interface SourceListResponse {
   created: string
   updated: string
   file_available?: boolean
-  // ADD: Async processing fields from Python API
-  command_id?: string
-  status?: string
-  processing_info?: Record<string, unknown>
+  status?: string    // processing | completed | failed
+  message?: string   // why it failed
   // Granular ingest progress (Phase 2/3): live status chip.
   ingest_stage?: string | null   // queued|parsing|searchable|enriching|done|done_partial|failed
   parse_total_pages?: number | null
@@ -49,21 +47,8 @@ export interface SourceDetailResponse extends SourceListResponse {
   notebooks?: string[]  // List of notebook IDs this source is linked to
 }
 
-export type SourceResponse = SourceDetailResponse
-
-export interface SourceStatusResponse {
-  status?: string
-  message: string
-  processing_info?: Record<string, unknown>
-  command_id?: string
-}
-
-export interface SettingsResponse {
-  default_content_processing_engine_doc?: string
-  default_content_processing_engine_url?: string
-  default_embedding_option?: string
-  auto_delete_files?: string
-  youtube_preferred_languages?: string[]
+export interface SourceResponse extends SourceDetailResponse {
+  deduplicated?: boolean  // The same file was there already; this is its source
 }
 
 export interface CreateNotebookRequest {
@@ -105,16 +90,9 @@ export interface CreateSourceRequest {
   // New multi-notebook support
   notebooks?: string[]
   // Required fields
-  type: 'link' | 'upload' | 'text'
-  url?: string
-  file_path?: string
+  type: 'upload' | 'text'
   content?: string
   title?: string
-  transformations?: string[]
-  embed?: boolean
-  delete_source?: boolean
-  // New async processing support
-  async_processing?: boolean
 }
 
 export interface UpdateNoteRequest {
@@ -128,10 +106,6 @@ export interface UpdateSourceRequest {
   type?: 'link' | 'upload' | 'text'
   url?: string
   content?: string
-}
-
-export interface APIError {
-  detail: string
 }
 
 // Source Chat Types
@@ -171,7 +145,7 @@ export interface Citation {
   image_url?: string | null
 }
 
-export interface SourceChatMessage {
+export interface ChatMessage {
   id: string
   type: 'human' | 'ai'
   content: string
@@ -183,22 +157,18 @@ export interface SourceChatMessage {
   plan_subqueries?: unknown[]
   sql_query?: string | null
   follow_ups?: string[]
-  semantic_cache_hit?: boolean | null
   domain_route?: string | null
   retrieval_mode?: string | null
   /** Client-only: the stream broke after some output. Never sent by the server. */
   error?: string | null
-}
-
-export interface SourceChatContextIndicator {
-  sources: string[]
-  insights: string[]
-  notes: string[]
+  /** Client-only, with `error`: what was asked, for Retry. */
+  question?: string
+  /** Of a question that names its sources (a quick summary). */
+  source_ids?: string[] | null
 }
 
 export interface SourceChatSessionWithMessages extends SourceChatSession {
-  messages: SourceChatMessage[]
-  context_indicators?: SourceChatContextIndicator
+  messages: ChatMessage[]
 }
 
 export interface CreateSourceChatSessionRequest {
@@ -209,20 +179,13 @@ export interface CreateSourceChatSessionRequest {
 
 export interface UpdateSourceChatSessionRequest {
   title?: string
-  model_override?: string
+  model_override?: string | null
 }
 
 export interface SendMessageRequest {
   message: string
   model_override?: string
-}
-
-export interface SourceChatStreamEvent {
-  type: 'user_message' | 'ai_message' | 'context_indicators' | 'complete' | 'error'
-  content?: string
-  data?: unknown
-  message?: string
-  timestamp?: string
+  verbosity?: 'concise' | 'detailed'
 }
 
 // Notebook Chat Types
@@ -251,27 +214,8 @@ export interface ChatTimings {
   [stage: string]: number | undefined
 }
 
-export interface NotebookChatMessage {
-  id: string
-  type: 'human' | 'ai'
-  content: string
-  timestamp?: string
-  citations?: Array<Record<string, unknown>>
-  tool_trace?: ToolTraceEntry[]
-  reasoning_path?: string | null
-  timings_ms?: ChatTimings
-  plan_subqueries?: unknown[]
-  sql_query?: string | null
-  follow_ups?: string[]
-  semantic_cache_hit?: boolean | null
-  domain_route?: string | null
-  retrieval_mode?: string | null
-  /** Client-only: the stream broke after some output. Never sent by the server. */
-  error?: string | null
-}
-
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {
-  messages: NotebookChatMessage[]
+  messages: ChatMessage[]
 }
 
 export interface CreateNotebookChatSessionRequest {
@@ -341,28 +285,10 @@ export interface DomainFilterValue {
 export interface SendNotebookChatMessageRequest {
   session_id: string
   message: string
-  context: {
-    sources: Array<Record<string, unknown>>
-    notes: Array<Record<string, unknown>>
-  }
+  // What it may search: only these sources, or all but these
+  source_ids?: string[]
+  excluded_source_ids?: string[]
   model_override?: string
   domain_filter?: DomainFilterValue | null
   verbosity?: 'concise' | 'detailed' | null
-}
-
-export interface BuildContextRequest {
-  notebook_id: string
-  context_config: {
-    sources: Record<string, string>
-    notes: Record<string, string>
-  }
-}
-
-export interface BuildContextResponse {
-  context: {
-    sources: Array<Record<string, unknown>>
-    notes: Array<Record<string, unknown>>
-  }
-  token_count: number
-  char_count: number
 }

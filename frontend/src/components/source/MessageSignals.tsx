@@ -1,13 +1,11 @@
 'use client'
 
-import { Zap, Brain, Database, RotateCcw, Hospital, Sparkles } from 'lucide-react'
+import { Zap, Brain, Database, RotateCcw, Hospital } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { NotebookChatMessage, SourceChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 
-type ChatMsg = NotebookChatMessage | SourceChatMessage
-
-export function deriveCritiqueState(message: ChatMsg): 'verified' | 'corrected' | null {
+export function deriveCritiqueState(message: ChatMessage): 'verified' | 'corrected' | null {
   const ranCritique = (message.timings_ms?.critique ?? 0) > 0
   if (!ranCritique) return null
   const corrected = (message.tool_trace ?? []).some(
@@ -22,7 +20,7 @@ const PATH_META: Record<string, { labelKey: string; icon: typeof Zap }> = {
   structured: { labelKey: 'ragSignals.structured', icon: Database },
 }
 
-export function MessageSignals({ message }: { message: ChatMsg }) {
+export function MessageSignals({ message }: { message: ChatMessage }) {
   const { t } = useTranslation()
   const path = message.reasoning_path || ''
   const pathMeta = PATH_META[path]
@@ -41,16 +39,6 @@ export function MessageSignals({ message }: { message: ChatMsg }) {
     chips.push(
       <Badge key="path" variant="outline" className="text-[10px] h-5 font-mono animate-in fade-in">
         {path}
-      </Badge>,
-    )
-  }
-
-  if (message.semantic_cache_hit) {
-    chips.push(
-      <Badge key="cache" variant="secondary"
-        className="text-[10px] h-5 gap-1 animate-in fade-in text-amber-700 dark:text-amber-300"
-        title={t('ragSignals.cacheTitle')}>
-        <Sparkles className="h-3 w-3" />{t('ragSignals.instantCached')}
       </Badge>,
     )
   }

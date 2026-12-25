@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from src.agentrag.config import settings
 from src.agentrag.observability import cost as ledger
@@ -62,3 +63,55 @@ def test_record_no_op_when_tracking_disabled(monkeypatch):
     monkeypatch.setattr(settings, "LLM_COST_TRACKING_ENABLED", False)
     ledger.record_llm_call(task="x", model="m", latency_ms=1, in_text="x", out_text="y")
     assert ledger.cost_summary()["total_calls"] == 0
+
+
+class _Valkey:
+    """The stream, with a switch for the server."""
+
+    def __init__(self):
+        self.up, self.entries = True, []
+
+    def _ask(self):
+        if not self.up:
+            raise RedisConnectionError("gone")
+
+    def xadd(self, _key, fields, **_kw):
+        self._ask()
+        self.entries.append((f"{len(self.entries)}-0", fields))
+
+    def xrange(self, _key, min="-", max="+", count=None):
+        self._ask()
+        return self.entries[:count]
+
+
+@pytest.fixture
+def valkey(monkeypatch):
+    server = _Valkey()
+    monkeypatch.setattr(ledger, "_sync_client", lambda: server)
+    return server
+
+
+def _call(task):
+    ledger.record_llm_call(task=task, model="m", latency_ms=1, in_text="x", out_text="y")
+
+
+# Until the process was restarted, the costs of all later calls were kept in its
+# memory only: missing in the other processes, and lost with it.
+def test_the_ledger_is_used_again_when_valkey_is_back(valkey):
+    _call("before")
+    valkey.up = False
+    _call("while it is away")
+    assert ledger.cost_summary()["backend"] == "in-process"
+    valkey.up = True
+    _call("after")
+    assert [fields["task"] for _, fields in valkey.entries] == ["before", "after"]
+    assert ledger.cost_summary()["backend"] == "valkey"
+
+
+# Valkey cuts the stream only now and then, so that it holds up to 99 calls more
+# than its limit. The newest of them were missing on the cost page.
+def test_a_full_ledger_shows_the_newest_call(valkey, monkeypatch):
+    monkeypatch.setattr(ledger, "_STREAM_MAXLEN", 3)
+    for n in range(5):
+        _call(f"call {n}")
+    assert ledger.recent_calls(limit=1)[0]["task"] == "call 4"

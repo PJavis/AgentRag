@@ -1,7 +1,7 @@
 'use client'
 
 import { useAuth } from '@/lib/hooks/use-auth'
-import { useVersionCheck } from '@/lib/hooks/use-version-check'
+import { forgetPage, rememberPage } from '@/lib/utils/page-before-login'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -19,19 +19,15 @@ export default function DashboardLayout({
   const router = useRouter()
   const [hasCheckedAuth, setHasCheckedAuth] = useState(false)
 
-  // Check for version updates once per session
-  useVersionCheck()
-
   useEffect(() => {
     // Mark that we've completed the initial auth check
     if (!isLoading) {
       setHasCheckedAuth(true)
 
-      // Redirect to login if not authenticated
-      if (!isAuthenticated) {
-        // Store the current path to redirect back after login
-        const currentPath = window.location.pathname + window.location.search
-        sessionStorage.setItem('redirectAfterLogin', currentPath)
+      if (isAuthenticated) {
+        forgetPage()
+      } else {
+        rememberPage()
         router.push('/login')
       }
     }

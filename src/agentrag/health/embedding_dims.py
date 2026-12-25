@@ -1,5 +1,5 @@
 """Startup check: the configured embedder must produce vectors of the size the
-segment index was built with.
+search indexes (passages, facts, chat memory) were built with.
 
 A wrong embedding server (e.g. bge-m3 1024-dim where the index holds 768-dim
 e5-FT vectors) gives no error at ingest-config time; kNN just breaks or quietly
@@ -56,9 +56,7 @@ async def verify_embedding_dims(*, es, embedder, index: str, timeout_s: float = 
     if embed_dims != index_dims:
         raise EmbeddingDimMismatch(
             f"Embedder returns {embed_dims}-dim vectors but index {index!r} holds "
-            f"{index_dims}-dim vectors. The embedding server is serving a different "
-            "model than the one the corpus was indexed with (check which TEI is on "
-            "EMBEDDING_BASE_URL — `make serve-embed` serves the e5-FT model)."
+            f"{index_dims}-dim vectors."
         )
     return f"embedding dims match: {index_dims}"
 
@@ -67,9 +65,24 @@ async def check_embedding_dims_at_startup(settings) -> None:
     from src.agentrag.ingestion.embedders.factory import build_embedding_provider
     from src.agentrag.ingestion.stores.elasticsearch_store import _get_shared_es_client
 
-    result = await verify_embedding_dims(
-        es=_get_shared_es_client(),
-        embedder=build_embedding_provider(settings),
-        index=settings.ELASTICSEARCH_INDEX_NAME,
-    )
-    (logger.warning if result.startswith("skipped") else logger.info)("startup: %s", result)
+    indexes = [settings.ELASTICSEARCH_INDEX_NAME]
+    if settings.STRUCTMEM_ENABLED:
+        indexes.append(settings.STRUCTMEM_INDEX)
+    if settings.CHAT_STRUCTMEM_ENABLED:
+        indexes.append(settings.CHAT_MEMORY_INDEX)
+    es, embedder = _get_shared_es_client(), build_embedding_provider(settings)
+    results = await asyncio.gather(
+        *(verify_embedding_dims(es=es, embedder=embedder, index=index) for index in indexes), return_exceptions=True)
+
+    wrong = [str(result) for result in results if isinstance(result, EmbeddingDimMismatch)]
+    if wrong:
+        raise EmbeddingDimMismatch(
+            " ".join(wrong) + " Either the embedding server serves another model than the documents were indexed "
+            "with (check which TEI is on EMBEDDING_BASE_URL — `make serve-embed` serves the e5-FT model), or the "
+            "index is left over from the model before: then delete it. An empty one takes its place, and only "
+            "documents and chats that come after that fill it."
+        )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+        (logger.warning if result.startswith("skipped") else logger.info)("startup: %s", result)

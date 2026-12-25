@@ -5,6 +5,7 @@ Zustand-based state management for authentication, modals, and application-level
 ## Key Components
 
 - **`auth-store.ts`**: Authentication state (token, isAuthenticated) with login, logout, auth checking, and Zustand persistence
+- **`chat-turns-store.ts`**: Questions whose answers are on their way, broke off or were stopped, of both chats. Filled and read by `useConversations` only; not persisted
 - **Modal stores** (imported via hooks): Modal visibility and data state management
 - **Settings persistence**: Auto-saves sensitive state (token, auth status) to localStorage via Zustand persist middleware
 

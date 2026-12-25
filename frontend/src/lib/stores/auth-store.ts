@@ -181,31 +181,17 @@ export const useAuthStore = create<AuthState>()(
           })
           
           if (response.ok) {
-            set({ 
-              isAuthenticated: true, 
-              lastAuthCheck: now,
-              isCheckingAuth: false 
-            })
-            return true
-          } else {
-            set({
-              isAuthenticated: false,
-              token: null,
-              lastAuthCheck: null,
-              isCheckingAuth: false
-            })
-            return false
+            set({ isAuthenticated: true, lastAuthCheck: now })
+          } else if (response.status === 401) {
+            set({ isAuthenticated: false, token: null, lastAuthCheck: null })
           }
+          // Another answer (too many requests, a server that restarts) says
+          // nothing about the token. Without it the user would be signed out.
         } catch (error) {
           console.error('checkAuth error:', error)
-          set({ 
-            isAuthenticated: false, 
-            token: null,
-            lastAuthCheck: null,
-            isCheckingAuth: false 
-          })
-          return false
         }
+        set({ isCheckingAuth: false })
+        return get().isAuthenticated
       }
     }),
     {

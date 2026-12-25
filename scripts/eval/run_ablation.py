@@ -1,9 +1,17 @@
 """Ablation benchmark runner — subprocess-per-config matrix over run_benchmark.py.
 
-This sweeps the RAG workstream flags (Contextual Retrieval, RAPTOR, CRAG,
-Adaptive Routing, Semantic Cache, Agent Multi-hop) by running the full
-9-metric benchmark (scripts/eval/run_benchmark.py) once per configuration, then
-emits a markdown comparison table across the judged metrics + latency/cost/failure.
+This sweeps the RAG workstream flags (Contextual Retrieval, RAPTOR, CRAG) by
+running the full 9-metric benchmark (scripts/eval/run_benchmark.py) once per
+configuration, then emits a markdown comparison table across the judged metrics +
+latency/cost/failure.
+
+IT DELETES EVERY DOCUMENT of the installation in .env, with its passages, facts,
+insights and links to notebooks, each time before it builds an index. So it starts
+only with --delete-all-documents. Without it, it names the database and the indexes
+that it would empty, and ends. To keep your documents, set POSTGRES_DB,
+ELASTICSEARCH_INDEX_NAME, STRUCTMEM_INDEX, ELASTICSEARCH_ENTITY_INDEX_NAME and
+ELASTICSEARCH_RELATIONSHIP_INDEX_NAME in the environment to names of their own (the
+database needs `alembic upgrade head` first).
 
 Why subprocess-per-config:
   The config is a pydantic BaseSettings *singleton* read once at import time
@@ -23,9 +31,9 @@ agent over N×(suites) questions plus an LLM judge, so the full matrix takes
 hours. It needs the live stack: Postgres + Elasticsearch + a DeepSeek API key
 (judge + LLM) + Ollama (embeddings). It is NOT run in CI.
 
-Usage (run by a human, on the live stack):
-  uv run python scripts/eval/run_ablation.py --suite both --n 20
-  uv run python scripts/eval/run_ablation.py --only baseline,full --n 10
+Usage (run by a human, on a stack whose documents may go):
+  uv run python scripts/eval/run_ablation.py --delete-all-documents --suite both --n 20
+  uv run python scripts/eval/run_ablation.py --delete-all-documents --only baseline,full --n 10
 """
 from __future__ import annotations
 
@@ -39,6 +47,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 # Config-name → env-override dict. Each override turns workstream flags "true"
 # in the child process (all default off). "baseline" runs the plain system.
@@ -47,21 +57,11 @@ ABLATIONS: dict[str, dict[str, str]] = {
     "cr": {"CONTEXTUAL_RETRIEVAL_ENABLED": "true"},
     # Isolated single-WS rows (P1 Task 6) — clean attribution per feature.
     "crag_only": {"CRAG_ENABLED": "true"},
-    "fastpath_only": {"ADAPTIVE_ROUTING_ENABLED": "true"},
-    "semcache_only": {"SEMANTIC_CACHE_ENABLED": "true"},
-    "multihop_only": {"AGENT_MULTIHOP_ENABLED": "true"},
     "cr_raptor": {"CONTEXTUAL_RETRIEVAL_ENABLED": "true", "RAPTOR_ENABLED": "true"},
-    "cr_raptor_crag": {
-        "CONTEXTUAL_RETRIEVAL_ENABLED": "true",
-        "RAPTOR_ENABLED": "true",
-        "CRAG_ENABLED": "true",
-    },
     "full": {
         "CONTEXTUAL_RETRIEVAL_ENABLED": "true",
         "RAPTOR_ENABLED": "true",
         "CRAG_ENABLED": "true",
-        "SEMANTIC_CACHE_ENABLED": "true",
-        "AGENT_MULTIHOP_ENABLED": "true",
     },
 }
 
@@ -86,9 +86,6 @@ WS_FLAGS: tuple[str, ...] = (
     "CONTEXTUAL_RETRIEVAL_ENABLED",
     "RAPTOR_ENABLED",
     "CRAG_ENABLED",
-    "AGENT_MULTIHOP_ENABLED",
-    "ADAPTIVE_ROUTING_ENABLED",
-    "SEMANTIC_CACHE_ENABLED",
 )
 
 
@@ -116,6 +113,18 @@ def build_env(base: dict, overrides: dict) -> dict:
     return env
 
 
+def corpus_indices() -> list[str]:
+    """As the benchmark finds them: from the environment or .env."""
+    from src.agentrag.config import settings  # not above: --help needs no .env
+
+    return [
+        settings.ELASTICSEARCH_INDEX_NAME,
+        settings.STRUCTMEM_INDEX,
+        settings.ELASTICSEARCH_ENTITY_INDEX_NAME,
+        settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME,
+    ]
+
+
 def wipe_corpus_indices() -> None:
     """Delete the corpus ES indices so each config rebuilds clean (no leftover
     chunks from a previous config / prior run mixing into retrieval). Best
@@ -123,13 +132,10 @@ def wipe_corpus_indices() -> None:
     import urllib.error
     import urllib.request
 
-    es = os.environ.get("ELASTICSEARCH_URL", "http://localhost:9200").rstrip("/")
-    for idx in (
-        os.environ.get("ELASTICSEARCH_INDEX_NAME", "agentrag_segments"),
-        os.environ.get("STRUCTMEM_INDEX", "agentrag_memory_doc"),
-        os.environ.get("ELASTICSEARCH_ENTITY_INDEX_NAME", "agentrag_entities"),
-        os.environ.get("ELASTICSEARCH_RELATIONSHIP_INDEX_NAME", "agentrag_relationships"),
-    ):
+    from src.agentrag.config import settings
+
+    es = settings.ELASTICSEARCH_URL.rstrip("/")
+    for idx in corpus_indices():
         try:
             req = urllib.request.Request(f"{es}/{idx}", method="DELETE")
             urllib.request.urlopen(req, timeout=30).read()
@@ -153,9 +159,6 @@ def wipe_corpus_db() -> None:
     import asyncio
 
     async def _wipe() -> None:
-        import sys
-        if str(ROOT) not in sys.path:
-            sys.path.insert(0, str(ROOT))  # parent script lacks repo root on path
         from sqlalchemy import delete
         from src.agentrag.database import AsyncSessionLocal
         from src.agentrag.database.models import Document, Segment
@@ -184,7 +187,7 @@ def build_cmd(
 
     skip_ingest=True reuses the index already built by the first config of the
     same index-shape group (only CR/RAPTOR change the index; query-time flags
-    like CRAG/MULTIHOP/ADAPTIVE_ROUTING/SEMANTIC_CACHE don't), so siblings run
+    like CRAG don't), so siblings run
     against it without a costly re-ingest + graph-extraction.
 
     group_size>0 merges that many gold contexts per ingested doc (passed to the
@@ -259,7 +262,7 @@ def _build_markdown(date: str, suite: str, n: int, judge_provider: str, rows: li
         "known baseline (off) then its own flag(s) set in the child env before `settings`",
         "import. Configs are **grouped by index-shape** `(CR, RAPTOR)`: the first member of",
         "each shape re-ingests (`STRUCTMEM_INGEST_MODE=sync`); query-time-only siblings",
-        "(CRAG/MULTIHOP/ADAPTIVE_ROUTING/SEMANTIC_CACHE) reuse that index via `--skip-ingest`.",
+        "(CRAG) reuse that index via `--skip-ingest`.",
         "",
         "## Acceptance gates",
         "",
@@ -292,6 +295,11 @@ def main() -> None:
         default=0,
         help="merge N gold contexts per ingested doc (0=one/doc; ≥8 lets RAPTOR/CR actually build)",
     )
+    p.add_argument(
+        "--delete-all-documents",
+        action="store_true",
+        help="needed to start: every document of the installation in .env is deleted",
+    )
     args = p.parse_args()
 
     date = args.date or datetime.date.today().isoformat()
@@ -304,6 +312,15 @@ def main() -> None:
     else:
         selected = list(ABLATIONS)
 
+    if not args.delete_all_documents:
+        from src.agentrag.config import settings
+
+        raise SystemExit(
+            f"Not started: every document in the database {settings.POSTGRES_DB!r} on {settings.POSTGRES_HOST} "
+            f"and in the search indexes {', '.join(corpus_indices())} would be deleted. "
+            "Add --delete-all-documents if they may go."
+        )
+
     eval_dir = ROOT / "data" / "eval"
     eval_dir.mkdir(parents=True, exist_ok=True)
 
@@ -311,7 +328,7 @@ def main() -> None:
     # ingested ONCE; siblings reuse it via --skip-ingest. The first member of a
     # group wipes + re-ingests; the rest skip ingest. This cuts the dominant
     # cost (per-config re-ingest + StructMem graph-extraction) from one-per-row
-    # to one-per-index-shape (e.g. 8 rows → 3 ingests). Output order still
+    # to one-per-index-shape (5 rows → 3 ingests). Output order still
     # follows `selected`.
     groups: dict[tuple[str, str], list[str]] = {}
     group_order: list[tuple[str, str]] = []

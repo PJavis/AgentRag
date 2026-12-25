@@ -1,11 +1,8 @@
 import { render, screen } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
 import { ChatColumn } from './ChatColumn'
-import { useNotes } from '@/lib/hooks/use-notes'
 import { useNotebookChat } from '@/lib/hooks/useNotebookChat'
 
-// Mock the hooks
-vi.mock('@/lib/hooks/use-notes')
 vi.mock('@/lib/hooks/useNotebookChat')
 vi.mock('@/lib/hooks/useChatStarters', () => ({
   useChatStarters: () => ({ starters: [], isLoading: false }),
@@ -14,53 +11,37 @@ vi.mock('@/components/source/ChatPanel', () => ({
   ChatPanel: () => <div data-testid="chat-panel" />
 }))
 
-// Type-safe mock factory for useNotes hook
-function createNotesMock(overrides: { isLoading?: boolean } = {}) {
-  return {
-    data: [],
-    isLoading: overrides.isLoading ?? false,
-  } as unknown as ReturnType<typeof useNotes>
-}
-
-// Type-safe mock factory for useNotebookChat hook
-function createChatMock() {
-  return {
-    messages: [],
-    isSending: false,
-    tokenCount: 0,
-    charCount: 0,
-    sessions: [],
-    currentSessionId: null,
-  } as unknown as ReturnType<typeof useNotebookChat>
-}
-
 describe('ChatColumn', () => {
-  const baseProps = {
-    notebookId: 'test-notebook',
-    contextSelections: {
-      sources: {},
-      notes: {}
-    },
-    sources: [],
+  const show = (sourcesLoading: boolean) => {
+    vi.mocked(useNotebookChat).mockReturnValue(
+      { messages: [], isSending: false, sessions: [], currentSessionId: null } as unknown as ReturnType<typeof useNotebookChat>)
+    render(<ChatColumn notebookId="test-notebook" contextSelections={{}} sources={[]} sourcesLoading={sourcesLoading} />)
   }
 
   it('shows loading spinner when fetching data', () => {
-    vi.mocked(useNotes).mockReturnValue(createNotesMock({ isLoading: true }))
-    vi.mocked(useNotebookChat).mockReturnValue(createChatMock())
-
-    render(<ChatColumn {...baseProps} sourcesLoading={true} />)
-
-    // Should show loading spinner
+    show(true)
     expect(screen.getByTestId('loading-spinner')).toBeInTheDocument()
   })
 
   it('renders chat panel when data is loaded', () => {
-    vi.mocked(useNotes).mockReturnValue(createNotesMock({ isLoading: false }))
-    vi.mocked(useNotebookChat).mockReturnValue(createChatMock())
-
-    render(<ChatColumn {...baseProps} sourcesLoading={false} />)
-
-    // Should show chat panel
+    show(false)
     expect(screen.getByTestId('chat-panel')).toBeInTheDocument()
+  })
+
+  it('asks for a quick summary of that source as soon as no answer is running', () => {
+    const chat = { messages: [], isSending: true, sessions: [], currentSessionId: null, sendMessageStreaming: vi.fn() }
+    vi.mocked(useNotebookChat).mockImplementation(() => ({ ...chat }) as unknown as ReturnType<typeof useNotebookChat>)
+    const sent = vi.fn()
+    const column = () => (
+      <ChatColumn notebookId="n" contextSelections={{}} sources={[]} sourcesLoading={false}
+        nextSummary={{ sourceId: 'a', text: 'Summarize a' }} onSummarySent={sent} />
+    )
+    const { rerender } = render(column())
+    expect(chat.sendMessageStreaming).not.toHaveBeenCalled()
+
+    chat.isSending = false
+    rerender(column())
+    expect(chat.sendMessageStreaming).toHaveBeenCalledExactlyOnceWith('Summarize a', undefined, null, null, ['a'])
+    expect(sent).toHaveBeenCalledTimes(1)
   })
 })

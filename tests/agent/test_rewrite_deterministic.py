@@ -49,6 +49,5 @@ async def test_query_rewriter_requests_temperature_zero():
     gw = _FakeGateway()
     rw = QueryRewriter(gw)
     await rw.make_hyde_text("Bob Marley đã qua đời vì bệnh gì?")
-    await rw.decompose("Bob Marley đã qua đời vì bệnh gì?")
     assert gw.temps, "QueryRewriter made no gateway json_response call"
     assert all(t == 0.0 for t in gw.temps), f"rewrite temps not all 0.0: {gw.temps}"

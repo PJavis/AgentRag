@@ -1,20 +1,18 @@
 name: CI
 
-# Runs the fast test gate (`make test-fast` = pytest minus the ontology/ingestion
-# suites, which need seeded data + Tesseract) plus a non-blocking ruff lint.
+# Every backend and frontend test, lint and types, on throwaway services. Model
+# calls are faked: no API keys here. Only the Tesseract test is skipped.
 #
-# NOTE: validate on the first PR run — the service env below mirrors
-# docker-compose + .env.example, but exact provider/key needs may require tuning.
-# Tests are expected to mock LLM/embedding calls (no API keys wired here).
+# Pushes to master and tags run it through docker-publish.yml, which publishes the
+# images only when it passes.
 
 on:
   pull_request:
-  push:
-    branches: [master]   # feat tracks master 1:1 → avoid double runs; PRs cover branches
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -62,7 +60,7 @@ jobs:
 
       - name: Sync deps
         # --all-extras: pytest/pytest-asyncio (dev) + deepeval are optional-dependencies;
-        # the fast test gate imports both, so plain `uv sync` (which skips extras) isn't enough.
+        # the tests import both, so plain `uv sync` (which skips extras) isn't enough.
         run: uv sync --frozen --all-extras
 
       - name: Prepare env
@@ -73,18 +71,16 @@ jobs:
       - name: DB migrate
         run: uv run alembic upgrade head
 
-      - name: Lint (ruff, non-blocking)
-        continue-on-error: true
-        run: uvx ruff check src/ tests/
+      - name: Seed the medical terms (the ontology tests read them)
+        run: uv run python scripts/seed_ontology.py --yaml data/ontology/custom_terms.yaml
+        env:
+          PYTHONPATH: .
 
-      - name: Fast test gate
-        run: uv run pytest -q --ignore=tests/ontology --ignore=tests/ingestion
+      - name: Lint
+        run: uvx ruff@0.17.8 check
 
-      # tests/ingestion is skipped above (a few of its tests need ontology data).
-      # These are pure and gate arm B of the table probe, so they run separately;
-      # an --ignore'd directory cannot be re-included in the same command.
-      - name: Table-quality gate tests
-        run: uv run pytest -q tests/ingestion/test_table_quality.py
+      - name: Tests
+        run: uv run pytest -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -95,10 +91,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install deps
         run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Types
+        run: npx tsc --noEmit
       - name: Unit tests (vitest)
         run: CI=true npm test

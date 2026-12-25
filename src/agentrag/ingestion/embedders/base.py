@@ -6,6 +6,11 @@ from typing import Iterable
 from cachetools import LRUCache
 
 
+#: A server that takes a batch and never answers must not hold a job of the worker. Long enough
+#: for a full batch on a CPU.
+ANSWER_SECONDS = 300
+
+
 class BaseEmbeddingProvider(ABC):
     def __init__(self, model: str, batch_size: int = 32, cache_size: int = 10_000):
         self.model = model

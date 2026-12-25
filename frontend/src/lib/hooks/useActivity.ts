@@ -61,11 +61,3 @@ export function useIngestProgress(includeDone = false, refetchMs = 4_000) {
     refetchInterval: refetchMs,
   })
 }
-
-export function useAdminIngestProgress(userId?: string, includeDone = false, refetchMs = 4_000) {
-  return useQuery({
-    queryKey: ACTIVITY_QUERY_KEYS.adminIngestProgress(userId, includeDone),
-    queryFn: () => activityApi.adminIngestProgress(userId, includeDone),
-    refetchInterval: refetchMs,
-  })
-}

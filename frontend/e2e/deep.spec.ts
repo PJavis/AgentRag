@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
 
 // Deep functional flows: drive the real notebook chat end-to-end (send →
 // LangGraph → LLM → streamed render). Auth via storageState.
@@ -18,6 +18,13 @@ async function newNotebook(request: APIRequestContext, name: string): Promise<st
   return (await nb.json()).id
 }
 
+/** The stop button is there for as long as the answer is being written. */
+async function answered(page: Page) {
+  const stop = page.getByRole('button', { name: /^(Stop|Dừng)$/ })
+  await stop.first().waitFor({ timeout: 30_000 }).catch(() => {})
+  await expect(stop).toHaveCount(0, { timeout: 120_000 })
+}
+
 test('notebook chat: message sends and the assistant replies', async ({ page, request }) => {
   test.setTimeout(150_000) // LLM round-trip can be slow
 
@@ -33,16 +40,12 @@ test('notebook chat: message sends and the assistant replies', async ({ page, re
   // Human turn rendered.
   await expect(page.getByText(question).first()).toBeVisible()
 
-  // Streaming kicks off (Connecting… / Stop), then MUST finish before we assert.
-  const streaming = page.getByText(/Connecting|Đang kết nối|Stop|Dừng/i)
-  await streaming.first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
-  await expect(streaming).toHaveCount(0, { timeout: 120_000 })
+  await answered(page)
 
-  // Real assistant reply: substantial text beyond the question + no placeholder.
+  // Real assistant reply: substantial text beyond the question.
   const container = page.locator('.space-y-8').first()
   const reply = (await container.innerText())
     .replace(question, '')
-    .replace(/Connecting|Đang kết nối|Stop|Dừng/gi, '')
     .trim()
   expect(reply.length, `assistant reply text: ${reply.slice(0, 120)}`).toBeGreaterThan(20)
 
@@ -63,7 +66,7 @@ test('grounded chat: cites an ingested source with [n] markers', async ({ page, 
   })
   const nbId = (await nb.json()).id
 
-  // Seed a source with a distinctive fact (synchronous ingest → indexed on return).
+  // Seed a source with a distinctive fact and wait until it is indexed.
   const FACT =
     'Thành phố Đà Lạt là tỉnh lỵ của tỉnh Lâm Đồng, Việt Nam. ' +
     'Đà Lạt nổi tiếng với khí hậu mát mẻ quanh năm và được mệnh danh là thành phố ngàn hoa.'
@@ -74,12 +77,19 @@ test('grounded chat: cites an ingested source with [n] markers', async ({ page, 
       content: FACT,
       title: 'Đà Lạt',
       notebook_id: nbId,
-      async_processing: 'false',
     },
-    timeout: 120_000,
   })
-  expect(src.ok(), 'source ingest should succeed').toBeTruthy()
-  expect((await src.json()).embedded, 'source should be indexed').toBeTruthy()
+  expect(src.ok(), 'the upload should be accepted').toBeTruthy()
+  const { id: sourceId } = await src.json()
+  await expect
+    .poll(
+      async () => {
+        const source = await request.get(`${API}/sources/${sourceId}`, { headers: { Authorization: `Bearer ${token}` } })
+        return (await source.json()).embedded
+      },
+      { message: 'source should be indexed', timeout: 120_000 },
+    )
+    .toBe(true)
 
   // Ask about the fact in the real chat UI.
   await page.goto(`/notebooks/${nbId}`)
@@ -88,15 +98,13 @@ test('grounded chat: cites an ingested source with [n] markers', async ({ page, 
   await ta.fill('Đà Lạt là tỉnh lỵ của tỉnh nào?')
   await ta.press('Enter')
 
-  const streaming = page.getByText(/Connecting|Đang kết nối|Stop|Dừng/i)
-  await streaming.first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
-  await expect(streaming).toHaveCount(0, { timeout: 150_000 })
+  await answered(page)
 
   const reply = await page.locator('.space-y-8').first().innerText()
   // Grounded: answer states the fact retrieved from the ingested source.
   expect(reply, `reply: ${reply.slice(0, 200)}`).toMatch(/Lâm Đồng/i)
   // Retrieval path used (not chitchat) — the answer carries the semantic badge.
-  expect(reply, 'answer should be retrieval-grounded (semantic)').toMatch(/semantic|Trace/i)
+  expect(reply, 'answer should be retrieval-grounded (semantic)').toMatch(/semantic|ngữ nghĩa/i)
   // Inline [n] citation is nondeterministic on terse single-source replies
   // (citation_accuracy ~0.89 aggregate, not 100%); log instead of failing.
   if (!/\[\d+\]/.test(reply)) console.log('NOTE: no inline [n] marker in this reply')

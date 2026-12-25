@@ -7,7 +7,7 @@ __pycache__
 .git
 .gitignore
 .env
-.env.local
+.env.*
 frontend/node_modules
 frontend/.next
 frontend/.turbo
@@ -27,3 +27,4 @@ data/eval/
 data/docs/
 data/benchmarks/
 data/model_overrides.json
+*.sql

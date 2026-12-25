@@ -3,7 +3,7 @@ import { notebooksApi } from '@/lib/api/notebooks'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { getApiErrorKey } from '@/lib/utils/error-handler'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { CreateNotebookRequest, UpdateNotebookRequest } from '@/lib/types/api'
 
 export function useNotebooks(archived?: boolean) {
@@ -38,7 +38,7 @@ export function useCreateNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: t(getApiErrorKey(error, t('common.error'))),
+        description: getApiErrorMessage(error, (key) => t(key)),
         variant: 'destructive',
       })
     },
@@ -64,7 +64,7 @@ export function useUpdateNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: t(getApiErrorKey(error, t('common.error'))),
+        description: getApiErrorMessage(error, (key) => t(key)),
         variant: 'destructive',
       })
     },
@@ -76,6 +76,8 @@ export function useNotebookDeletePreview(id: string, enabled: boolean = false) {
     queryKey: [...QUERY_KEYS.notebook(id), 'delete-preview'],
     queryFn: () => notebooksApi.deletePreview(id),
     enabled: !!id && enabled,
+    // What will be deleted is counted at every opening.
+    staleTime: 0,
   })
 }
 
@@ -92,10 +94,10 @@ export function useDeleteNotebook() {
       id: string
       deleteExclusiveSources?: boolean
     }) => notebooksApi.delete(id, deleteExclusiveSources),
+    // Also invalidate sources, since some may have been deleted, in part when it was refused
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['sources'] }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
-      // Also invalidate sources since some may have been deleted
-      queryClient.invalidateQueries({ queryKey: ['sources'] })
       toast({
         title: t('common.success'),
         description: t('notebooks.deleteSuccess'),
@@ -104,7 +106,7 @@ export function useDeleteNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: t(getApiErrorKey(error, t('common.error'))),
+        description: getApiErrorMessage(error, (key) => t(key)),
         variant: 'destructive',
       })
     },

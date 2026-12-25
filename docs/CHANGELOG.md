@@ -8,6 +8,266 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 > CI green on GitHub Actions; `master` is the agentrag/VITAL line (the old `pam` project
 > retired to tag `archive/pam-master`).
 
+## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected until 2026-12-25)
+84 findings of an audit, then a review of those changes. What was fixed is in the commit messages of
+these days. About 17,000 lines of code and interface texts fewer, 13,000 lines of tests more.
+
+**When you update a running installation**, in this order. The commands are for Docker; without
+it, run the `python` ones in the project folder with `uv run` in front.
+1. While the old version still runs: `docker compose exec api cat data/model_overrides.json`. The
+   old settings page kept the models picked there in this file, inside the container. Step 3
+   replaces the container, and nothing would say that they are gone. "No such file" means that
+   nothing was picked.
+2. `git pull`, then edit `.env`; the containers read it when they are created.
+   - Models and keys are set in `.env` only now; the settings page shows what runs. Copy what
+     step 1 printed, `"NAME": "value"` as `NAME=value`, except `EMBEDDING_PROVIDER` and
+     `EMBEDDING_MODEL`: the worker never saw that file and embedded your documents with the
+     model in `.env`.
+   - Google sign-in with an empty `GOOGLE_REDIRECT_URI`: Google returned to the API,
+     `http://localhost:8000/on/api/auth/google/callback`, and returns to the web app now,
+     `<FRONTEND_URL>/api/auth/google/callback`. Register the new address at Google, or write
+     the registered one into `.env`; otherwise Google refuses with `redirect_uri_mismatch`. If
+     `API_URL` sends the browser to another host than `FRONTEND_URL`, only the second way works:
+     `<API_URL>/api/auth/google/callback`.
+   - New values in `.env.example` do not reach an existing `.env`. Worth copying:
+     `AGENT_TEMPERATURE=0`, `AGENT_TOOL_TOP_K=30`, `DOMAIN_FILTER_ENABLED=false` (the guess of the
+     medical field left out passages that answer the question).
+   - The chat in the web app now ends an answer after `AGENT_TOTAL_TIMEOUT_S`, 90 seconds unless set,
+     with "Hệ thống đang bận, vui lòng thử lại sau giây lát.". If your models are slower, write a
+     higher number, at most 300 behind nginx.
+3. When no document is being processed: `docker compose --profile app up -d --build`, or
+   `make docker-deploy` for the published images. The web app and the worker need their new image
+   as much as the API, and the worker at the same time as the API: they agree on
+   how a chat is remembered. The API container brings the database up to date before it starts. If it
+   stops instead, `docker compose logs api` says why: a database that the API once created by
+   itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`, section 3. Afterwards run the
+   command once more: worker and web app were not started.
+   - Without Docker: `make migrate`, `npm install` in `frontend/`, then restart API, worker and
+     web app. If models were picked in the old settings page, the API stops and prints them. Copy
+     them to `.env` and delete `data/model_overrides.json`.
+   - If API and worker stop with "Embedder returns …-dim vectors but index … holds …": an index was
+     left over from an earlier embedding model, and no new fact or no chat was remembered since. Delete
+     the index that the message names (`docs/DEPLOY-RUNBOOK.md`, section 9).
+   - `RETRIEVAL_RERANK_BACKEND=tei`: add `--profile tei-rerank` to `docker compose` commands. The
+     `make docker-…` targets do it by themselves.
+   - The API downloads the reranker (about 2 GB) once more, this time into a volume. Questions can end
+     with "the system is busy" until `docker compose logs api` says that it is ready.
+4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
+   containers only when it starts; with the old file, the search page went to the API. With a file of
+   your own, set `client_max_body_size` to 110m: a book of exactly 100 MB is larger with its form.
+5. Clean the search index, in this order. Without `--apply` both only list what they would do:
+   - `docker compose exec api python scripts/ops/backfill_document_ids.py --apply` tells passages
+     from before 2026-11-09 which document they belong to.
+   - `docker compose exec api python scripts/ops/purge_orphan_segments.py --apply` removes what
+     belongs to nothing any more: passages of replaced document versions, which were still found and
+     cited, facts of documents and what was remembered of chats that are gone. It leaves an index
+     alone when more than half of it would go, because that is what a wrong `POSTGRES_*` looks like.
+     If its list is right, repeat with `--force`.
+6. Everybody signs in once more if `JWT_SECRET` was empty. `ADMIN_EMAILS` works for Google accounts
+   only now; for the others: `docker compose exec api python cli.py users make-admin <email>`.
+   Whoever was an admin stays one. Look who that is, because signing up with an address from that
+   list used to be enough:
+   ```bash
+   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "select email from users where is_admin"'
+   ```
+7. The index keeps what the old version made of a file. Delete these documents and upload them again:
+   - Excel and CSV tables. A CSV with `;` between its columns was cut at the decimal comma: of
+     `Metformin;1,5 g` the index has `Metformin;1`, a wrong dose. Under a title line, columns were
+     dropped or lost their names, and 7% was stored as 0.07.
+   - PowerPoint, Word, web and text documents with short slides or sections: anything under 80
+     characters was left out, for example "Chống chỉ định: eGFR < 30 ml/phút".
+   - Documents of the same name, which could share pictures.
+   - Documents that are still "enriching" although the worker has nothing to do.
+   - Documents without facts, if the model for the facts was ever without credit or away: they were
+     "done" all the same. First empty the cache of the facts ("What deleting left behind", below).
+     Chat finds their text either way.
+   - Scans that are shown as completed although nobody could describe them. This lists them:
+   ```bash
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+   select id, title from documents d where graph_status in ('done', 'done_partial')
+     and not exists (select 1 from segments s where s.document_id = d.id);
+   SQL
+   ```
+8. A document that was deleted while it was still being read came back under a new id, without an
+   owner and visible to everybody. Look through this list and delete what should be gone; a document
+   that belongs there can be in it too:
+   ```bash
+   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+   select id, title, created_at from documents where user_id is null
+     and source_id ~ '^[0-9a-f-]{36}/' and split_part(source_id, '/', 1) <> id::text;
+   SQL
+   ```
+9. Give a document that was renamed before a new name once more: search knew only its first name.
+   Saving the name it has does nothing.
+10. Postgres, Elasticsearch, Valkey, Langfuse and Phoenix listen on this machine only. From
+    elsewhere: an SSH tunnel.
+
+**For scripts that call the API**
+- A blank question is a 422. So are `limit` and `top_k` outside 1 to 500; the activity feed used to
+  cut to 200 silently, and `limit: 0` gave 10 passages.
+- A question without an answer (model away, unreadable reply, time is up) is a 503 with the reason:
+  `/on/api/chat/execute`, `/on/api/search/ask/simple` and `/chat`. It was a 200 with the failure as the
+  answer, or a 500.
+- Unknown notebooks, sources and documents are a 404, also for an upload into a notebook, for a link
+  to one, and for the chat about one document. Before: a 500, or a 200 with an empty list.
+- `POST /ingest/folder` reads on after a file that fails. It answers 200 with `status` success,
+  partial or failed, and each file has its `status` and `skip_reason`; `graph_error` is gone. When the
+  embedding server or Elasticsearch is away it stops and says so in `stopped_by`.
+  `POST /ingest/upload` answers 422 for a file it cannot read, 415 for a type it does not know and
+  503 when a server is away.
+- Text and CSV files must be UTF-8, or UTF-16 with a byte order mark.
+- Deleting a source, a document or a notebook with its sources answers 503 while the search index
+  does not answer. The rows stay, so that the next try finds them. A source that may have lost some
+  of its passages by then has the status `failed`, and says why.
+- `POST /ingest/folder` also names the files whose type it cannot read (`left_out`), and those that took
+  the place of another file with the same path (`"replaced": true`).
+- With `AUTH_ENABLED=false` the activity routes answer; they were a 401.
+- Behind nginx, `POST /search` and `GET /config/validate` go to the web app, which has pages of these
+  names. Scripts call them on port 8000.
+- An answer that was stopped or broke off is kept with `reasoning_path: "interrupted"`.
+
+**New**
+- `AGENT_BACKEND=pipeline`: one model call reads the question while the first search runs, one
+  scoring pass, then an answer that streams as it is written. Off by default: speed was measured
+  with stand-in models only and answer quality not at all. Compare before switching:
+  `scripts/eval/compare_backends.py`.
+- The interface in Vietnamese, picked by the language of the browser.
+- A file that the worker was reading when it was stopped is read again when it is back. An upload that
+  nobody reads any more is shown as failed after 10 to 20 minutes, with Retry. Both used to be
+  "processing" for ever.
+- A long scan is described to its end, over several jobs if one is not enough. It used to be shown as
+  completed with the pages that were done in the first hour.
+- An answer goes on being written while you look at another conversation or page, and is there, with
+  Stop, when you come back. One that was stopped or broke off is kept and marked as incomplete.
+- The web app also works without internet when the server is on the same computer or in the building.
+- One line in the log for each message. The worker now writes which build it runs, too.
+- `docs/DEPLOY-RUNBOOK.md`, section 9: messages and what to do about them.
+
+**What happens to documents**
+- A book of several thousand passages can be indexed. Elasticsearch refused it, with every Retry again.
+- While a file is read, the web app and other uploads go on.
+- Facts survive several restarts of the worker, and waiting jobs are kept 30 days instead of one.
+- When the model for the facts does not answer, the document is "Ready (text only)" and says why through
+  the API, instead of "done" without facts. A limit of calls a minute is waited for.
+- An embedding server that never answers is given up after 5 minutes for each try.
+- Facts of an old version of a file no longer appear next to those of the new one.
+- A document that is removed from a notebook while it is read stays removed.
+- Retry works at once after Redis was away. After a refused delete, it no longer ends as "completed" with
+  nothing in the index.
+- The activity page says how many passages an upload has; it was always 0.
+
+**What answers got wrong before**
+- A question with "chi tiết", "trình bày" or "phân tích" was replaced by the question before it: "Tác
+  dụng phụ chi tiết của metformin" after a question about insulin got the insulin dose. What was typed is
+  what is searched; "chi tiết hơn" gets the subject of the question before it.
+- A question with a greeting or a thank-you in it was answered from the memory of the model, without the
+  documents.
+- With `DOMAIN_FILTER_ENABLED=true`, the default until now, a model guessed the medical field, and
+  passages of any other field were left out: of 4 about contraindications, 1 was read.
+- The end of long passages was not sent to the model, though they were shown as sources.
+- When the reply of the model could not be read, "the documents have no information" was stored as the
+  answer. It is an error now, with Retry.
+- With one document, every question with "tổng hợp" or "tổng quan" got a summary of all of it.
+- A summary left out the parts that failed, and of a book of 1,000 pages every second one, without a
+  word. It covers all pages, or names those that are missing. Of long documents much more text is sent
+  now, which costs more with a paid model.
+- After Regenerate, the next question was answered with facts of the replaced answer. Under a question
+  about a picture, it answered without the picture.
+- A question right after an answer was often read without that answer.
+- In the chat about one document, "no information" was repeated for five minutes after the document was
+  ready.
+- In a notebook with more than 30 sources, chat searched only those the page had loaded.
+- A passage that only shared words with the question could push out the best one, and
+  questions that the documents do not cover were not recognised.
+- After a changed file was ingested again, the old version was still found and cited.
+- Where `scripts/migrate_structmem_indices.py` was run (since May 2026), chat found no facts of its
+  documents and remembered nothing of the conversation. Nothing to do: both are found now.
+- A passage that ran over a page break was cited at its second page.
+- "Theo bài này ..." and "bài 1" narrowed the search to any document with "bài" or "Bài 12" in its name.
+- An answer lost all its sources when it said that one detail is not mentioned in them.
+
+**What the web app lost or hid**
+- The model picker offered models without a key. It offers those that can be called, and the pick is
+  really used: an old chat with DeepSeek picked goes to that paid service, if there is a key for it.
+- The activity page counted no questions asked in the web app. It does from now on.
+- "25~50 mg/kg, chia 2~3 lần" was shown as "2550 mg/kg, chia 23 lần", struck out in the middle: in
+  answers, cited passages, documents, insights and notes. Only `~~` strikes text out now.
+- On the ask page, an answer could be saved under the question typed after it, and opening a cited
+  document asked once more and threw the answer away.
+- Regenerate under an earlier answer deleted all later questions without a word. It asks first, and
+  says how many go.
+- Escape or a click beside the window threw away what was typed in a note, a transformation or a new
+  document.
+- A file above 100 MB left "sending the document" on the screen for ten minutes. It is named before
+  anything is sent, the others of a batch go through, and those that fail are listed.
+- The dialog for deleting a notebook showed counts of up to five minutes ago: it said 1 document, and
+  3 were deleted.
+- The page of a document says that it is still being read, or why that failed.
+- Buttons out of reach: the end of a long answer on the ask page, conversations from the tenth on, the
+  editors on a laptop, the menus of the cards on a touch screen.
+- "Open original" broke the Vietnamese letters of `.md`, `.txt` and `.csv` files.
+- Every change to a note was refused, and lost. If you corrected a note lately, look whether the
+  correction is there.
+- For up to five minutes a chat could lack its newest question and answer, on the page and in what the
+  model was given.
+- The editor of a transformation opened a text of up to five minutes ago, and saving it removed what
+  somebody else had changed since.
+- A link that was opened without a session ended on the list of notebooks. With `AUTH_ENABLED=false`
+  that was every link, and the activity page could not be opened at all.
+- Whoever signed in after somebody else in the same tab saw that person's questions on the activity
+  page, until the page was loaded again.
+- The cost page lacked the newest calls once it had 5,000, and all calls after a failure of Redis.
+
+**When something is away**
+- A Redis that accepts connections and does not answer stopped the whole app. It goes on now, some
+  seconds slower. After a restart of Postgres the first request no longer fails.
+
+**What deleting left behind**
+- Passages stayed in the index and were quoted when Elasticsearch did not answer at that moment, and
+  facts and pictures when the background jobs came later.
+- Files whose names differ in letters with marks only ("Bỏng.pdf", "Băng.pdf") shared their extracted
+  facts: deleting one, or a new version of it, took those of the other along. Each fact names its
+  document now.
+- Not changed: `.cache/agentrag` keeps what the models wrote about each passage, also of deleted
+  documents. It is never searched. This empties it, except for uploads that wait for the worker; the
+  next ingest pays for those calls again:
+  `docker compose exec api find .cache/agentrag -type f -not -path '*/uploads/*' -delete`
+
+**Installing and running it**
+- `docker compose --profile app up` starts on a machine without an NVIDIA card. It also started the
+  reranker container, which needs one, and then the app stayed down.
+- With `AUTH_ALLOW_SIGNUP=false`, signing in with Google opened an account for any Google address.
+- `make health` fails when Postgres, Elasticsearch, Valkey or a model server cannot be reached, and says
+  which. It needs the token of an account.
+- The API loads the reranker when it starts, not inside the first question.
+- `make scaler` stops a worker only when no job waits or runs, and reads `SCALER_*` from `.env`.
+- `make use-preset` changes the vision model and the reranker as well. After a cloud preset, pictures
+  went on being sent to Google.
+- `make api-prod` lets a request take 600 s, as the image does, instead of 30.
+- The image contains the file for counting tokens. Without it, a new container could read no document
+  where the network does not reach `openaipublic.blob.core.windows.net`.
+- `scripts/eval/run_ablation.py` deletes all documents before each run. It never said so, and now it
+  starts only with `--delete-all-documents`.
+- The guides called the search index rebuildable. It is not: `docs/DEPLOY-RUNBOOK.md`, section 8, lists
+  what a backup needs.
+
+**Privacy and limits**
+- Whoever opened a note ran the HTML in it, which could read the token of that person's sign-in. The
+  preview shows only harmless elements now. Colours and other styles written as HTML no longer show;
+  the stored text is unchanged.
+- Phoenix received the text of every question and passage through the embeddings, also with
+  `OBSERVABILITY_CAPTURE_CONTENT=false`. It gets neither text nor vectors now.
+- Without nginx, all browsers shared one limit for signing in and for pictures. Each has its own, and
+  reading has one that is ten times higher than `RATE_LIMIT_PER_MIN_DEFAULT`.
+- `make use-preset` empties `EMBEDDING_BASE_URL_DOCKER`, so that the containers embed with the server
+  of the preset. If you embed with TEI on this machine, set it again.
+
+**Gone, because nothing used it or it only pretended to work:** podcasts, model and key
+management in the web app, note tick boxes, multi-hop and semantic-cache settings, the upload option
+`async_processing`, `CHAT_REDIS_TTL_SECONDS`, the `make test-fast` target (use `make test`).
+
+**Checks on GitHub:** all tests, lint and types must pass; images are published only after that.
+
 ## 🔴 Critical regression fixes (the live system was broken before these)
 The `e4eb895` "checkpoint" commit shipped two breakages; unit tests masked both (mocked retrieval).
 - **`bootstrap_search(intent=)`** — deleted the `intent` param but left 5 call sites → every

@@ -9,14 +9,6 @@ chunk (2 LLM call song song: factual + relational) và index vào Elasticsearch;
 segments. StructMem thay thế Graphiti/Neo4j (arXiv:2604.21748): ít LLM call hơn, lưu
 vào ES thay vì graph DB.
 
-## Plane
-**Execution Plane.** Đây là các stateless IO workers — chúng gọi LLM, embedder, ES,
-PG theo input primitive và không sở hữu routing/prompt-branching ở tầng reasoning. Lưu
-ý: các worker này *tự build prompt extraction/synthesis* (system prompts hard-coded
-trong module), nên về mặt boundary chúng nằm ở ranh giới — nhưng vì là pure async job
-bodies được gọi bởi ARQ wrappers với kwargs primitive (theo "Worker contract" trong
-ARCHITECTURE.md), chúng thuộc Execution Plane.
-
 ## Key files
 | File | Responsibility |
 |---|---|
@@ -24,7 +16,7 @@ ARCHITECTURE.md), chúng thuộc Execution Plane.
 | `structmem_sync.py` | `build_entry_docs()` + `index_structmem_views()` — convert raw extraction results thành ES docs, embed, bulk-index entries. `_coerce_entity()` chuẩn hoá entity (string \| list → string). |
 | `graph_jobs.py` | `process_graph_job(GraphIngestJob, arq_pool)` — job body cho `graph_ingest`. Parse (cache hoặc file) → chunk → `sync_chunks` → `index_structmem_views` → cập nhật `Document.graph_*` status → chain sang `consolidate` nếu đủ ngưỡng. |
 | `consolidation_jobs.py` | `process_consolidation_job(ConsolidationJob)` — job body cho `consolidate`. Lấy unconsolidated entries → mean-embedding cosine search → reconstruct context → LLM synthesis → index synthesis → mark consolidated. |
-| `vision_jobs.py` | `process_vision_job(VisionExtractJob)` — job body cho `vision_extract`. Describe ảnh (batch hoặc per-image) với RPM token bucket + retry → embed (text + optional CLIP visual) → upsert image `Segment` vào PG + ES. |
+| `vision_jobs.py` | `process_vision_job(VisionExtractJob)` — job body cho `vision_extract`. Describe ảnh (batch hoặc per-image) với RPM token bucket + retry → embed (text + optional CLIP visual) → ghi image segment vào ES rồi PG. Document không có segment nào khi job kết thúc → `failed` kèm lý do. |
 
 ## Public interface
 Tất cả entry points được gọi **gián tiếp qua ARQ wrappers** ở `worker/functions.py` —
@@ -42,6 +34,7 @@ Job dataclasses (input contracts, primitive kwargs):
 class GraphIngestJob:
     document_id: uuid.UUID; folder_path: str; source_id: str
     title: str; parsed_cache_path: str | None = None
+    content_hash: str | None = None       # version của file; file đã đổi → job dừng
 
 @dataclass(frozen=True)
 class ConsolidationJob:
@@ -51,6 +44,7 @@ class ConsolidationJob:
 class VisionExtractJob:
     document_id: uuid.UUID; title: str
     image_records: list[dict[str, Any]]   # [{path, page, mime, url}]
+    content_hash: str | None = None       # version của file; file đã đổi → job dừng
 ```
 
 Hai thứ trong module này được **import trực tiếp** bởi retrieval (không qua ARQ):
@@ -64,19 +58,24 @@ Hai thứ trong module này được **import trực tiếp** bởi retrieval (k
 qua `arq_pool.enqueue_job`. `process_graph_job` tự chain sang `consolidate` khi
 `total_chunks ≥ STRUCTMEM_CONSOLIDATION_THRESHOLD`.
 
+Document bị xoá trước khi job chạy → job dừng ngay, không parse, không gọi model. Bị xoá
+trong lúc job chạy → mọi job ở đây khoá dòng `documents` (`FOR KEY SHARE`) trong lúc ghi
+(`document_service.locked_version`; `vision_extract` theo từng batch): lệnh xoá hay bản mới của file
+đến trước hoặc sau trọn lần ghi đó, và không gì được ghi khi document không còn là bản của job.
+
 **StructMem ingest** (`process_graph_job`):
 ```
 parsed content (cache_path hoặc re-parse Excel/MarkItDown/text)
   → HybridChunker.chunk
   → StructMemService.sync_chunks  (per chunk: gather(factual, relational), cache, retry)
   → index_structmem_views  (embed → es_store.index_entries → unified memory_doc index)
-  → Document.graph_status = done | done_partial (on error)
+  → Document.graph_status = done | done_partial (on error, also when the model does not answer)
   [if total_chunks ≥ threshold] → arq_pool.enqueue_job("consolidate", ...)
 ```
 
 **Consolidation** (`process_consolidation_job`):
 ```
-es_store.get_unconsolidated_entries(group_id)
+es_store.get_unconsolidated_entries(group_id, document_id)
   → embed buffer → mean vector → es_store.search_entries (top-K historical seeds)
   → es_store.get_entries_by_chunk_position (reconstruct context, dedupe buffer)
   → _run_synthesis  (LLM, reuses StructMemService._client/_model)
@@ -88,9 +87,12 @@ es_store.get_unconsolidated_entries(group_id)
 ```
 image_records → _describe_one / image_parser.describe_batch  (RPM bucket + retry)
   → embed text (+ CLIP visual if VISUAL_EMBEDDING_ENABLED)
-  → PG Segment rows (position = max(existing)+1, segment_type="image")
   → es_store.index_segments
+  → PG Segment rows (position = max(existing)+1, segment_type="image")
+  [document không có segment nào] → Document.graph_status = failed (lý do + Retry trên UI)
 ```
+ES trước, PG sau: ảnh có dòng trong PG là ảnh đã tìm được. Job chạy lại (worker restart, hoặc hết
+`STRUCTMEM_JOB_TIMEOUT_SECONDS`) bỏ qua những ảnh đó và làm tiếp phần còn lại.
 
 **Downstream stores**: `ingestion/stores/elasticsearch_store.py`
 (`index_entries`, `index_synthesis`, `search_entries`,
@@ -110,7 +112,7 @@ StructMem (`config.py`):
 | `STRUCTMEM_CONSOLIDATION_HISTORY_TOP_K` | `15` | Số historical seeds (buffer fetch dùng `*5`) |
 | `STRUCTMEM_CHUNK_MAX_TOKENS` / `STRUCTMEM_CHUNK_OVERLAP_TOKENS` | `1536` / `128` | Chunking cho extraction |
 | `STRUCTMEM_MAX_CONCURRENCY` | `1` | Concurrent chunks trong `sync_chunks` |
-| `STRUCTMEM_CHUNK_TIMEOUT_SECONDS` / `STRUCTMEM_CHUNK_RETRIES` | `300` / `3` | Per-chunk timeout + retry |
+| `STRUCTMEM_CHUNK_TIMEOUT_SECONDS` / `STRUCTMEM_CHUNK_RETRIES` | `300` / `3` | Per-chunk timeout + retry. Lỗi 429 được chờ tới hết timeout này |
 | `STRUCTMEM_ENABLE_CACHE` | `true` | File cache extraction results |
 | `STRUCTMEM_CACHE_DIR` | `.cache/agentrag/extract` | Cache dir |
 | `EXTRACTION_PROVIDER` / `EXTRACTION_MODEL` / `EXTRACTION_BASE_URL` / `EXTRACTION_TEMPERATURE` | `ollama` / `llama3.1:8b…` / — / `0.0` | LLM backend cho extraction + synthesis |
@@ -140,6 +142,9 @@ Vision (`config.py`):
   được index ở pipeline (status `searchable`) trước khi graph job chạy, nên doc vẫn
   chat được; chỉ thiếu graph enrichment. Worker bắt exception, set
   `graph_status="done_partial"` rồi return (không raise).
+- **Scan không mô tả được → `failed`, và `graph_ingest` không ghi đè**: scan không có text,
+  chỉ có mô tả ảnh. `graph_ingest` và `vision_extract` chạy cạnh nhau, job nào xong trước
+  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed`, và dòng mà Retry đã đưa về `pending` / `parsing`.
 - **`_get_structmem_service()` cache global**: `StructMemService` được khởi tạo lần
   đầu rồi reuse trong process worker — provider/model đổi runtime sẽ không có hiệu lực
   cho tới khi restart worker.
@@ -150,9 +155,13 @@ Vision (`config.py`):
   `StructMemService.normalize_group_id(source_id)`; retriever cũng normalize source_ids
   khi search. Mọi nơi đọc/ghi entries phải dùng cùng hàm normalize (regex
   `[^a-zA-Z0-9_-]+` → `_`).
+- **`group_id` không đủ để biết entry của ai**: "Bỏng.pdf" và "Băng.pdf" có chung một group. Mỗi
+  entry mang `document_id`; đọc và xoá theo `facts_of(group_ids, document_ids)` trong
+  `elasticsearch_store.py`. Entry ghi trước 2026-12-24 không có id, vẫn được tìm theo group và title.
 - **Vision position monotonicity**: `_flush` đọc `max(Segment.position)` của document
   **một lần** lúc đầu (`base_pos`) rồi gán tăng dần — không chịu được khi có job vision
-  khác ghi song song cùng document.
+  khác ghi song song cùng document. Vì vậy mỗi version của document chỉ có một job (job id cố định,
+  `pipeline._vision_job_id`).
 - **CLIP visual embed best-effort**: lỗi visual embedding chỉ log + skip; image vẫn
   index với text embedding (không có `image_embedding`).
 - LLM extraction trả `[]` thay vì raise khi parse JSON fail (per-call try/except trong

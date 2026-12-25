@@ -1,3 +1,5 @@
+import type { Citation } from './api'
+
 // Search types
 export interface SearchRequest {
   query: string
@@ -10,15 +12,11 @@ export interface SearchRequest {
 
 export interface SearchResult {
   id: string
-  title: string
-  parent_id: string
-  final_score: number
-  matches?: string[]
-  relevance?: number
-  similarity?: number
-  score?: number
-  type?: string
-  source_type?: string
+  title: string | null // a note may have none
+  parent_id: string // "source:<id>" or "note:<id>"
+  final_score: number | null // reranker probability; null when nothing scored it
+  matches: string[]
+  type: 'source' | 'note'
   created: string
   updated: string
 }
@@ -32,30 +30,12 @@ export interface SearchResponse {
 // Ask types
 export interface AskRequest {
   question: string
-  strategy_model: string
-  answer_model: string
-  final_answer_model: string
 }
 
-export interface AskResponse {
-  answer: string
-  question: string
-}
-
-// SSE Streaming types
-export interface StrategyData {
-  reasoning: string
-  searches: Array<{
-    term: string
-    instructions: string
-  }>
-}
-
+/** One `data: ` line of POST /search/ask. */
 export interface AskStreamEvent {
-  type: 'strategy' | 'answer' | 'final_answer' | 'complete' | 'error'
-  reasoning?: string
-  searches?: Array<{ term: string; instructions: string }>
+  type: 'answer' | 'final_answer' | 'complete' | 'error'
   content?: string
-  final_answer?: string
+  citations?: Citation[]
   message?: string
 }

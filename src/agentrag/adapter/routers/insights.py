@@ -10,11 +10,14 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
-from sqlalchemy import select
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import ColumnElement, select
 
 from src.agentrag.adapter.db import AdapterNote, AdapterSourceInsight, AdapterTransformation
+from src.agentrag.adapter.models import InsightCreate, InsightToNote
+from src.agentrag.adapter.routers.notebooks import notebook_stays
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
 from src.agentrag.database.models import Document, Segment
 
 router = APIRouter()
@@ -51,29 +54,21 @@ async def _source_full_text(source_id: uuid.UUID, max_chars: int = 60_000) -> st
     return full
 
 
-async def run_transformation(
-    source_id: str, transformation_name: str, request: Request | None = None
-) -> dict[str, Any]:
-    """Run the named transformation on a source's full text and store the result."""
+async def run_transformation(source_id: str, picked: ColumnElement[bool]) -> dict[str, Any]:
+    """Run the picked transformation on a source's full text and store the result."""
     from src.agentrag.adapter.routers.transformations import _ensure_seeded
     from src.agentrag.services.llm_gateway import LLMGateway
 
     await _ensure_seeded()
-    try:
-        sid = uuid.UUID(source_id.removeprefix("source:"))
-    except (ValueError, TypeError):
-        raise HTTPException(400, "Invalid source_id")
+    sid = uuid.UUID(source_id.removeprefix("source:"))
 
     async with AsyncSessionLocal() as session:
         doc = await session.get(Document, sid)
         if not doc:
             raise HTTPException(404, "Source not found")
-        row = await session.execute(
-            select(AdapterTransformation).where(AdapterTransformation.name == transformation_name)
-        )
-        transformation = row.scalar_one_or_none()
+        transformation = (await session.execute(select(AdapterTransformation).where(picked))).scalars().first()
     if transformation is None:
-        raise HTTPException(404, f"Transformation '{transformation_name}' not found")
+        raise HTTPException(404, "Transformation not found")
 
     text = await _source_full_text(sid)
     if not text.strip():
@@ -87,18 +82,20 @@ async def run_transformation(
     )
 
     async with AsyncSessionLocal() as session:
-        # Upsert by (source_id, insight_type)
+        if not await session.get(Document, sid, with_for_update=STAYS):
+            raise HTTPException(404, "Source not found")  # deleted while the model was writing
+        # Upsert by (source_id, insight_type). Merged copies of a source can have left two.
         existing = await session.execute(
             select(AdapterSourceInsight).where(
                 AdapterSourceInsight.source_id == sid,
-                AdapterSourceInsight.insight_type == transformation_name,
-            )
+                AdapterSourceInsight.insight_type == transformation.name,
+            ).order_by(AdapterSourceInsight.created_at.desc())
         )
-        insight = existing.scalar_one_or_none()
+        insight = existing.scalars().first()
         if insight is None:
             insight = AdapterSourceInsight(
                 source_id=sid,
-                insight_type=transformation_name,
+                insight_type=transformation.name,
                 content=output,
             )
             session.add(insight)
@@ -114,10 +111,7 @@ async def run_transformation(
 
 @router.get("/sources/{source_id}/insights")
 async def list_source_insights(source_id: str):
-    try:
-        sid = uuid.UUID(source_id.removeprefix("source:"))
-    except (ValueError, TypeError):
-        return []
+    sid = uuid.UUID(source_id.removeprefix("source:"))
     async with AsyncSessionLocal() as session:
         rows = (
             await session.execute(
@@ -130,23 +124,19 @@ async def list_source_insights(source_id: str):
 
 
 @router.post("/sources/{source_id}/insights")
-async def create_source_insight(source_id: str, body: dict, request: Request):
-    """Create a new insight by running a transformation on the source.
-
-    Body: {"transformation": "summary"} or {"insight_type": "summary"}.
-    """
-    name = body.get("transformation") or body.get("insight_type") or body.get("type") or "summary"
-    return await run_transformation(source_id, name, request)
+async def create_source_insight(source_id: str, body: InsightCreate):
+    """Create a new insight by running a transformation on the source."""
+    if body.transformation_id:
+        picked = AdapterTransformation.id == body.transformation_id
+    else:
+        picked = AdapterTransformation.name == body.transformation
+    return await run_transformation(source_id, picked)
 
 
 @router.get("/insights/{insight_id}")
 async def get_insight(insight_id: str):
     async with AsyncSessionLocal() as session:
-        try:
-            iid = uuid.UUID(insight_id)
-        except (ValueError, TypeError):
-            raise HTTPException(400, "Invalid id")
-        ins = await session.get(AdapterSourceInsight, iid)
+        ins = await session.get(AdapterSourceInsight, uuid.UUID(insight_id))
         if not ins:
             raise HTTPException(404, "Insight not found")
         return _fmt(ins)
@@ -164,15 +154,16 @@ async def delete_insight(insight_id: str):
 
 
 @router.post("/insights/{insight_id}/save-as-note")
-async def save_insight_as_note(insight_id: str, body: dict):
+async def save_insight_as_note(insight_id: str, body: InsightToNote):
     """Convert an insight into a notebook note."""
-    nb_id = body.get("notebook_id")
     async with AsyncSessionLocal() as session:
         ins = await session.get(AdapterSourceInsight, uuid.UUID(insight_id))
         if not ins:
             raise HTTPException(404, "Insight not found")
+        if body.notebook_id:
+            await notebook_stays(session, body.notebook_id)
         note = AdapterNote(
-            notebook_id=uuid.UUID(nb_id) if nb_id else None,
+            notebook_id=body.notebook_id,
             title=f"{ins.insight_type.title()} — {ins.created_at.strftime('%Y-%m-%d') if ins.created_at else ''}",
             content=ins.content,
             note_type="ai",

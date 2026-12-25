@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { useNotebookDeletePreview, useDeleteNotebook } from '@/lib/hooks/use-notebooks'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useRouter } from 'next/navigation'
 
 interface NotebookDeleteDialogProps {
@@ -44,23 +45,27 @@ export function NotebookDeleteDialog({
     }
   }, [open, notebookId])
 
-  // Fetch delete preview when dialog is open
-  const { data: preview, isLoading: isLoadingPreview, error: previewError } = useNotebookDeletePreview(
+  // Fetch delete preview when dialog is open. isFetching: not the numbers of the last time meanwhile.
+  const { data: preview, isFetching: isLoadingPreview, error: previewError } = useNotebookDeletePreview(
     notebookId,
     open
   )
 
   const deleteNotebook = useDeleteNotebook()
 
-  const handleConfirm = async () => {
-    await deleteNotebook.mutateAsync({
+  const handleConfirm = () => {
+    deleteNotebook.mutate({
       id: notebookId,
       deleteExclusiveSources: sourceAction === 'delete',
+    }, {
+      // Not called when the reader has gone on to another page meanwhile.
+      onSuccess: () => {
+        onOpenChange(false)
+        if (redirectAfterDelete) {
+          router.push('/notebooks')
+        }
+      },
     })
-    onOpenChange(false)
-    if (redirectAfterDelete) {
-      router.push('/notebooks')
-    }
   }
 
   const isDeleting = deleteNotebook.isPending
@@ -83,14 +88,14 @@ export function NotebookDeleteDialog({
             </div>
           ) : previewError ? (
             <div className="text-sm text-destructive">
-              {t('common.error')}: {previewError.message || 'Failed to load preview'}
+              {t('common.error')}: {getApiErrorMessage(previewError, (key) => t(key))}
             </div>
           ) : preview ? (
             <>
               {/* Notes section */}
               <div className="text-sm">
                 {preview.note_count > 0 ? (
-                  <p className="text-destructive font-medium">
+                  <p className="text-muted-foreground">
                     {t('notebooks.deleteNotebookNotes').replace(
                       '{count}',
                       String(preview.note_count)

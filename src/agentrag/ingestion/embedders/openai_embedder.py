@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import math
 
+import httpx
 import openai
 from openai import AsyncOpenAI
 
-from .base import BaseEmbeddingProvider
+from .base import ANSWER_SECONDS, BaseEmbeddingProvider
 
 # Thứ tự giảm dần khi model báo "input too long".
 # mxbai-embed-large: 512-token context; ~2-3 chars/token tiếng Việt → ~1024-1536 chars.
@@ -23,7 +24,9 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         batch_size: int = 64,
     ):
         super().__init__(model=model, batch_size=batch_size)
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self.client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url, timeout=httpx.Timeout(ANSWER_SECONDS, connect=5.0)
+        )
         self.base_url = base_url
 
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:
@@ -36,6 +39,12 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
                 # Retry từng text riêng lẻ sau khi truncate.
                 return await self._embed_one_by_one(texts)
             raise
+        except openai.APIConnectionError as exc:
+            # The card of the document shows this. The address without its password.
+            url = self.client.base_url
+            raise ConnectionError(
+                f"The embedding server {url.scheme}://{url.netloc.decode()} cannot be reached ({exc})"
+            ) from exc
         except openai.InternalServerError as exc:
             message = str(exc)
             if "unsupported value: NaN" in message and self._is_ollama():

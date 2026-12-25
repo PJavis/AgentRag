@@ -1,5 +1,6 @@
 'use client'
 
+import { useMemo } from 'react'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { NoteEditorDialog } from '@/app/(dashboard)/notebooks/components/NoteEditorDialog'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
@@ -18,6 +19,8 @@ import { SourceDialog } from '@/components/source/SourceDialog'
  */
 export function ModalProvider() {
   const { modalType, modalId, closeModal } = useModalManager()
+  // One object per note: with a new one the editor puts the stored text back.
+  const note = useMemo(() => (modalId ? { id: modalId, title: null, content: null } : undefined), [modalId])
 
   return (
     <>
@@ -37,7 +40,7 @@ export function ModalProvider() {
           if (!open) closeModal()
         }}
         notebookId="" // Will need to be fetched or handled in Phase 9
-        note={modalId ? { id: modalId, title: null, content: null } : undefined}
+        note={note}
       />
 
       {/* Source Insight Modal */}

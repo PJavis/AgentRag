@@ -1,20 +1,14 @@
 'use client'
 
-import { useState, useRef, useEffect, useId, useCallback, useMemo, memo } from 'react'
+import { useState, useRef, useEffect, useId } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { Bot, Send, Loader2, FileText, Lightbulb, StickyNote, Clock, RefreshCcw, Paperclip, X, Square, AlertTriangle } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
-import 'katex/dist/katex.min.css'
+import { Bot, Send, Loader2, Clock, RefreshCcw, Paperclip, X, Square, AlertTriangle } from 'lucide-react'
 import {
-  SourceChatMessage,
-  SourceChatContextIndicator,
+  ChatMessage,
   BaseChatSession,
   DomainFilterValue,
   Citation,
@@ -24,46 +18,31 @@ import { DomainFilter } from './DomainFilter'
 import { VerbosityToggle } from './VerbosityToggle'
 import { TraceDialog } from './TraceDialog'
 import { Network } from 'lucide-react'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { ContextIndicator } from '@/components/common/ContextIndicator'
 import { SessionManager } from '@/components/source/SessionManager'
 import { MessageActions } from '@/components/source/MessageActions'
 import { MessageSignals } from './MessageSignals'
 import { FeedbackButtons } from '@/components/source/FeedbackButtons'
 import { FollowupChips } from '@/components/source/FollowupChips'
-import { InlineImageCitation } from '@/components/source/InlineImageCitation'
-import {
-  convertReferencesToCompactMarkdown,
-  createCompactReferenceLinkComponent,
-  createCompactReferenceHoverComponent,
-} from '@/lib/utils/source-references'
-import { useModalManager } from '@/lib/hooks/use-modal-manager'
-import { toast } from 'sonner'
+import { AnswerMarkdown, useReferenceClicks } from '@/components/source/AnswerMarkdown'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { chatFailure, retryQuestionFor } from '@/lib/utils/chat-errors'
-import { citationPage, openOriginalAtPage } from '@/lib/utils/open-original'
-import type { StreamingStep } from '@/lib/hooks/useNotebookChat'
+import type { StreamingStep } from '@/lib/stores/chat-turns-store'
 
 // Stable empty list: `?? []` inline would be a new array every render and
-// defeat AIMessageContent's memo for every message without citations.
+// defeat AnswerMarkdown's memo for every message without citations.
 const EMPTY_CITATIONS: Citation[] = []
 
-interface NotebookContextStats {
-  sourcesInsights: number
-  sourcesFull: number
-  notesCount: number
-  tokenCount?: number
-  charCount?: number
-}
-
 interface ChatPanelProps {
-  messages: SourceChatMessage[]
+  messages: ChatMessage[]
   isStreaming: boolean
-  contextIndicators: SourceChatContextIndicator | null
   onSendMessage: (
     message: string,
     modelOverride?: string,
     domainFilter?: DomainFilterValue | null,
-    verbosity?: 'concise' | 'detailed' | null
+    verbosity?: 'concise' | 'detailed' | null,
+    sourceIds?: string[]
   ) => void
   onRegenerateMessage?: (
     assistantMessageId: string,
@@ -84,14 +63,12 @@ interface ChatPanelProps {
   // Generic props for reusability
   title?: string
   contextType?: 'source' | 'notebook'
-  // Notebook context stats (for notebook chat)
-  notebookContextStats?: NotebookContextStats
+  // Which sources a question searches (notebook chat)
+  searchScope?: { leftOut: number; loaded: number }
   // Notebook ID for saving notes
   notebookId?: string
   // Live streaming step for inline flow indicator (mirrors backend status steps)
   streamingStep?: StreamingStep
-  // Active tool name when streamingStep === 'tool'
-  streamingTool?: string | null
   // Cancel in-flight streaming (renders Stop button when present)
   onCancelStreaming?: () => void
   // Document-aware starter suggestions for the empty state (owned by parent query)
@@ -102,7 +79,6 @@ interface ChatPanelProps {
 export function ChatPanel({
   messages,
   isStreaming,
-  contextIndicators,
   onSendMessage,
   onRegenerateMessage,
   onSendImageMessage,
@@ -117,10 +93,9 @@ export function ChatPanel({
   loadingSessions = false,
   title,
   contextType = 'source',
-  notebookContextStats,
+  searchScope,
   notebookId,
   streamingStep = 'idle',
-  streamingTool,
   onCancelStreaming,
   dynamicStarters = [],
   startersLoading = false
@@ -134,39 +109,13 @@ export function ChatPanel({
   const [attachedImage, setAttachedImage] = useState<File | null>(null)
   const attachedPreview = attachedImage ? URL.createObjectURL(attachedImage) : null
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const [traceMessage, setTraceMessage] = useState<SourceChatMessage | null>(null)
+  const [traceMessage, setTraceMessage] = useState<ChatMessage | null>(null)
+  // The answer that is to be made again, and how many questions after it go with the old one
+  const [toRegenerate, setToRegenerate] = useState({ id: '', later: 0 })
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const { openModal } = useModalManager()
-
-  // Stable callbacks: they are props of the memoised AIMessageContent.
-  // useModalManager returns a new openModal every render, so read it through a
-  // ref — depending on it directly re-created every callback (and every
-  // message's citation components) on each streamed token.
-  const openModalRef = useRef(openModal)
-  useEffect(() => {
-    openModalRef.current = openModal
-  }, [openModal])
-  const handleReferenceClick = useCallback((type: string, id: string) => {
-    const modalType = type === 'source_insight' ? 'insight' : type as 'source' | 'note' | 'insight'
-
-    try {
-      openModalRef.current(modalType, id)
-      // Note: The modal system uses URL parameters and doesn't throw errors for missing items.
-      // The modal component itself will handle displaying "not found" states.
-      // This try-catch is here for future enhancements or unexpected errors.
-    } catch {
-      toast.error(t('common.noResults'))
-    }
-  }, [t])
-
-  // [n] → the cited page of the original PDF; source detail view otherwise.
-  const handleCitationClick = useCallback(async (citation: Citation) => {
-    const sourceId = citation.source_id
-    if (!sourceId) return
-    const opened = await openOriginalAtPage(String(sourceId), citationPage(citation), citation.source_type)
-    if (!opened) handleReferenceClick('source', String(sourceId))
-  }, [handleReferenceClick])
+  const { handleReferenceClick, handleCitationClick } = useReferenceClicks()
 
   // Follow the bottom only while the reader is there. The old effect forced a
   // smooth scroll on every token, yanking anyone reading an earlier answer back
@@ -180,7 +129,16 @@ export function ChatPanel({
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 120
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => viewport.removeEventListener('scroll', onScroll)
+    // Hidden (another tab of a phone is open), the panel cannot scroll. Once it
+    // is back, or has another width, the bottom may be further down.
+    const resized = new ResizeObserver(() => {
+      if (stickToBottomRef.current) messagesEndRef.current?.scrollIntoView({ block: 'end' })
+    })
+    resized.observe(viewport)
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      resized.disconnect()
+    }
   }, [])
   const seenCountRef = useRef(messages.length)
   useEffect(() => {
@@ -233,6 +191,9 @@ export function ChatPanel({
   const streamingMsgId =
     isStreaming && lastMessage?.type === 'ai' ? lastMessage.id : null
 
+  const regenerate = (messageId: string) =>
+    onRegenerateMessage?.(messageId, contextType === 'notebook' ? domainFilter : undefined, verbosity)
+
   // Fixed universal starters (instant, client-side). `q` is the prompt sent.
   const FIXED_STARTERS: { label: string; q: string }[] = [
     { label: '📋 ' + t('chat.starterSummary'), q: 'Tóm tắt chi tiết tài liệu này' },
@@ -264,9 +225,9 @@ export function ChatPanel({
   return (
     <>
     <div className="relative flex flex-col h-full flex-1 overflow-hidden bg-background">
-      {/* Sessions: floating top-right */}
+      {/* Sessions: a row of their own, or the button would lie on the messages */}
       {onSelectSession && onCreateSession && onDeleteSession && (
-        <div className="absolute top-3 right-3 z-10">
+        <div className="flex-shrink-0 flex justify-end pb-1">
           <Dialog open={sessionManagerOpen} onOpenChange={setSessionManagerOpen}>
             <Button
               variant="ghost"
@@ -277,9 +238,9 @@ export function ChatPanel({
               title={t('chat.sessions')}
             >
               <Clock className="h-4 w-4" />
-              <span className="text-xs hidden sm:inline">{t('chat.sessions')}</span>
+              <span className="text-xs">{t('chat.sessions')}</span>
             </Button>
-            <DialogContent className="sm:max-w-[420px] p-0 overflow-hidden">
+            <DialogContent className="sm:max-w-[420px] max-h-[80vh] grid-rows-[minmax(0,1fr)] p-0 overflow-hidden">
               <DialogTitle className="sr-only">{t('chat.sessionsTitle')}</DialogTitle>
               <SessionManager
                 sessions={sessions}
@@ -363,11 +324,11 @@ export function ChatPanel({
                     // affordances (feedback, save, follow-ups) of a real answer.
                     const showAnswerActions = !isActiveStream && !failure.failed && message.content.trim()
                     if (failure.failed && !isActiveStream) {
-                      const retryText = retryQuestionFor(messages, messageIndex)
+                      const retry = retryQuestionFor(messages, messageIndex)
                       return (
                         <div className="group space-y-2">
                           {failure.partial.trim() && (
-                            <AIMessageContent
+                            <AnswerMarkdown
                               content={failure.partial}
                               citations={(message.citations as Citation[] | undefined) ?? EMPTY_CITATIONS}
                               onReferenceClick={handleReferenceClick}
@@ -385,7 +346,7 @@ export function ChatPanel({
                                 <p className="text-xs text-muted-foreground break-words">{failure.detail}</p>
                               )}
                             </div>
-                            {retryText && (
+                            {retry && (
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -393,10 +354,11 @@ export function ChatPanel({
                                 disabled={isStreaming}
                                 onClick={() =>
                                   onSendMessage(
-                                    retryText,
+                                    retry.text,
                                     modelOverride,
                                     contextType === 'notebook' ? domainFilter : undefined,
                                     verbosity,
+                                    retry.sourceIds,
                                   )
                                 }
                               >
@@ -413,16 +375,18 @@ export function ChatPanel({
                       {isActiveStream && !message.content.trim() ? (
                         <ThinkingIndicator
                           step={streamingStep}
-                          tool={streamingTool}
                           onCancel={onCancelStreaming}
                         />
                       ) : (
-                        <AIMessageContent
+                        <AnswerMarkdown
                           content={message.content}
                           citations={(message.citations as Citation[] | undefined) ?? EMPTY_CITATIONS}
                           onReferenceClick={handleReferenceClick}
                           onCitationClick={handleCitationClick}
                         />
+                      )}
+                      {failure.incomplete && (
+                        <p role="note" className="mt-2 text-xs text-muted-foreground">{t('chat.answerIncomplete')}</p>
                       )}
                       {/* Action row + follow-ups: hidden on the actively-streaming
                           bubble (no premature save/regenerate/feedback) and on any
@@ -440,7 +404,7 @@ export function ChatPanel({
                               {t('chat.readingTime').replace('{min}', String(readingMinutes(message.content)))}
                             </Badge>
                           )}
-                          <MessageSignals message={message} />
+                          {!failure.incomplete && <MessageSignals message={message} />}
                           {(message.tool_trace?.length || message.timings_ms) && (
                             <Button
                               variant="ghost"
@@ -459,25 +423,26 @@ export function ChatPanel({
                               size="icon"
                               className="h-7 w-7"
                               disabled={isStreaming}
-                              onClick={() =>
-                                onRegenerateMessage(
-                                  message.id,
-                                  contextType === 'notebook' ? domainFilter : undefined,
-                                  verbosity,
-                                )
-                              }
-                              title="Sinh lại câu trả lời"
-                              aria-label="Sinh lại câu trả lời"
+                              onClick={() => {
+                                const later = messages.slice(messageIndex).filter(m => m.type === 'human').length
+                                if (!later) return regenerate(message.id)
+                                setToRegenerate({ id: message.id, later })
+                                setConfirmRegenerate(true)
+                              }}
+                              title={t('chat.regenerate')}
+                              aria-label={t('chat.regenerate')}
                             >
                               <RefreshCcw className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>
-                        <FeedbackButtons
-                          turnId={message.id}
-                          sessionId={currentSessionId ?? undefined}
-                          answer={message.content}
-                        />
+                        {!failure.incomplete && (
+                          <FeedbackButtons
+                            turnId={message.id}
+                            sessionId={currentSessionId ?? undefined}
+                            answer={message.content}
+                          />
+                        )}
                       </div>
                       )}
                       {showAnswerActions && (
@@ -523,7 +488,6 @@ export function ChatPanel({
               {isStreaming && !streamingMsgId && (
                 <ThinkingIndicator
                   step={streamingStep}
-                  tool={streamingTool}
                   onCancel={onCancelStreaming}
                 />
               )}
@@ -533,48 +497,15 @@ export function ChatPanel({
         </div>
       </ScrollArea>
 
-      {/* Context Indicators */}
-      {contextIndicators && (
-        <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 py-2">
-          <div className="flex flex-wrap gap-2 text-xs">
-            {contextIndicators.sources?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <FileText className="h-3 w-3" />
-                {contextIndicators.sources.length} {t('navigation.sources')}
-              </Badge>
-            )}
-            {contextIndicators.insights?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <Lightbulb className="h-3 w-3" />
-                {contextIndicators.insights.length} {contextIndicators.insights.length === 1 ? t('common.insight') : t('common.insights')}
-              </Badge>
-            )}
-            {contextIndicators.notes?.length > 0 && (
-              <Badge variant="outline" className="gap-1">
-                <StickyNote className="h-3 w-3" />
-                {contextIndicators.notes.length} {contextIndicators.notes.length === 1 ? t('common.note') : t('common.notes')}
-              </Badge>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Notebook Context Indicator */}
-      {notebookContextStats && (
-        <div className="max-w-3xl mx-auto w-full px-4 sm:px-6">
-          <ContextIndicator
-            sourcesInsights={notebookContextStats.sourcesInsights}
-            sourcesFull={notebookContextStats.sourcesFull}
-            notesCount={notebookContextStats.notesCount}
-            tokenCount={notebookContextStats.tokenCount}
-            charCount={notebookContextStats.charCount}
-          />
+      {searchScope && (
+        <div className="max-w-3xl mx-auto w-full px-1 sm:px-6">
+          <ContextIndicator {...searchScope} />
         </div>
       )}
 
       {/* Input Area: floating pill, centered */}
-      <div className="flex-shrink-0 px-4 sm:px-6 pb-4 pt-2">
-        <div className="max-w-3xl mx-auto w-full space-y-3">
+      <div className="flex-shrink-0 px-1 sm:px-6 pb-4 pt-2">
+        <div className="@container max-w-3xl mx-auto w-full space-y-3">
           {/* Always-on intent buttons — quick ways to ask, shown once a chat is
               underway (the empty state already shows the bigger starter cards). */}
           {messages.length > 0 && !attachedImage && (
@@ -594,7 +525,7 @@ export function ChatPanel({
           )}
           {/* Model selector + Verbosity + Domain filter */}
           {(onModelChange || contextType === 'notebook') && (
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               {onModelChange ? (
                 <div className="flex items-center gap-2">
                   <span className="text-muted-foreground">{t('chat.model')}</span>
@@ -642,8 +573,8 @@ export function ChatPanel({
             </div>
           )}
 
-          {/* Pill input row */}
-          <div className="flex gap-2 items-end min-w-0 rounded-2xl border bg-background shadow-sm px-2 py-1.5 focus-within:ring-1 focus-within:ring-ring transition-shadow">
+          {/* Pill input row. In a narrow panel the text has the first line to itself. */}
+          <div className="flex flex-wrap @md:flex-nowrap gap-x-2 items-end min-w-0 rounded-2xl border bg-background shadow-sm px-2 py-1.5 focus-within:ring-1 focus-within:ring-ring transition-shadow">
             {onSendImageMessage && (
               <>
                 <input
@@ -684,7 +615,7 @@ export function ChatPanel({
                 return `${main} (${hint})`
               })()}
               disabled={isStreaming}
-              className="flex-1 min-h-[40px] max-h-[160px] resize-none py-2 px-2 min-w-0 border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 bg-transparent"
+              className="order-first flex-1 basis-full @md:order-none @md:basis-0 min-h-[40px] max-h-[160px] resize-none py-2 px-2 min-w-0 border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 bg-transparent"
               rows={1}
             />
             {isStreaming && onCancelStreaming ? (
@@ -692,9 +623,9 @@ export function ChatPanel({
                 onClick={onCancelStreaming}
                 size="icon"
                 variant="destructive"
-                className="h-9 w-9 flex-shrink-0 rounded-full"
-                title="Stop generating"
-                aria-label="Stop generating"
+                className="h-9 w-9 flex-shrink-0 rounded-full ml-auto"
+                title={t('chat.stop')}
+                aria-label={t('chat.stop')}
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </Button>
@@ -703,7 +634,7 @@ export function ChatPanel({
                 onClick={handleSend}
                 disabled={(!input.trim() && !attachedImage) || isStreaming}
                 size="icon"
-                className="h-9 w-9 flex-shrink-0 rounded-full"
+                className="h-9 w-9 flex-shrink-0 rounded-full ml-auto"
               >
                 {isStreaming ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -721,120 +652,29 @@ export function ChatPanel({
       onOpenChange={(v) => { if (!v) setTraceMessage(null) }}
       message={traceMessage as never}
     />
+    <ConfirmDialog
+      open={confirmRegenerate}
+      onOpenChange={setConfirmRegenerate}
+      title={t('chat.regenerate')}
+      description={t('chat.regenerateDeletes').replace('{count}', String(toRegenerate.later))}
+      confirmVariant="destructive"
+      onConfirm={() => regenerate(toRegenerate.id)}
+    />
     </>
   )
 }
 
-// Helper component to render AI messages with hover-card citations + inline images.
-// Memoised: while one answer streams, the others keep their props and skip the
-// (expensive) markdown + KaTeX render that used to run for every message per token.
-const AIMessageContent = memo(function AIMessageContent({
-  content,
-  citations,
-  onReferenceClick,
-  onCitationClick,
-}: {
-  content: string
-  citations: Citation[]
-  onReferenceClick: (type: string, id: string) => void
-  onCitationClick?: (citation: Citation) => void
-}) {
-  const { t } = useTranslation()
-  // A new component type every render remounted every citation badge (and
-  // its hover card) on each streamed token.
-  const LinkComponent = useMemo(
-    () => (citations && citations.length > 0
-      ? createCompactReferenceHoverComponent(citations, onReferenceClick, onCitationClick)
-      : createCompactReferenceLinkComponent(onReferenceClick)),
-    [citations, onReferenceClick, onCitationClick],
-  )
-  // Never render an empty prose container — an AI bubble with no content (e.g. a
-  // completion that streamed no tokens and skipped reconciliation) would otherwise
-  // show up as a stray empty bar. The active-stream placeholder is handled by the
-  // ThinkingIndicator branch upstream; here we just render nothing.
-  if (!content.trim()) return null
-  let markdownWithCompactRefs = convertReferencesToCompactMarkdown(content, t('common.references'))
-  // Turn the model's inline [n] markers into reference links so they render as
-  // clickable + hover-to-read citation badges (HoverComponent resolves [n] →
-  // citations[n-1]). Skip [n] already followed by '(' (already a link).
-  if (citations && citations.length > 0) {
-    markdownWithCompactRefs = markdownWithCompactRefs.replace(
-      /\[(\d{1,3})\](?!\()/g,
-      (m, n) => {
-        const num = parseInt(n, 10)
-        return num >= 1 && num <= citations.length ? `[${num}](#ref-c-${num})` : m
-      },
-    )
-  }
-  const imageCitations = (citations || []).filter((c) => c.segment_type === 'image' && c.image_url)
-  return (
-    <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none break-words prose-headings:font-semibold prose-a:text-blue-600 prose-a:break-all prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-p:mb-4 prose-p:leading-7 prose-li:mb-2">
-      {imageCitations.map((c, i) => (
-        <InlineImageCitation key={`img-${i}-${c.content_hash ?? i}`} citation={c} />
-      ))}
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        components={{
-          a: LinkComponent,
-          p: ({ children }) => <p className="mb-4">{children}</p>,
-          h1: ({ children }) => <h1 className="text-2xl font-bold mb-4 mt-6 pb-1 border-b border-border">{children}</h1>,
-          h2: ({ children }) => <h2 className="text-xl font-semibold mb-3 mt-6">{children}</h2>,
-          h3: ({ children }) => <h3 className="text-lg font-semibold mb-2 mt-4">{children}</h3>,
-          h4: ({ children }) => <h4 className="mb-2 mt-4">{children}</h4>,
-          h5: ({ children }) => <h5 className="mb-2 mt-3">{children}</h5>,
-          h6: ({ children }) => <h6 className="mb-2 mt-3">{children}</h6>,
-          li: ({ children }) => <li className="mb-1">{children}</li>,
-          ul: ({ children }) => <ul className="mb-4 space-y-1">{children}</ul>,
-          ol: ({ children }) => <ol className="mb-4 space-y-1">{children}</ol>,
-          strong: ({ children }) => (
-            <strong className="font-semibold text-amber-900 dark:text-amber-200 bg-amber-100/60 dark:bg-amber-900/30 px-1 rounded">
-              {children}
-            </strong>
-          ),
-          em: ({ children }) => <em className="italic text-foreground/90">{children}</em>,
-          blockquote: ({ children }) => (
-            <blockquote className="border-l-4 border-amber-400 bg-amber-50/60 dark:bg-amber-950/30 pl-4 pr-3 py-2 my-3 rounded-r">
-              {children}
-            </blockquote>
-          ),
-          code: ({ children, ...props }) => {
-            const isInline = !(props as { className?: string }).className
-            return isInline
-              ? <code className="bg-muted px-1 py-0.5 rounded text-[0.9em]">{children}</code>
-              : <code {...props}>{children}</code>
-          },
-          table: ({ children }) => (
-            <div className="my-4 overflow-x-auto">
-              <table className="min-w-full border-collapse border border-border">{children}</table>
-            </div>
-          ),
-          thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
-          tbody: ({ children }) => <tbody>{children}</tbody>,
-          tr: ({ children }) => <tr className="border-b border-border">{children}</tr>,
-          th: ({ children }) => <th className="border border-border px-3 py-2 text-left font-semibold">{children}</th>,
-          td: ({ children }) => <td className="border border-border px-3 py-2">{children}</td>,
-        }}
-      >
-        {markdownWithCompactRefs}
-      </ReactMarkdown>
-    </div>
-  )
-})
-
 // Animated flow indicator shown while the assistant prepares a reply. `step`
 // mirrors the backend `event: status` pipeline steps, so the user sees the real
-// agent flow (classifying → retrieving → running a tool → answering) instead of
-// a dumb spinner. `tool` carries the active tool name when step === 'tool'.
+// agent flow (classifying → retrieving → answering) instead of a dumb spinner.
 function ThinkingIndicator({
   step,
-  tool,
   onCancel,
 }: {
   step: StreamingStep
-  tool?: string | null
   onCancel?: () => void
 }) {
+  const { t } = useTranslation()
   // Elapsed timer so a long detailed answer doesn't feel frozen.
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
@@ -844,30 +684,23 @@ function ThinkingIndicator({
   }, [])
   const label = (() => {
     switch (step) {
-      case 'connecting':
-        return 'Connecting…'
       case 'chitchat':
-        return 'Replying…'
+        return t('chat.steps.replying')
       case 'classify':
-        return 'Understanding your question…'
-      case 'structured_reasoning':
-        return 'Analyzing structured data…'
+        return t('chat.steps.understanding')
       case 'retrieve':
-        return 'Searching documents…'
+      case 'structured_reasoning':
+      case 'tool': // every tool looks something up in the documents
+        return t('chat.steps.searching')
       case 'decide':
-        return 'Planning next step…'
-      case 'tool': {
-        const pretty = tool ? prettyToolName(tool) : ''
-        return pretty ? `Running tool: ${pretty}…` : 'Running tool…'
-      }
+        return t('chat.steps.planning')
       case 'answer':
-        return 'Composing answer…'
       case 'writing':
-        return 'Writing…'
+        return t('chat.steps.writing')
       case 'finalizing':
-        return 'Finalizing…'
+        return t('chat.steps.finalizing')
       default:
-        return 'Thinking…'
+        return t('chat.steps.thinking')
     }
   })()
   return (
@@ -885,10 +718,9 @@ function ThinkingIndicator({
           size="sm"
           className="h-6 px-2 text-xs gap-1"
           onClick={onCancel}
-          title="Stop generating"
         >
           <Square className="h-3 w-3 fill-current" />
-          Stop
+          {t('chat.stop')}
         </Button>
       )}
     </div>
@@ -899,17 +731,4 @@ function ThinkingIndicator({
 function readingMinutes(text: string): number {
   const words = (text || '').trim().split(/\s+/).filter(Boolean).length
   return Math.max(1, Math.round(words / 200))
-}
-
-// Map raw backend tool identifiers to human-friendly names for the flow label.
-function prettyToolName(tool: string): string {
-  const map: Record<string, string> = {
-    search_hybrid_kg: 'hybrid search',
-    search_hybrid: 'hybrid search',
-    search_vector: 'vector search',
-    search_keyword: 'keyword search',
-    search_sql: 'database query',
-    sql: 'database query',
-  }
-  return map[tool] || tool.replace(/_/g, ' ')
 }

@@ -28,7 +28,7 @@ one, name the artefact that would differ if it were lying, and look at it.
 ## Before you start
 
 - [ ] `.venv/bin/python scripts/ops/stack_monitor.py` is OK (see the `agentrag-stack-monitor` skill for triage). Rerank on CPU makes every timing meaningless.
-- [ ] Re-ingest planned? Check the DeepSeek balance in that output: one pass is ~4.6k contextualize calls. Run ingest **in-process on the host** (has tesseract; gunicorn kills HTTP ingest at 120 s).
+- [ ] Re-ingest planned? Check the DeepSeek balance in that output: one pass is ~4.6k contextualize calls. Run ingest **in-process on the host** (has tesseract; gunicorn kills HTTP ingest at 600 s in Docker, 30 s with `make api-prod`).
 - [ ] Back up what you are about to rewrite (corpus text per document) so you can diff afterwards.
 
 ## While changing code
@@ -36,7 +36,6 @@ one, name the artefact that would differ if it were lying, and look at it.
 - [ ] New setting that changes parsing → in the ingest cache key.
 - [ ] New setting that can silently pick the wrong model/endpoint → rule in `config_validation.py` + test + mutation check.
 - [ ] Editing `src/` with the stack running → `docker compose up -d api worker` (bind-mounted `./src` gives partial reloads; plain `restart` does not re-read `env_file`).
-- [ ] New tests go outside `tests/ingestion` and `tests/ontology` — CI ignores those two.
 
 ## Before you report a result
 

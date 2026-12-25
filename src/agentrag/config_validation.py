@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 from src.agentrag.config import Settings
 
 
@@ -11,6 +15,7 @@ def validate_settings(settings: Settings) -> None:
     _validate_relevance_scale_settings(settings)
     _validate_vision_settings(settings)
     _validate_general_settings(settings)
+    _validate_no_leftover_model_choice(settings)
 
 
 def _validate_embedding_settings(settings: Settings) -> None:
@@ -20,6 +25,19 @@ def _validate_embedding_settings(settings: Settings) -> None:
 
     if provider == "openai" and not settings.OPENAI_API_KEY:
         raise ValueError("OPENAI_API_KEY is required when EMBEDDING_PROVIDER=openai")
+    if (
+        provider == "openai"
+        and not settings.EMBEDDING_BASE_URL
+        and not settings.EMBEDDING_MODEL.startswith("text-embedding-")
+    ):
+        # Every chunk of every document would be sent to api.openai.com, which does
+        # not have the model.
+        raise ValueError(
+            f"EMBEDDING_MODEL={settings.EMBEDDING_MODEL!r} is not an OpenAI model and "
+            "EMBEDDING_BASE_URL is empty. Set the address of your embedding server; for the "
+            "containers of docker-compose.yml that is EMBEDDING_BASE_URL_DOCKER, for example "
+            "http://host.docker.internal:8080/v1/."
+        )
     if provider == "gemini" and not settings.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is required when EMBEDDING_PROVIDER=gemini")
     if provider == "hf_inference" and not settings.HF_TOKEN:
@@ -53,6 +71,9 @@ def _validate_extraction_settings(settings: Settings) -> None:
 
 
 def _validate_agent_settings(settings: Settings) -> None:
+    if settings.AGENT_BACKEND not in ("graph", "pipeline"):
+        raise ValueError(f"AGENT_BACKEND must be graph or pipeline, not {settings.AGENT_BACKEND!r}")
+
     provider = settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER
     model = settings.AGENT_MODEL or settings.EXTRACTION_MODEL
 
@@ -289,5 +310,20 @@ def _validate_general_settings(settings: Settings) -> None:
         raise ValueError("AGENT_MAX_CONTEXT_CHUNKS must be > 0")
     if settings.CHAT_HISTORY_WINDOW <= 0:
         raise ValueError("CHAT_HISTORY_WINDOW must be > 0")
-    if settings.CHAT_REDIS_TTL_SECONDS <= 0:
-        raise ValueError("CHAT_REDIS_TTL_SECONDS must be > 0")
+
+
+def _validate_no_leftover_model_choice(settings: Settings) -> None:
+    """The Models page saved its choice in a file that won over `.env`. Nothing
+    reads it any more, and dropping it silently could switch the embedding model
+    under an existing index."""
+    path = Path(os.environ.get("AGENTRAG_OVERRIDES_FILE", "data/model_overrides.json"))
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # no file, or one that was ignored before as well
+        return
+    differs = [f"{k}={v}" for k, v in saved.items() if v and getattr(settings, k, v) != v]
+    if differs:
+        raise ValueError(
+            f"{path} is no longer read, and it differs from .env. Put what should run "
+            f"into .env, then delete the file. It says: {', '.join(differs)}"
+        )

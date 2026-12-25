@@ -13,6 +13,9 @@ logger = logging.getLogger(__name__)
 
 SummaryStyle = Literal["study_note", "clinical", "quick_review"]
 
+#: Longest part of a document that one call summarizes.
+_MAX_PART_CHARS = 24_000
+
 _MEDICAL_TEMPLATE_VI = [
     "Định nghĩa & Phân loại",
     "Dịch tễ học",
@@ -283,6 +286,8 @@ class SummaryService:
 
         Fetches every text segment, batches them into contiguous page spans,
         summarizes each span in detail (parallel), and returns ordered sections.
+        One that could not be summarized has `failed` and its pages, and no text;
+        when there is no other, there are no sections.
         Scales to arbitrarily long docs — unlike top-K retrieval, it sees 100%
         of the content. `on_progress(done, total)` is awaited per finished batch.
         """
@@ -310,7 +315,7 @@ class SummaryService:
             return res
 
         results = await asyncio.gather(*(run(b) for b in batches))
-        sections = [r for r in results if r and (r.get("summary") or r.get("key_points"))]
+        sections = [] if all(part.get("failed") for part in results) else results
         return {
             "title": document_title,
             "style": "full",
@@ -327,7 +332,8 @@ class SummaryService:
         concurrency: int = 8,
     ):
         """Async generator: yields ('meta', {total}) then ('section', sec) per
-        page span, IN PAGE ORDER, as each batch finishes. All batches run
+        page span, IN PAGE ORDER, as each batch finishes; ('failed', pages) for
+        one that could not be summarized. All batches run
         concurrently (capped) — so the chat can stream the summary live instead
         of blocking ~2 min for the whole gather.
         """
@@ -343,16 +349,16 @@ class SummaryService:
                 return await self._summarize_batch(document_title, batch)
 
         tasks = [asyncio.create_task(run(b)) for b in batches]
-        yield ("meta", {"total": len(tasks)})
-        # Await in page order; concurrency is already in flight via create_task.
-        for idx, task in enumerate(tasks):
-            try:
-                sec = await task
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("summary section %d failed: %s", idx, exc)
-                continue
-            if sec and (sec.get("summary") or sec.get("key_points")):
-                yield ("section", sec)
+        try:
+            yield ("meta", {"total": len(tasks)})
+            # Await in page order; concurrency is already in flight via create_task.
+            for task in tasks:
+                part = await task
+                yield ("failed" if part.get("failed") else "section", part)
+        finally:
+            # The reader left: the parts that are still missing are for nobody.
+            for task in tasks:
+                task.cancel()
 
     @staticmethod
     def _batch_chunks(
@@ -360,10 +366,10 @@ class SummaryService:
     ) -> list[list[dict[str, Any]]]:
         """Group page-ordered chunks into contiguous spans ~char_budget each.
 
-        If the doc is huge, widen the budget so batch count stays ≤ max_batches
-        (bounds LLM calls/cost while still covering everything)."""
+        A long doc gets wider spans, so that there are not more than max_batches,
+        up to what one call can take. A book gets more of them."""
         total_chars = sum(len((c.get("content") or "")) for c in chunks)
-        budget = max(char_budget, (total_chars // max_batches) + 1)
+        budget = min(_MAX_PART_CHARS, max(char_budget, total_chars // max_batches + 1))
         batches: list[list[dict[str, Any]]] = []
         cur: list[dict[str, Any]] = []
         cur_len = 0
@@ -396,7 +402,7 @@ class SummaryService:
                     {
                         "document_title": document_title,
                         "page_range": f"{page_start}-{page_end}" if page_start else "",
-                        "content": context[:24000],
+                        "content": context,
                     },
                     ensure_ascii=False,
                 ),
@@ -405,15 +411,19 @@ class SummaryService:
                 # (condensing given text, not deep reasoning).
                 task="answer",
             )
+            summary, points = result.get("summary"), result.get("key_points")
+            said = [summary, *(points if isinstance(points, list) else [])]
+            if not any(isinstance(text, str) and text.strip() for text in said):
+                raise ValueError("the reply has no text")
         except Exception as exc:  # noqa: BLE001
             logger.warning("summary batch (pages %s-%s) failed: %s", page_start, page_end, exc)
-            return {}
+            return {"page_start": page_start, "page_end": page_end, "failed": True}
         return {
             "heading": result.get("heading", ""),
             "page_start": page_start,
             "page_end": page_end,
-            "summary": result.get("summary", ""),
-            "key_points": result.get("key_points", []),
+            "summary": summary,
+            "key_points": points,
         }
 
     # ── Helpers ───────────────────────────────────────────────────────────────

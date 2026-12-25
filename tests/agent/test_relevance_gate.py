@@ -23,8 +23,10 @@ def test_no_score_present_is_passthrough():
     assert apply_relevance_floor(items, floor=0.3) == items
 
 
-def test_mixed_missing_score_is_kept():
-    items = [{"id": "a", "rerank_score": 0.9}, {"id": "b"}]  # b has no score → kept
-    out = apply_relevance_floor(items, floor=0.3)
-    assert {i["id"] for i in out} == {"a", "b"}
+def test_candidates_the_reranker_never_saw_do_not_pass_the_gate():
+    # b is past RETRIEVAL_RERANK_TOP_N. Keeping such items meant an
+    # out-of-corpus question never reached the empty context that refuses.
+    assert [i["id"] for i in apply_relevance_floor(
+        [{"id": "a", "rerank_score": 0.9}, {"id": "b"}], floor=0.3)] == ["a"]
+    assert apply_relevance_floor([{"id": "a", "rerank_score": 0.1}, {"id": "b"}], floor=0.3) == []
 

@@ -14,7 +14,6 @@ from src.agentrag.graph.structmem_service import StructMemService
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.retrieval.reranker import LLMReranker
-from src.agentrag.services.semantic_cache import SemanticCache
 
 # Filter keys that restrict WHICH documents a search may touch. Never relaxed by
 # the zero-hit domain fallback.
@@ -64,15 +63,6 @@ class ElasticsearchRetriever:
         self.embedder = build_embedding_provider(settings)
         self.reranker = LLMReranker()
         self._last_rerank_reason = "not_attempted"
-        self._semantic_cache = (
-            SemanticCache(
-                threshold=settings.SEMANTIC_CACHE_THRESHOLD,
-                ttl_seconds=settings.SEMANTIC_CACHE_TTL_SECONDS,
-                max_items=settings.SEMANTIC_CACHE_MAX_ITEMS,
-            )
-            if settings.SEMANTIC_CACHE_ENABLED
-            else None
-        )
 
     async def search(
         self,
@@ -96,7 +86,7 @@ class ElasticsearchRetriever:
         any helper that builds its own filters) still gets the turn's scope:
         isolation must not depend on every call site remembering it."""
         filters = _with_turn_scope(filters)
-        payload = await self.search_cached(
+        payload = await self._search_uncached(
             query=query,
             mode=mode,
             top_k=top_k,
@@ -125,31 +115,6 @@ class ElasticsearchRetriever:
             return fallback
         return payload
 
-    async def search_cached(self, query: str | None = None, **kwargs: Any) -> dict:
-        """Semantic-cache wrapper around the per-query search. Only consulted
-        for unfiltered, default-scope queries (domain/document filters bypass
-        the semantic cache to avoid cross-scope leaks)."""
-        if query is not None:
-            kwargs["query"] = query
-        if (
-            self._semantic_cache is None
-            or kwargs.get("filters")
-            or kwargs.get("document_title")
-        ):
-            return await self._search_uncached(**kwargs)
-        query = kwargs["query"]
-        embed_text = kwargs.get("dense_query") or query
-        try:
-            q_emb = (await self.embedder.embed([embed_text]))[0]
-        except Exception:
-            return await self._search_uncached(**kwargs)
-        hit = self._semantic_cache.get(q_emb)
-        if hit is not None:
-            return {**hit, "semantic_cache_hit": True}
-        result = await self._search_uncached(**kwargs)
-        self._semantic_cache.put(q_emb, result)
-        return result
-
     async def _search_uncached(
         self,
         query: str,
@@ -176,14 +141,13 @@ class ElasticsearchRetriever:
             return cached
 
         size = top_k or settings.RETRIEVAL_TOP_K
-        lexical_query = self._rewrite_query(query)
         embed_text = dense_query if dense_query else query
         should_rerank = settings.RETRIEVAL_RERANK_ENABLED if rerank is None else rerank
         candidate_size = self.reranker.candidate_size(size, force=should_rerank)
 
         if mode == "sparse":
             hits = await self.store.sparse_search(
-                query=lexical_query,
+                query=query,
                 top_k=candidate_size,
                 document_title=document_title,
                 filters=filters,
@@ -195,7 +159,6 @@ class ElasticsearchRetriever:
                 top_k=size,
                 should_rerank=should_rerank,
             )
-            hits = self._apply_query_intent_ranking(query=query, hits=hits)
             hits = self._balance_segment_types_for_query(query, hits, size)
             hits = self._cap_summary_nodes(hits, size)
             hits = self._finalize_ranks(hits)
@@ -228,7 +191,6 @@ class ElasticsearchRetriever:
                 top_k=size,
                 should_rerank=should_rerank,
             )
-            hits = self._apply_query_intent_ranking(query=query, hits=hits)
             hits = self._balance_segment_types_for_query(query, hits, size)
             hits = self._cap_summary_nodes(hits, size)
             hits = self._finalize_ranks(hits)
@@ -246,7 +208,7 @@ class ElasticsearchRetriever:
             return payload
 
         hits = await self.store.hybrid_search(
-            query=lexical_query,
+            query=query,
             query_embedding=query_embedding,
             top_k=candidate_size,
             document_title=document_title,
@@ -255,7 +217,7 @@ class ElasticsearchRetriever:
         if mode == "hybrid_kg":
             if self._should_use_graph(query):
                 entry_hits, graph_reason = await self._entries_search(
-                    query=lexical_query,
+                    query=query,
                     query_embedding=query_embedding,
                     top_k=candidate_size,
                     document_title=document_title,
@@ -307,7 +269,6 @@ class ElasticsearchRetriever:
             top_k=size,
             should_rerank=should_rerank,
         )
-        hits = self._apply_query_intent_ranking(query=query, hits=hits)
         hits = self._balance_segment_types_for_query(query, hits, size)
         hits = self._cap_summary_nodes(hits, size)
         hits = self._finalize_ranks(hits)
@@ -340,11 +301,12 @@ class ElasticsearchRetriever:
         receive only `document_title`, so a notebook-scoped turn fused in
         memory entries from EVERY document: a 1-document notebook came back
         with citations from 14. Memory is grouped by the document's source_id,
-        so the scope is resolved to source_ids through Postgres."""
+        so the scope is resolved to source_ids and ids through Postgres."""
         import asyncio
 
         scoped = scope_ids is not None or scope_titles is not None or bool(document_title)
         group_ids: list[str] | None = None
+        document_ids: list[str] | None = None
         if scoped:
             if scope_ids is not None and not [i for i in scope_ids if i]:
                 return [], "scope_empty"
@@ -371,15 +333,16 @@ class ElasticsearchRetriever:
                 conds.append(Document.title == document_title)
             try:
                 async with AsyncSessionLocal() as session:
-                    result = await session.execute(select(Document.source_id).where(*conds))
-                    source_ids = [row[0] for row in result.all() if row[0]]
+                    result = await session.execute(select(Document.source_id, Document.id).where(*conds))
+                    found = [(source_id, str(i)) for source_id, i in result.all() if source_id]
             except Exception as exc:
                 # StructMem is an add-on to the chunk search: fail soft.
                 return [], f"entries_scope_lookup_exception:{type(exc).__name__}"
-            if not source_ids:
+            if not found:
                 # A scope that resolves to nothing must not widen to all memory.
                 return [], "scope_empty"
-            group_ids = [StructMemService.normalize_group_id(sid) for sid in source_ids]
+            group_ids = [StructMemService.normalize_group_id(sid) for sid, _ in found]
+            document_ids = [i for _, i in found]
 
         try:
             entry_hits, synth_hits = await asyncio.gather(
@@ -387,12 +350,14 @@ class ElasticsearchRetriever:
                     query_embedding=query_embedding,
                     query_text=query,
                     group_ids=group_ids,
+                    document_ids=document_ids,
                     top_k=top_k,
                 ),
                 self.store.search_synthesis(
                     query_embedding=query_embedding,
                     query_text=query,
                     group_ids=group_ids,
+                    document_ids=document_ids,
                     top_k=max(1, top_k // 2),
                 ),
             )
@@ -472,54 +437,6 @@ class ElasticsearchRetriever:
         normalized = "".join(ch if ch.isalnum() else " " for ch in content.lower())
         tokens = [token for token in normalized.split() if token]
         return " ".join(tokens[:40])
-
-    @staticmethod
-    def _is_features_query(query: str) -> bool:
-        q = query.lower()
-        keywords = (
-            "tính năng",
-            "feature",
-            "features",
-            "capabilities",
-            "chức năng",
-        )
-        return any(keyword in q for keyword in keywords)
-
-    def _apply_query_intent_ranking(
-        self,
-        query: str,
-        hits: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        if not hits:
-            return hits
-
-        if not self._is_features_query(query):
-            return hits
-
-        def section_score(hit: dict[str, Any]) -> float:
-            section = (hit.get("section_path") or "").lower()
-            content = (hit.get("content") or "").lower()[:500]
-            score = 0.0
-            if "feature" in section or "capabil" in section:
-                score += 3.0
-            if "- [x]" in content or "twitter bot" in content or "youtube shorts" in content:
-                score += 1.5
-            if any(token in section for token in ("version", "installation", "code_of_conduct", "acknowledgment")):
-                score -= 1.5
-            return score
-
-        annotated = []
-        for order, hit in enumerate(hits):
-            annotated.append(
-                (
-                    section_score(hit),
-                    float(hit.get("rrf_score") or hit.get("score") or 0.0),
-                    -order,
-                    hit,
-                )
-            )
-        annotated.sort(reverse=True)
-        return [item[3] for item in annotated]
 
     @staticmethod
     def _finalize_ranks(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -624,14 +541,7 @@ class ElasticsearchRetriever:
             head[demote_i], tail[promote_j] = tail[promote_j], head[demote_i]
         return head + tail
 
-    def _rewrite_query(self, query: str) -> str:
-        if not self._is_features_query(query):
-            return query
-        return f"{query} features capabilities tính năng chức năng"
-
     def _should_use_graph(self, query: str) -> bool:
-        if self._is_features_query(query):
-            return False
         q = query.lower()
         graph_intent_keywords = (
             "quan hệ",

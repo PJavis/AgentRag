@@ -8,7 +8,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5433:5432"
+      # Data stores listen on this machine only: containers use the service
+      # names, and none of them has a real password. From another computer, use
+      # an SSH tunnel.
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -27,8 +30,7 @@ services:
       - "ES_JAVA_OPTS=-Xms1g -Xmx1g"
       - bootstrap.memory_lock=true
     ports:
-      - "9200:9200"
-      - "9300:9300"
+      - "127.0.0.1:9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
     ulimits:
@@ -45,7 +47,7 @@ services:
     restart: unless-stopped
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - valkey_data:/data
     healthcheck:
@@ -54,13 +56,8 @@ services:
       timeout: 3s
       retries: 5
 
-  # ── TEI: bge-m3 embeddings (OpenAI-compatible, :8080) ─────────────────────
-  # Default service — starts with `docker compose up -d`. Needs NVIDIA GPU.
-  # cuda-latest = all-arch PTX; required for Blackwell sm_120 (RTX 50xx).
-  # bge-m3 auto-downloads from HF Hub into the tei_hf_cache volume on first
-  # start (~2.2GB, one-time); local ./models/bge-m3 no longer needed for serving.
-  # .env: EMBEDDING_PROVIDER=openai, EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1/
-  # Embeddings. The host-GPU setup runs TEI from deploy/tei.compose.yml
+  # ── TEI: embeddings (OpenAI-compatible, :8080), needs an NVIDIA GPU ────────
+  # The host-GPU setup runs TEI from deploy/tei.compose.yml
   # (`make serve-embed`), which uses the same container name and port — so this
   # copy is opt-in (profile bundled-tei; docker-compose.fullstack.yml enables it)
   # instead of colliding on a bare `docker compose up`. It MUST serve the model
@@ -97,7 +94,9 @@ services:
   # instead of once per gunicorn worker: ~45s → ~0.3s for a 60-chunk pool.
   # max-client-batch-size: TEI's default 32 rejects the 50+ chunk rerank pool.
   # .env (host runs): RETRIEVAL_RERANK_TEI_URL=http://127.0.0.1:8081
+  # Needs an NVIDIA GPU, so it has a profile of its own. The make targets add it when .env uses it.
   tei-rerank:
+    profiles: ["tei-rerank"]
     image: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cuda-1.9}
     container_name: agentrag-tei-rerank
     restart: unless-stopped
@@ -190,11 +189,19 @@ services:
       REDIS_URL: redis://valkey:6379/0
       # GPU services (TEI embed + Ollama light tasks) run on the host → reach
       # them via the docker host gateway, not the .env 127.0.0.1 values.
-      EMBEDDING_BASE_URL: http://host.docker.internal:8080/v1/
+      # Empty in .env: the server of EMBEDDING_PROVIDER. Without the key: TEI on the host.
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL_DOCKER-http://host.docker.internal:8080/v1/}
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       # Self-hosted Langfuse is on the compose network (observability profile).
       LANGFUSE_HOST: http://langfuse:3000
+      # Models from the hub (the reranker, about 2 GB) stay in the volume when the container is replaced.
+      HF_HOME: /app/.cache/huggingface
+      # Whose X-Forwarded-For uvicorn believes: nginx and the frontend, on the
+      # compose network. Each of them adds the address that asked it at the end, and
+      # uvicorn takes the last one that is not listed here. The rate limit for
+      # requests without a token counts by that address.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -214,7 +221,7 @@ services:
       - ./data/originals:/app/data/originals
       - structmem_cache:/app/.cache
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8000/health 2>/dev/null || curl -f http://localhost:8000/on/health || exit 1"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/on/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -233,16 +240,20 @@ services:
     container_name: agentrag-worker
     profiles: ["app"]
     restart: unless-stopped
+    # It cannot answer the stop signal while it reads a long file. Killed after the usual ten
+    # seconds, the queue would wait for an hour before it reads that file again.
+    stop_grace_period: 2m
     env_file: .env
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"   # in-network postgres port (.env 5433 is host-mapped)
       ELASTICSEARCH_URL: http://elasticsearch:9200
       REDIS_URL: redis://valkey:6379/0
-      EMBEDDING_BASE_URL: http://host.docker.internal:8080/v1/
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL_DOCKER-http://host.docker.internal:8080/v1/}
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       LANGFUSE_HOST: http://langfuse:3000
+      HF_HOME: /app/.cache/huggingface
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -262,11 +273,9 @@ services:
     container_name: agentrag-frontend
     profiles: ["app"]
     restart: unless-stopped
-    environment:
-      # Browser → API: same-origin via nginx proxy (or localhost dev)
-      API_URL: http://localhost:8000/on
-      # Server-side rewrites inside docker network
-      INTERNAL_API_URL: http://api:8000/on
+    # The browser talks to the address it opened, and Next.js passes /api/* on to the
+    # api service (INTERNAL_API_URL, a build argument in frontend/Dockerfile). Do not set
+    # API_URL to localhost here: it would only work in a browser on this machine.
     depends_on:
       api:
         condition: service_healthy
@@ -279,7 +288,7 @@ services:
   # Keys are bootstrapped headlessly via LANGFUSE_INIT_* (see below) — no manual
   # UI signup needed. Copy the same public/secret keys into .env
   # (LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY), set LANGFUSE_ENABLED=true +
-  # LANGFUSE_HOST=http://localhost:3000. Override the dev defaults for any shared
+  # LANGFUSE_HOST=http://localhost:3002. Override the dev defaults for any shared
   # deployment.
   langfuse-db:
     image: postgres:16-alpine
@@ -309,7 +318,7 @@ services:
     ports:
       # Host 3002 (NOT 3000) — 3000 is the Next.js frontend's port. Langfuse UI
       # at http://localhost:3002. Set LANGFUSE_HOST=http://localhost:3002 in .env.
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     environment:
       DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
       NEXTAUTH_URL: http://localhost:3002
@@ -330,15 +339,18 @@ services:
   # Local trace + eval UI. Bring up with the observability profile, then set
   # PHOENIX_ENABLED=true in .env. UI at http://localhost:6006.
   phoenix:
-    image: arizephoenix/phoenix:latest
+    image: arizephoenix/phoenix:23
     container_name: agentrag-phoenix
     profiles: ["observability"]
     restart: unless-stopped
     ports:
-      - "6006:6006"   # UI + OTLP HTTP collector
-      - "4317:4317"   # OTLP gRPC collector
+      # No login, and traces can hold questions: this machine only.
+      - "127.0.0.1:6006:6006"   # UI + OTLP HTTP collector
+      - "127.0.0.1:4317:4317"   # OTLP gRPC collector
     environment:
       PHOENIX_WORKING_DIR: /data
+      # Otherwise this version answers every trace that comes without an API key with 401.
+      PHOENIX_ENABLE_AUTH: "false"
     volumes:
       - phoenix_data:/data
 

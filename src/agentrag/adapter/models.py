@@ -1,10 +1,29 @@
 """Pydantic schemas matching open-notebook's API contract."""
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Literal
+import uuid
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from fastapi import Query
+from pydantic import AliasChoices, BaseModel, BeforeValidator, Field, StringConstraints
+
+# An optional id in a request body. A malformed one is refused with the name of
+# the field; "" means none, as an empty form field sends it.
+OptionalId = Annotated[uuid.UUID | None, BeforeValidator(lambda value: value or None)]
+# The same for a title. One that says something is left as it is: documents are
+# found by their exact title.
+OptionalTitle = Annotated[
+    str | None, BeforeValidator(lambda value: None if isinstance(value, str) and not value.strip() else value)
+]
+# What somebody asks or searches for. Nothing but spaces is not a question.
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# How many passages a search returns. Elasticsearch refuses more than 10,000.
+PassageLimit = Annotated[int, Field(ge=1, le=500)]
+
+# How many rows of a list, and from which one on. Postgres fails on a negative
+# or a huge number.
+Limit = Annotated[int, Query(ge=1, le=500)]
+Offset = Annotated[int, Query(ge=0, le=2**31 - 1)]
 
 
 # ── Notebooks ─────────────────────────────────────────────────────────────────
@@ -36,7 +55,7 @@ class NotebookResponse(BaseModel):
 class NoteCreate(BaseModel):
     content: str | None = None
     note_type: str | None = "human"
-    notebook_id: str | None = None
+    notebook_id: OptionalId = None
     title: str | None = None
 
 
@@ -71,10 +90,11 @@ class SourceResponse(BaseModel):
     full_text: str | None = None
     embedded: bool = False
     embedded_chunks: int = 0
+    insights_count: int = 0
     created: str
     updated: str
-    command_id: str | None = None
     status: str | None = None
+    message: str = ""  # why it failed
     notebooks: list[str] | None = None
     # Granular ingest progress for the live status chip (Phase 2/3).
     # ingest_stage: queued|parsing|searchable|enriching|done|done_partial|failed
@@ -90,6 +110,7 @@ class SourceStatusResponse(BaseModel):
     status: str
     embedded: bool
     embedded_chunks: int
+    message: str = ""  # why it failed
 
 
 # ── Chat ──────────────────────────────────────────────────────────────────────
@@ -129,6 +150,7 @@ class ChatMessage(BaseModel):
     sql_query: str | None = None
     # B3 — NotebookLM-style follow-up suggestions
     follow_ups: list[str] | None = None
+    source_ids: list[str] | None = None  # of a question that names its sources; Retry asks them again
     timestamp: str | None = None
 
 
@@ -138,10 +160,10 @@ class ChatSessionWithMessagesResponse(ChatSessionResponse):
 
 class ExecuteChatRequest(BaseModel):
     session_id: str
-    message: str
-    context: Any = None  # string (built context text) or dict — ignored, we do our own RAG
-    # Ticked source subset → restrict retrieval to these documents (speed + focus).
+    message: Question
+    # What this turn may search: only these documents, or all but these.
     source_ids: list[str] | None = None
+    excluded_source_ids: list[str] | None = None
     model_override: str | None = None
     # S5 — UI dropdown override. {"system": "tim_mach", "specialties": [...]}
     domain_filter: dict[str, Any] | None = None
@@ -158,6 +180,8 @@ class ExecuteChatResponse(BaseModel):
 class RegenerateChatRequest(BaseModel):
     session_id: str
     assistant_message_id: str
+    source_ids: list[str] | None = None  # as in ExecuteChatRequest
+    excluded_source_ids: list[str] | None = None
     domain_filter: dict[str, Any] | None = None
     verbosity: Literal["concise", "detailed"] | None = None
     model_override: str | None = None
@@ -169,17 +193,44 @@ class CreateSourceChatSessionRequest(BaseModel):
     model_override: str | None = None
 
 
+class ChatFeedback(BaseModel):
+    turn_id: str = Field(min_length=1)
+    rating: Literal[1, -1]
+    session_id: str | None = None
+    comment: str | None = None
+    question: str | None = None
+    answer: str | None = None
+    reasoning_path: str | None = None
+
+
 class SendMessageRequest(BaseModel):
-    message: str
+    message: Question
     model_override: str | None = None
+    verbosity: Literal["concise", "detailed"] | None = None
+
+
+# ── Sources ───────────────────────────────────────────────────────────────────
+
+class SourceUpdate(BaseModel):
+    title: str | None = None
+
+
+class InsightCreate(BaseModel):
+    """The transformation to run: by id (the web app) or by name."""
+    transformation_id: OptionalId = None
+    transformation: str = Field("summary", validation_alias=AliasChoices("transformation", "insight_type", "type"))
+
+
+class InsightToNote(BaseModel):
+    notebook_id: OptionalId = None
 
 
 # ── Search ────────────────────────────────────────────────────────────────────
 
 class SearchRequest(BaseModel):
-    query: str
+    query: Question
     type: str = "text"
-    limit: int = 10
+    limit: PassageLimit = 10
     search_sources: bool = True
     search_notes: bool = True
     minimum_score: float = 0.0
@@ -188,10 +239,10 @@ class SearchRequest(BaseModel):
 class SearchResult(BaseModel):
     id: str
     title: str | None
-    parent_id: str | None = None
-    final_score: float
-    type: str | None = None
-    source_type: str | None = None
+    parent_id: str  # "source:<id>" or "note:<id>": what the page opens
+    final_score: float | None = None  # reranker probability; None when nothing scored it
+    matches: list[str] = []
+    type: str
     created: str
     updated: str
 
@@ -203,10 +254,7 @@ class SearchResponse(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str
-    strategy_model: str | None = None
-    answer_model: str | None = None
-    final_answer_model: str | None = None
+    question: Question
 
 
 # ── S6: Activity panel ────────────────────────────────────────────────────────

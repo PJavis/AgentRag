@@ -85,6 +85,50 @@ def test_index_without_embedding_field_is_skipped():
     assert _run(_ES(mapping), _Embedder(768)).startswith("skipped")
 
 
+# ── all three indexes hold vectors of the same model ─────────────────────────
+
+def _start(monkeypatch, dims: dict[str, int], embedder=768, **switches):
+    """`dims`: vector size of each index that exists."""
+    from types import SimpleNamespace
+
+    from src.agentrag.health import embedding_dims
+    from src.agentrag.ingestion.embedders import factory
+    from src.agentrag.ingestion.stores import elasticsearch_store
+
+    class Indices:
+        async def get_mapping(self, index):
+            return _mapping(dims[index], index) if index in dims else {}
+
+    monkeypatch.setattr(elasticsearch_store, "_get_shared_es_client", lambda: SimpleNamespace(indices=Indices()))
+    monkeypatch.setattr(factory, "build_embedding_provider", lambda settings: _Embedder(embedder))
+    settings = SimpleNamespace(**{
+        "ELASTICSEARCH_INDEX_NAME": "passages", "STRUCTMEM_INDEX": "facts", "CHAT_MEMORY_INDEX": "talks",
+        "STRUCTMEM_ENABLED": True, "CHAT_STRUCTMEM_ENABLED": True, **switches})
+    asyncio.run(embedding_dims.check_embedding_dims_at_startup(settings))
+
+
+def test_indexes_of_the_same_model_let_the_app_start(monkeypatch):
+    _start(monkeypatch, {"passages": 768, "facts": 768, "talks": 768})
+    _start(monkeypatch, {"passages": 768})
+
+
+@pytest.mark.parametrize("left_over", [["facts"], ["talks"], ["facts", "talks"]])
+def test_an_index_of_the_model_before_is_named(monkeypatch, left_over):
+    """After a change of the embedding model only the passages were indexed again: no new
+    fact and no chat was remembered, and nothing but the log said so."""
+    dims = {name: 768 if name in left_over else 1024 for name in ("passages", "facts", "talks")}
+    with pytest.raises(EmbeddingDimMismatch) as exc:
+        _start(monkeypatch, dims, embedder=1024)
+    said = str(exc.value)
+    assert [name for name in dims if f"'{name}'" in said] == left_over
+    assert "768" in said and "1024" in said
+
+
+def test_an_index_that_is_not_used_does_not_matter(monkeypatch):
+    _start(monkeypatch, {"passages": 1024, "facts": 768, "talks": 768}, embedder=1024,
+           STRUCTMEM_ENABLED=False, CHAT_STRUCTMEM_ENABLED=False)
+
+
 # ── the store itself must not wipe an index on a dims mismatch ───────────────
 
 class _StoreIndices:

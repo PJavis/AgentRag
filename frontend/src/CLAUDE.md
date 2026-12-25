@@ -33,7 +33,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 - **auth**: `LoginForm.tsx` — authentication UI
 - **common**: `CommandPalette`, `ErrorBoundary`, `ContextToggle`, `ModelSelector` — shared across pages
 - **ui**: Reusable Radix UI building blocks (see child CLAUDE.md)
-- **source**, **notebooks**, **search**, **podcasts**: Feature-specific components consuming hooks
+- **source**, **notebooks**, **search**: Feature-specific components consuming hooks
 
 **Component composition pattern**: Pages → Feature components → UI components. Feature components handle page-level state (loading, error), UI components remain stateless and styled.
 
@@ -46,9 +46,9 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 - **Pattern**: All requests go through `apiClient`; auth token auto-added from localStorage
 
 #### `lib/hooks/` — React Query + Custom Logic
-- **Query hooks**: `useNotebookSources`, `useSources`, `useSource` — TanStack Query wrappers with cache keys
-- **Mutation hooks**: `useCreateSource`, `useUpdateSource`, `useDeleteSource` — mutations with toast feedback + cache invalidation
-- **Complex hooks**: `useNotebookChat`, `useSourceChat` — session management, message streaming, context building
+- **Query hooks**: `useNotebookSources`, `useSources` — TanStack Query wrappers with cache keys
+- **Mutation hooks**: `useCreateSource`, `useDeleteSource` — mutations with toast feedback + cache invalidation
+- **Complex hooks**: `useNotebookChat`, `useSourceChat` — session management, message streaming
 - **SSE streaming**: `useAsk` — parses newline-delimited JSON from backend for multi-stage workflows
 - **Pattern**: Hooks return `{ data, isLoading, error, refetch }` + action functions; cache invalidation on mutations
 
@@ -73,20 +73,20 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 1. **Page** (`notebooks/[id]/page.tsx`) fetches initial data, passes `notebookId` to `ChatColumn` component
 2. **Hook call** (`useNotebookChat()`):
    - Queries sessions for notebook via TanStack Query
-   - Sets up message state + context building logic
-   - Returns `{ messages, sendMessage(), setModelOverride() }`
+   - Shows what the server has of the conversation and works out which sources to leave out
+   - Returns `{ messages, sendMessageStreaming(), setModelOverride() }`
 3. **Component renders**: `ChatColumn` displays messages, text input
-4. **User sends message**: Component calls `sendMessage()` hook
+4. **User sends message**: Component calls `sendMessageStreaming()`
 5. **Hook execution**:
-   - Builds context from selected sources/notes via `buildContext()` helper
-   - Calls `chatApi.sendMessage()` (from API module)
-   - Client-side optimistic update: adds message to local state before response
+   - Shows the question and its answer as a local turn (`lib/utils/chat-turn.ts`) until the server has them
+   - Posts to `/api/chat/execute-stream` with the un-ticked sources (`excluded_source_ids`); the list loads in pages, so the ticked ones are not all known here. A quick summary names its one source instead (`source_ids`)
+   - Falls back to `chatApi.sendMessage()` when the server refuses to stream, not when the connection is lost
 6. **Backend response** arrives, TanStack Query updates cache
 7. **Cache invalidation** on other source/note mutations ensures stale UI refreshes
 
 ### Example: File Upload with Source Creation
-1. **Component** (`SourceDialog`) renders form with file picker
-2. **Hook** (`useFileUpload`):
+1. **Component** (`AddSourceDialog`) renders form with file picker
+2. **Hook** (`useCreateSource`):
    - Converts file to FormData (JSON fields stringified)
    - Calls `sourcesApi.create()` with FormData
    - API client interceptor deletes Content-Type header (lets browser set multipart boundary)
@@ -104,7 +104,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 ### Auth & Protected Routes
 - **Proxy** (`src/proxy.ts`): Redirects root `/` to `/notebooks`
 - **Auth store**: Validates token via `/notebooks` API call (actual validation, not JWT decode)
-- **Interceptor**: Adds `Bearer {token}` to all requests; 401 response clears auth and redirects to login
+- **Interceptor**: Adds `Bearer {token}` to all requests; 401 response clears auth and redirects to login (not when sign-in is switched off)
 
 ### Modal State Management
 - **Modal hooks**: Components query modal state from stores
@@ -113,7 +113,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 ### Error Handling
 - **API errors**: All request failures propagate to consuming code; components show toast notifications
-- **Error message resolution** (`lib/utils/error-handler.ts`): `getApiErrorMessage()` tries i18n mapping first via `ERROR_MAP`, then falls back to displaying the backend's descriptive error message directly. This ensures user-friendly error messages from the error classification system are shown as-is.
+- **Error message resolution** (`lib/utils/error-handler.ts`): `getApiErrorMessage(error, t, fallbackKey)` translates the reason that the server gave (`ERROR_MAP`), shows it as it came when there is no translation, and the fallback text when there is no reason. Pass it the error, not a text made from it.
 - **Toast feedback**: Mutations show success/error toasts (from `sonner` library)
 - **Error boundary**: App-level error boundary catches React render errors; shows fallback UI
 
@@ -124,7 +124,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 ## Component Organization Within Features
 
-- **Feature folders** (`source/`, `notebooks/`, `podcasts/`): Group related components
+- **Feature folders** (`source/`, `notebooks/`): Group related components
 - **Composition**: Larger components nest smaller ones; no deep prop drilling (state lifted to hooks)
 - **Dialog patterns**: Features define dialog components for inline actions (edit, create, delete)
 - **Props**: Components accept data + action callbacks from parent or hooks
@@ -133,7 +133,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 **Root layout** (`app/layout.tsx`) wraps app with (outermost → innermost):
 1. `ErrorBoundary` — React error boundary (catches all render errors)
-2. `ThemeProvider` — next-themes for light/dark mode
+2. `ThemeProvider` — light/dark mode from `theme-store`
 3. `QueryProvider` — TanStack Query client
 4. `I18nProvider` — i18next initialization and language loading overlay
 5. `ConnectionGuard` — checks backend connectivity on startup
@@ -143,7 +143,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 
 - **Token storage**: Stored in localStorage under `auth-storage` key (Zustand persist); consumed by API interceptor
 - **Base URL discovery**: API client fetches base URL from runtime config on first request (async; can be slow on startup)
-- **Optimistic updates**: Chat messages added to state before server confirmation; removed on error
+- **Local chat turn**: Notebook chat never copies the server's messages into state. A question, and an answer that is running, stopped or broken, is one local turn that is joined to the server's list on render, so it stays on screen when a request fails
 - **Modal lifecycle**: Dialogs not auto-reset; parent must clear form state after submit
 - **Focus management**: Dialog auto-focuses first input; can cause layout shifts if inputs are conditional
 - **Cache invalidation breadth**: Trade-off between precision + simplicity; broad invalidation simpler but may over-fetch

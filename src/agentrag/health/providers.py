@@ -54,9 +54,12 @@ def collect_provider_health(settings: Settings) -> dict:
 
     infra: dict[str, dict] = {
         "elasticsearch": _socket_status(settings.ELASTICSEARCH_URL),
+        "postgres": _socket_status(f"postgresql://{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}"),
     }
     if settings.REDIS_URL:
         infra["redis"] = _socket_status(settings.REDIS_URL)
+    if settings.RETRIEVAL_RERANK_ENABLED and settings.RETRIEVAL_RERANK_BACKEND == "tei":
+        infra["reranker"] = _socket_status(settings.RETRIEVAL_RERANK_TEI_URL or "")
 
     return {
         "ok": validation_error is None,
@@ -84,14 +87,11 @@ def _provider_status(
         "reachability_error": None,
     }
 
-    if provider in {"ollama"} and base_url:
+    # Plain http is a server of one's own (Ollama, TEI, vLLM). The APIs on the internet are not asked.
+    if base_url and (provider == "ollama" or base_url.startswith("http://")):
         reachability = _socket_status(base_url)
         status["reachable"] = reachability["reachable"]
         status["reachability_error"] = reachability["error"]
-    elif provider == "hf_inference" and role == "extraction":
-        status["reachable"] = None
-    elif provider in {"openai", "gemini", "hf_inference"}:
-        status["reachable"] = None
 
     return status
 

@@ -14,6 +14,7 @@ lib/
 │   └── date-locale.ts   # date-fns locale mapping
 └── locales/
     ├── index.ts         # Locale registry and type exports
+    ├── vi-VN/index.ts   # Vietnamese translations (what most users read)
     ├── en-US/index.ts   # English translations
     ├── pt-BR/index.ts   # Brazilian Portuguese translations
     ├── zh-CN/index.ts   # Simplified Chinese translations
@@ -57,8 +58,8 @@ export const enUS = {
 **Sections**:
 - `common`: Shared UI elements (buttons, labels, actions)
 - `notebooks`, `sources`, `notes`: Feature-specific strings
-- `chat`, `search`, `podcasts`: Module-specific strings
-- `models`, `transformations`, `settings`: Configuration UI
+- `chat`, `search`: Module-specific strings
+- `transformations`, `settings`: Configuration UI
 - `advanced`: System administration strings
 - `apiErrors`: Backend error message translations
 
@@ -96,7 +97,7 @@ const getNavigation = (t: TFunction) => [
 ## Important Patterns
 
 - **Standard t() calls**: `t('section.key')` — standard react-i18next pattern
-- **Language persistence**: Saved to localStorage, auto-detected on load
+- **Language persistence**: Saved to localStorage, auto-detected on load; a browser in `vi` or `en-GB` gets the closest language there is
 - **Fallback**: Falls back to `en-US` if key missing in current locale
 - **Date localization**: Use `getDateLocale(language)` from `utils/date-locale.ts`
 - **Language change events**: `setLanguage` emits start/end events for `LanguageLoadingOverlay`
@@ -124,6 +125,7 @@ const getNavigation = (t: TFunction) => [
      { code: 'pt-BR', label: 'Português' },
    ]
    ```
+   The language menu lists `languages`; it needs no change.
 4. Add to `utils/date-locale.ts`:
    ```typescript
    import { ptBR } from 'date-fns/locale'
@@ -157,7 +159,5 @@ expect(zhKeys).toEqual(enKeys)  // All keys present, no extras
 
 // Unused Key Detection suite also runs in index.test.ts:
 // Scans all .ts/.tsx source files for references to each en-US leaf key.
-// Keys with no source reference must be listed in KNOWN_UNREFERENCED inside the
-// test; anything not listed AND not referenced fails the gate. When deleting a
-// key, remove it from the locale files AND from KNOWN_UNREFERENCED.
+// A key without one fails the gate: remove it from every locale file.
 ```

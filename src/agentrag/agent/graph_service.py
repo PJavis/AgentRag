@@ -27,13 +27,23 @@ Conditional edges:
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 from typing import Any, AsyncIterator, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from src.agentrag.agent.service import AgentService, _is_chitchat, _lang_instruction, _CHITCHAT_SYSTEM_PROMPT, _attach_source_ids
+from src.agentrag.agent.service import (
+    AgentService,
+    BUSY_MESSAGE,
+    _CHITCHAT_SYSTEM_PROMPT,
+    _attach_source_ids,
+    _is_chitchat,
+    _lang_instruction,
+    question_in_full,
+)
 from src.agentrag.common.langfuse_client import current_trace_id, observe_chat_turn, update_turn_trace
 from src.agentrag.config import settings
 
@@ -47,6 +57,7 @@ class ChatState(TypedDict, total=False):
     chat_history: list[dict[str, Any]]
     conversation_id: Optional[str]
     verbosity: Optional[str]            # "concise" | "detailed" | None (auto)
+    model_override: Optional[str]       # model picked in the UI, for the answer step
     total_started: float
 
     # Intermediate
@@ -90,34 +101,16 @@ _INNER = AgentService()
 # Each turn starts from its own input; history comes from chat_history.
 
 
-def _chain_query(subquery: str, prior_output: dict[str, Any] | None) -> str:
-    """Multi-hop chaining (WS3): seed a dependent sub-query with the top snippet
-    from the previous hop so later hops build on earlier answers instead of
-    being retrieved blind."""
-    if not prior_output:
-        return subquery
-    hits = prior_output.get("hits") or []
-    if not hits:
-        return subquery
-    snippet = (hits[0].get("content") or "")[:240]
-    if not snippet:
-        return subquery
-    return f"Bối cảnh: {snippet}\n\nCâu hỏi: {subquery}"
-
-
 def _message_signals(tool_trace: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Derive UI message-level signals from the tool trace: whether the first
-    retrieval was a semantic-cache hit, the retrieval mode, and the domain
-    route. All default-absent so the UI chips stay hidden when unavailable."""
-    cache_hit = False
+    """Derive UI message-level signals from the tool trace: the retrieval mode
+    and the domain route. Default-absent so the UI chips stay hidden when
+    unavailable."""
     mode: str | None = None
     domain: str | None = None
     for entry in tool_trace or []:
         out = entry.get("tool_output") or {}
         if not isinstance(out, dict):
             continue
-        if out.get("semantic_cache_hit"):
-            cache_hit = True
         if mode is None and out.get("mode"):
             mode = out.get("mode")
         dr = out.get("domain_route")
@@ -127,7 +120,7 @@ def _message_signals(tool_trace: list[dict[str, Any]] | None) -> dict[str, Any]:
                 domain = ", ".join(str(s) for s in systems) or None
             else:
                 domain = str(dr)
-    return {"semantic_cache_hit": cache_hit, "retrieval_mode": mode, "domain_route": domain}
+    return {"retrieval_mode": mode, "domain_route": domain}
 
 
 # ── Nodes ────────────────────────────────────────────────────────────────────
@@ -197,53 +190,30 @@ async def bootstrap(state: ChatState) -> dict[str, Any]:
     if state.get("plan_subqueries"):
         started = time.perf_counter()
         subqueries = state["plan_subqueries"]
-        if settings.AGENT_MULTIHOP_ENABLED:
-            prior_out: dict[str, Any] | None = None
-            for sq in subqueries:
-                chained = _chain_query(sq, prior_out)
-                try:
-                    sub_in, sub_out = await _INNER.knowledge.bootstrap_search(
-                        query=chained, document_title=doc_title,
-                    )
-                except BaseException:
-                    continue
-                sub_out = _INNER.security.filter_tool_results(
-                    tool_output=sub_out, document_title=doc_title
+        results = await _asyncio.gather(
+            *[
+                _INNER.knowledge.bootstrap_search(
+                    query=sq, document_title=doc_title,
                 )
-                prior_out = sub_out
-                fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
-                if fp in seen:
-                    continue
-                seen.add(fp)
-                tool_trace.append({
-                    "tool_name": "search_hybrid_kg", "tool_input": sub_in,
-                    "tool_output": sub_out, "plan_subquery": sq, "multihop": True,
-                })
-        else:
-            results = await _asyncio.gather(
-                *[
-                    _INNER.knowledge.bootstrap_search(
-                        query=sq, document_title=doc_title,
-                    )
-                    for sq in subqueries
-                ],
-                return_exceptions=True,
+                for sq in subqueries
+            ],
+            return_exceptions=True,
+        )
+        for sq, res in zip(subqueries, results):
+            if isinstance(res, BaseException):
+                continue
+            sub_in, sub_out = res
+            sub_out = _INNER.security.filter_tool_results(
+                tool_output=sub_out, document_title=doc_title
             )
-            for sq, res in zip(subqueries, results):
-                if isinstance(res, BaseException):
-                    continue
-                sub_in, sub_out = res
-                sub_out = _INNER.security.filter_tool_results(
-                    tool_output=sub_out, document_title=doc_title
-                )
-                fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
-                if fp in seen:
-                    continue
-                seen.add(fp)
-                tool_trace.append({
-                    "tool_name": "search_hybrid_kg", "tool_input": sub_in,
-                    "tool_output": sub_out, "plan_subquery": sq,
-                })
+            fp = _INNER.knowledge.fingerprint_call("search_hybrid_kg", sub_in)
+            if fp in seen:
+                continue
+            seen.add(fp)
+            tool_trace.append({
+                "tool_name": "search_hybrid_kg", "tool_input": sub_in,
+                "tool_output": sub_out, "plan_subquery": sq,
+            })
         tool_latency_ms += (time.perf_counter() - started) * 1000
 
     # Always run a final bootstrap on the original question.
@@ -355,6 +325,7 @@ async def answer_node(state: ChatState) -> dict[str, Any]:
         chat_history=state.get("chat_history"),
         memory_context=state.get("memory_context"),
         verbosity=state.get("verbosity"),
+        model=state.get("model_override"),
     )
     return {
         "answer": out.get("answer", ""),
@@ -399,6 +370,7 @@ async def corrective_retrieve(state: ChatState) -> dict[str, Any]:
         question=state["question"], packed_context=packed, tool_trace=trace,
         final_answer=None, chat_history=state.get("chat_history"),
         memory_context=state.get("memory_context"), verbosity=state.get("verbosity"),
+        model=state.get("model_override"),
     )
     return {
         "tool_trace": trace,
@@ -534,6 +506,15 @@ def _build_graph():
 _GRAPH = _build_graph()
 
 
+@observe_chat_turn
+async def _run_streamed(initial: ChatState) -> dict[str, Any]:
+    """One streamed turn as one trace. The generator itself cannot carry the
+    trace: its body runs in pieces, between the reader's requests."""
+    update_turn_trace(name=initial["question"][:80], session_id=initial.get("conversation_id"))
+    state = await _GRAPH.ainvoke(initial)
+    return {**state, "langfuse_trace_id": current_trace_id()}
+
+
 class GraphAgentService:
     """Drop-in replacement for AgentService with LangGraph orchestrator (v2 nodes)."""
 
@@ -546,11 +527,12 @@ class GraphAgentService:
         conversation_id: str | None = None,
         domain_filter: dict[str, Any] | None = None,
         verbosity: str | None = None,
+        model_override: str | None = None,
     ) -> dict[str, Any]:
         update_turn_trace(name=(question or "")[:80], session_id=conversation_id)
 
         # Exact-match answer cache (default off). Only stateless first turns are
-        # eligible; a follow-up is rewritten from history below, so an identical
+        # eligible; a follow-up gets its subject from the history below, so an identical
         # question string can legitimately need a different answer.
         from src.agentrag.services.answer_cache import (
             AnswerCache,
@@ -569,39 +551,20 @@ class GraphAgentService:
                 document_title=document_title,
                 domain_filter=domain_filter,
                 verbosity=verbosity,
-                model=settings.AGENT_MODEL or "",
+                model=model_override or settings.AGENT_MODEL or "",
                 document_scope=get_document_scope(),
             )
             _cached = _cache.get(_cache_key)
             if _cached is not None:
                 _cached["cache_hit"] = True
                 return _cached
-        # Verbose / summary follow-ups like "viết dài hơn được không?" have no
-        # domain terms → retrieval misses everything. Rewrite the question by
-        # prepending the most recent prior user question so the retriever
-        # (planner + tool calls) has something to match against. Keep the
-        # rewrite simple natural Vietnamese — bracketed payloads confuse 7B
-        # JSON models.
-        from src.agentrag.agent.service import _is_verbose_followup
-        effective_question = question
-        if (
-            _is_verbose_followup(question)
-            and chat_history
-            and len(question.strip()) < 80
-        ):
-            prior_user = next(
-                (m.get("content", "") for m in reversed(chat_history)
-                 if m.get("role") == "user" and (m.get("content") or "").strip() != question.strip()),
-                None,
-            )
-            if prior_user:
-                effective_question = f"{prior_user} (yêu cầu chi tiết hơn)"
         initial: ChatState = {
-            "question": effective_question,
+            "question": question_in_full(question, chat_history),
             "document_title": document_title,
             "chat_history": chat_history or [],
             "conversation_id": conversation_id,
             "verbosity": verbosity,
+            "model_override": model_override,
         }
         # S5 — propagate domain_filter via ContextVar so AgentTools.search_*
         # picks it up downstream (same mechanism as loop backend).
@@ -626,7 +589,7 @@ class GraphAgentService:
             return {
                 "question": question,
                 "document_title": document_title,
-                "answer": "Hệ thống đang bận, vui lòng thử lại sau giây lát.",
+                "answer": BUSY_MESSAGE,
                 "citations": [],
                 "tool_trace": [],
                 "reasoning_path": "timeout",
@@ -674,26 +637,27 @@ class GraphAgentService:
         def _sse(event: str, data: Any) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
         try:
-            from src.agentrag.agent.service import _is_verbose_followup
-            effective_question = question
-            if _is_verbose_followup(question) and chat_history and len(question.strip()) < 80:
-                prior_user = next(
-                    (m.get("content", "") for m in reversed(chat_history)
-                     if m.get("role") == "user" and (m.get("content") or "").strip() != question.strip()),
-                    None,
-                )
-                if prior_user:
-                    effective_question = f"{prior_user} (yêu cầu chi tiết hơn)"
-
             yield _sse("status", {"step": "retrieve"})
             initial: ChatState = {
-                "question": effective_question,
+                "question": question_in_full(question, chat_history),
                 "document_title": document_title,
                 "chat_history": chat_history or [],
                 "conversation_id": conversation_id,
                 "verbosity": verbosity,
+                "model_override": model_override,
             }
-            state = await _GRAPH.ainvoke(initial)
+            # Same total budget as chat(): the per-call LLM timeout does not
+            # bound the whole turn.
+            try:
+                state = await asyncio.wait_for(
+                    _run_streamed(initial), timeout=settings.AGENT_TOTAL_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                logging.getLogger(__name__).warning(
+                    "agent.chat_stream exceeded total budget %.0fs", settings.AGENT_TOTAL_TIMEOUT_S
+                )
+                yield _sse("error", {"message": BUSY_MESSAGE})
+                return
 
             answer = state.get("answer", "") or ""
             yield _sse("status", {"step": "answer"})
@@ -712,6 +676,7 @@ class GraphAgentService:
                     for s in (state.get("tool_trace") or [])
                 ],
                 "timings_ms": state.get("timings_ms", {}),
+                "langfuse_trace_id": state.get("langfuse_trace_id"),
                 **_message_signals(state.get("tool_trace")),
             })
         except Exception as exc:

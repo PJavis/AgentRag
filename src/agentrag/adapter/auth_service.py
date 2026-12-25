@@ -6,10 +6,15 @@ emitted as plain bearer tokens so the existing open-notebook frontend's
 """
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
 import secrets
 import time
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import bcrypt
@@ -19,11 +24,18 @@ from sqlalchemy import select
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import User
+from src.agentrag.database.models import EventLog, User
+
+log = logging.getLogger(__name__)
 
 JWT_ALGORITHM = "HS256"
+#: Signing secret generated when JWT_SECRET is blank. Outside .cache/agentrag so
+#: `make reset-data` keeps it; docker-compose keeps /app/.cache on a volume.
+GENERATED_JWT_SECRET_PATH = Path(".cache/jwt_secret")
 JWT_DEFAULT_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 LEGACY_PASSWORD_USER_ID = "legacy-password"
+#: event_log.event_type of the marker an account wipe leaves behind.
+ACCOUNT_DELETED = "account_deleted"
 
 
 @dataclass
@@ -37,14 +49,39 @@ class AuthIdentity:
     is_legacy: bool = False
 
 
-def _jwt_secret() -> str:
-    """Return JWT signing secret. Falls back to a derived value but warns once."""
-    secret = settings.JWT_SECRET
-    if secret:
-        return secret
-    # Derive a deterministic secret from PG creds so tokens survive restarts
-    # in single-instance dev. NOT safe for multi-host deployment.
-    return f"agentrag-dev-{settings.POSTGRES_PASSWORD}-{settings.POSTGRES_DB}"
+@lru_cache(maxsize=1)
+def _generated_jwt_secret() -> str:
+    """A random secret, created once and shared by every worker through a file.
+
+    It used to be derived from the Postgres password and database name. With the
+    shipped defaults anyone could compute it and sign themselves an admin token."""
+    path = GENERATED_JWT_SECRET_PATH
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_urlsafe(48))
+            log.warning("JWT_SECRET is blank: generated one in %s", path)
+        for _ in range(50):  # another worker may have created it a moment ago
+            if secret := path.read_text().strip():
+                return secret
+            time.sleep(0.02)
+    except OSError as exc:
+        raise RuntimeError(f"JWT_SECRET is blank and {path} is not usable ({exc}). Set JWT_SECRET.") from exc
+    raise RuntimeError(f"{path} is empty. Delete it, or set JWT_SECRET.")
+
+
+def jwt_secret() -> str:
+    """The JWT signing secret. The api calls this at startup, so an install that
+    can neither read nor create one refuses to start."""
+    return settings.JWT_SECRET or _generated_jwt_secret()
+
+
+MAX_PASSWORD_BYTES = 72  # bcrypt refuses more
 
 
 def hash_password(plain: str) -> str:
@@ -69,25 +106,46 @@ def issue_token(user: User, ttl_seconds: int = JWT_DEFAULT_TTL_SECONDS) -> str:
         "iat": int(time.time()),
         "exp": int(time.time()) + ttl_seconds,
     }
-    return jwt.encode(payload, _jwt_secret(), algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_token(token: str) -> dict[str, Any] | None:
     try:
-        return jwt.decode(token, _jwt_secret(), algorithms=[JWT_ALGORITHM])
+        return jwt.decode(token, jwt_secret(), algorithms=[JWT_ALGORITHM])
     except jwt.PyJWTError:
         return None
 
 
-async def ensure_user_row(user_id: str, email: str | None, name: str | None, is_admin: bool) -> None:
+async def _deletion_marker(session: Any, uid: uuid.UUID) -> bool:
+    found = await session.execute(
+        select(EventLog.id)
+        .where(EventLog.event_type == ACCOUNT_DELETED, EventLog.target_id == uid)
+        .limit(1)
+    )
+    return found.first() is not None
+
+
+async def account_deleted(user_id: str) -> bool:
+    """True when this token's owner erased the account. False when unsure."""
+    try:
+        uid = uuid.UUID(str(user_id))
+        async with AsyncSessionLocal() as session:
+            return await session.get(User, uid) is None and await _deletion_marker(session, uid)
+    except Exception:  # noqa: BLE001 — not a UUID, or no database
+        return False
+
+
+async def ensure_user_row(user_id: str, email: str | None, name: str | None, is_admin: bool) -> bool:
     """Self-heal after `make reset-data` — JWTs survive a wiped users
     table. Recreate the row on first authenticated request when missing.
     No-op when the row already exists. Best-effort: failures logged + swallowed.
+
+    Returns False when the owner deleted the account: the token must be refused.
     """
     try:
         uid = uuid.UUID(str(user_id))
     except (ValueError, TypeError):
-        return
+        return True
     if not email:
         # Need at least an email to satisfy NOT NULL. Synthesize from id.
         email = f"{uid}@unknown.local"
@@ -95,7 +153,9 @@ async def ensure_user_row(user_id: str, email: str | None, name: str | None, is_
         async with AsyncSessionLocal() as session:
             existing = await session.get(User, uid)
             if existing is not None:
-                return
+                return True
+            if await _deletion_marker(session, uid):
+                return False
             session.add(User(
                 id=uid,
                 email=email.lower(),
@@ -108,6 +168,7 @@ async def ensure_user_row(user_id: str, email: str | None, name: str | None, is_
         _logging.getLogger(__name__).warning(
             "ensure_user_row failed for %s", user_id, exc_info=True
         )
+    return True
 
 
 async def get_user_by_email(email: str) -> User | None:
@@ -141,15 +202,21 @@ async def create_user(
     name: str | None = None,
     google_id: str | None = None,
     avatar_url: str | None = None,
+    email_verified: bool = False,
 ) -> User:
+    """`email_verified`: the caller proved the person owns the mailbox. Only then
+    does ADMIN_EMAILS apply; signup with a password proves nothing, so anyone
+    could claim an address on that list before its owner registered."""
+    # bcrypt takes a few hundred ms: off the event loop.
+    password_hash = await asyncio.to_thread(hash_password, password) if password else None
     async with AsyncSessionLocal() as session:
         user = User(
             email=email.lower(),
-            password_hash=hash_password(password) if password else None,
+            password_hash=password_hash,
             name=name,
             google_id=google_id,
             avatar_url=avatar_url,
-            is_admin=_is_admin_email(email),  # bootstrap from ADMIN_EMAILS env
+            is_admin=email_verified and _is_admin_email(email),
         )
         session.add(user)
         await session.commit()
@@ -171,18 +238,23 @@ async def authenticate(email: str, password: str) -> User | None:
     user = await get_user_by_email(email)
     if user is None:
         return None
-    if not verify_password(password, user.password_hash):
+    if not await asyncio.to_thread(verify_password, password, user.password_hash):
         return None
-    # Auto-promote on login when email is on the ADMIN_EMAILS whitelist
-    # (one-way: never demotes an existing admin).
-    if not user.is_admin and _is_admin_email(user.email):
-        async with AsyncSessionLocal() as session:
-            u = await session.get(User, user.id)
-            if u and not u.is_admin:
-                u.is_admin = True
-                await session.commit()
-                user.is_admin = True
     return user
+
+
+async def make_admin(email: str) -> bool:
+    """Promote an existing account (`python cli.py users make-admin`, run by someone
+    with access to the server). False when there is no such account."""
+    async with AsyncSessionLocal() as session:
+        user = (await session.execute(
+            select(User).where(User.email == email.lower().strip())
+        )).scalar_one_or_none()
+        if user is None:
+            return False
+        user.is_admin = True
+        await session.commit()
+        return True
 
 
 # ── Google OAuth ──────────────────────────────────────────────────────────────
@@ -242,6 +314,7 @@ async def upsert_google_user(profile: dict[str, Any]) -> User:
     email = (profile.get("email") or "").lower()
     if not email or not google_id:
         raise ValueError("Google profile missing email or sub")
+    verified = str(profile.get("email_verified")).lower() == "true"
 
     user = await get_user_by_email(email)
     if user is None:
@@ -251,10 +324,18 @@ async def upsert_google_user(profile: dict[str, Any]) -> User:
             name=profile.get("name"),
             google_id=google_id,
             avatar_url=profile.get("picture"),
+            email_verified=verified,
         )
     # Backfill google_id / avatar if missing
     async with AsyncSessionLocal() as session:
         u = await session.get(User, user.id)
+        if verified and not u.is_admin and _is_admin_email(email):
+            u.is_admin = True
+            if not u.google_id and u.password_hash:
+                # The password was set at signup, by someone who never showed
+                # they own this address. It must not open an admin account.
+                u.password_hash = None
+                log.warning("%s promoted to admin; its unverified password was removed", u.id)
         if not u.google_id:
             u.google_id = google_id
         if profile.get("picture") and not u.avatar_url:

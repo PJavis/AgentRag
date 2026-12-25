@@ -19,12 +19,14 @@ tương thích open-notebook.
 
 ## Tính năng chính
 
-- **Reasoning / Execution Plane** — kiến trúc phân tầng, `ServiceContainer` DI;
-  Reasoning lấy service qua Protocol.
+- **Hai luồng chat, chọn bằng `AGENT_BACKEND`** — `graph` (LangGraph, mặc định, mọi số đo
+  trong `docs/eval` dùng luồng này) và `pipeline` (hiểu câu hỏi nối tiếp, chữ hiện ra ngay
+  khi model viết). So sánh trên tài liệu của bạn trước khi đổi:
+  `scripts/eval/compare_backends.py`.
 - **Semantic hybrid retrieval** — BM25 + kNN + RRF + StructMem KG, rerank
   cross-encoder, abstain-on-thin-context khi thiếu căn cứ.
 - **Domain partition** — KB chia theo `hệ cơ quan × chuyên khoa` (15×14), shared
-  ontology + `pg_trgm` fuzzy + `DomainRouter` SLM.
+  ontology + `pg_trgm` fuzzy, bộ lọc "Lĩnh vực" trong khung chat.
 - **StructMem** — bộ nhớ tri thức (factual + relational + synthesis) cho document
   và hội thoại, thay sliding-window.
 - **Page-aware citations · Vision LLM · Mindmap & Summary** —
@@ -32,7 +34,7 @@ tương thích open-notebook.
 - **Cost dashboard · Reasoning trace** — `/cost` page (p50/p95, recent calls);
   nút Trace → node graph `plan → decide → tool → assemble → answer → critique`.
 - **RAG enhancement (2026-06, mặc định OFF)** — Contextual Retrieval · RAPTOR
-  summary layer · CRAG critique + multi-hop · adaptive fast-path · semantic cache.
+  summary layer · CRAG critique.
   Bật từng cờ để A/B; UI tự lộ tín hiệu (chips + trace + citation hover + charts).
   Chi tiết: [`docs/README-full.md` §5.5](./docs/README-full.md) · thiết kế:
   [`docs/superpowers/specs/2026-06-10-rag-enhancement-design.md`](./docs/superpowers/specs/2026-06-10-rag-enhancement-design.md),
@@ -40,16 +42,15 @@ tương thích open-notebook.
 
 ## Kiến trúc (tóm tắt)
 
-Hai mặt phẳng, nối qua `ServiceContainer` singleton:
-- **Reasoning Plane** — quyết định: semantic agent loop → answer + grounding.
-- **Execution Plane** — IO: LLM gateway, embedding, retrieval (ES hybrid), storage,
-  vision. Không branch theo prompt.
+Trình duyệt → Next.js → FastAPI. Một lượt chat: tìm trong Elasticsearch, chấm điểm lại bằng
+cross-encoder, đưa các đoạn tốt nhất cho model, trả lời kèm trích dẫn `[n]`. Việc chậm (đọc
+PDF, mô tả ảnh, trích bộ nhớ) chạy trong ARQ worker.
 
 | Store | Vai trò |
 |---|---|
 | **PostgreSQL** | source of truth — documents, segments, conversations, notebooks/notes |
 | **Elasticsearch** | hybrid search `agentrag_segments` + StructMem `agentrag_memory_doc` / `_chat` |
-| **Valkey** (Redis-compat) | chat cache + ARQ queue + cost ledger stream |
+| **Valkey** (Redis-compat) | ARQ queue + request limits + cost ledger stream |
 | **Filesystem** | ảnh extract (`data/images/`, serve `/images/*`) |
 
 Sơ đồ luồng `POST /chat` / `/ingest` đầy đủ: [`docs/README-full.md` §1](./docs/README-full.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md).
@@ -58,7 +59,7 @@ Sơ đồ luồng `POST /chat` / `/ingest` đầy đủ: [`docs/README-full.md` 
 
 ```bash
 git clone <repo> && cd AgentRag
-make install        # docker compose up + uv sync + npm install + alembic migrate
+make install        # .env + docker compose up + uv sync + npm install + alembic migrate
 make seed-ontology  # seed medical ontology + backfill ES tags (lần đầu)
 $EDITOR .env        # set OPENAI_API_KEY / GEMINI_API_KEY hoặc bật Ollama
 make dev            # api + worker + frontend (Ctrl+C dừng tất cả)
@@ -72,7 +73,7 @@ make dev            # api + worker + frontend (Ctrl+C dừng tất cả)
 | http://localhost:8000/admin | Admin reasoning panel |
 
 Day-to-day: `make up-bg` (chạy nền) · `make logs` · `make stop`.
-Verify: `make health` · `make test-fast`. Toàn bộ target: `make help`.
+Verify: `AGENTRAG_API_TOKEN=<token> make health` · `make test`. Toàn bộ target: `make help`.
 Chi tiết cài đặt / production / `.env` / troubleshooting → [`docs/README-full.md`](./docs/README-full.md).
 
 ## Cấu trúc thư mục
@@ -94,10 +95,10 @@ interface · data flow · config · gotchas):
 | Module | Mô tả |
 |---|---|
 | [agent](./src/agentrag/agent/README.md) | LangGraph semantic loop (classify→plan→retrieve→answer→critique) |
-| [retrieval](./src/agentrag/retrieval/README.md) | hybrid BM25+kNN+RRF + rerank + RAPTOR + semantic cache |
+| [retrieval](./src/agentrag/retrieval/README.md) | hybrid BM25+kNN+RRF + rerank + RAPTOR |
 | [ingestion](./src/agentrag/ingestion/README.md) | parse→chunk→[contextualize]→embed→index + RAPTOR |
 | [graph](./src/agentrag/graph/README.md) | StructMem extraction + consolidation + vision jobs |
-| [services](./src/agentrag/services/README.md) | ServiceContainer DI + LLM/embedding/retrieval facades |
+| [services](./src/agentrag/services/README.md) | ServiceContainer DI + LLM gateway + knowledge service |
 | [ontology](./src/agentrag/ontology/README.md) | medical taxonomy + TermResolver |
 | [orchestration](./src/agentrag/orchestration/README.md) | DomainRouter (system/specialty routing) |
 | [chat](./src/agentrag/chat/README.md) | conversation persistence + chat StructMem |

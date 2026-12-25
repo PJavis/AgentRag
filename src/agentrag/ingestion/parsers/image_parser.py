@@ -10,18 +10,16 @@ system prompt and returns a text description suitable for embedding.
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 
 if TYPE_CHECKING:
     from src.agentrag.services.llm_gateway import LLMGateway
 
 logger = logging.getLogger(__name__)
-
-_SAFE_DIRNAME_RE = re.compile(r"[^\w\-]")
 
 _MIME_MAP: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -57,9 +55,10 @@ class ImageParser:
     async def parse(
         self,
         file_path: str,
-        document_title: str | None = None,
+        source_id: str,
     ) -> dict[str, Any]:
-        """Parse a standalone image file.
+        """Parse a standalone image file. Raises when the vision model fails: the
+        description is all there is to search.
 
         Returns:
           {
@@ -76,16 +75,16 @@ class ImageParser:
         mime = _MIME_MAP.get(path.suffix.lower(), "image/jpeg")
         img_bytes = path.read_bytes()
 
-        # Save to IMAGE_STORAGE_DIR under document_title subfolder
-        safe_dir = _SAFE_DIRNAME_RE.sub("_", document_title or "standalone")[:80]
-        out_dir = Path(settings.IMAGE_STORAGE_DIR) / safe_dir
+        folder = picture_folder(source_id)
+        out_dir = Path(settings.IMAGE_STORAGE_DIR) / folder
         out_dir.mkdir(parents=True, exist_ok=True)
         dest = out_dir / path.name
-        if not dest.exists():
-            dest.write_bytes(img_bytes)
+        dest.write_bytes(img_bytes)
 
-        image_url = f"/images/{safe_dir}/{path.name}"
-        description = await self._describe(img_bytes, mime)
+        image_url = f"/images/{folder}/{path.name}"
+        description = await self._ask(img_bytes, mime)
+        if not description:
+            raise RuntimeError("The vision model returned no description of this picture.")
 
         return {
             "parsed_content": description,
@@ -146,26 +145,24 @@ class ImageParser:
             out.append(await self._describe(img_bytes, mime, context))
         return out
 
-    async def _describe(
-        self,
-        image_bytes: bytes,
-        mime: str,
-        context: str = "",
-    ) -> str:
+    async def _ask(self, image_bytes: bytes, mime: str, context: str = "") -> str:
         text_prompt = (
             f"Document context: {context}\n\nDescribe this image."
             if context
             else "Describe this image."
         )
+        description, _latency = await self._llm.vision_response(
+            system_prompt=_MEDICAL_VISION_SYSTEM,
+            text_prompt=text_prompt,
+            image_bytes=image_bytes,
+            mime_type=mime,
+            task="vision",
+        )
+        return description
+
+    async def _describe(self, image_bytes: bytes, mime: str, context: str = "") -> str:
         try:
-            description, _latency = await self._llm.vision_response(
-                system_prompt=_MEDICAL_VISION_SYSTEM,
-                text_prompt=text_prompt,
-                image_bytes=image_bytes,
-                mime_type=mime,
-                task="vision",
-            )
-            return description or "[image — no description generated]"
+            return await self._ask(image_bytes, mime, context) or "[image — no description generated]"
         except Exception as exc:
             logger.warning("Vision description failed: %s", exc)
             return "[image — vision LLM unavailable]"

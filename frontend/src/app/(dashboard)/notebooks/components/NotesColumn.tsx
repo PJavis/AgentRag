@@ -17,8 +17,6 @@ import { Badge } from '@/components/ui/badge'
 import { NoteEditorDialog } from './NoteEditorDialog'
 import { getDateLocale } from '@/lib/utils/date-locale'
 import { formatDistanceToNow } from 'date-fns'
-import { ContextToggle } from '@/components/common/ContextToggle'
-import { ContextMode } from '../[id]/page'
 import { useDeleteNote } from '@/lib/hooks/use-notes'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { CollapsibleColumn, createCollapseButton } from '@/components/notebooks/CollapsibleColumn'
@@ -29,16 +27,12 @@ interface NotesColumnProps {
   notes?: NoteResponse[]
   isLoading: boolean
   notebookId: string
-  contextSelections?: Record<string, ContextMode>
-  onContextModeChange?: (noteId: string, mode: ContextMode) => void
 }
 
 export function NotesColumn({
   notes,
   isLoading,
-  notebookId,
-  contextSelections,
-  onContextModeChange
+  notebookId
 }: NotesColumnProps) {
   const { t, language } = useTranslation()
   const [showAddDialog, setShowAddDialog] = useState(false)
@@ -64,9 +58,8 @@ export function NotesColumn({
     if (!noteToDelete) return
 
     try {
+      // The dialog closed with the click. By the answer it can be open for another one.
       await deleteNote.mutateAsync(noteToDelete)
-      setDeleteDialogOpen(false)
-      setNoteToDelete(null)
     } catch (error) {
       console.error('Failed to delete note:', error)
     }
@@ -139,24 +132,13 @@ export function NotesColumn({
                           })}
                         </span>
 
-                        {/* Context toggle - only show if handler provided */}
-                        {onContextModeChange && contextSelections?.[note.id] && (
-                          <div onClick={(event) => event.stopPropagation()}>
-                            <ContextToggle
-                              mode={contextSelections[note.id]}
-                              hasInsights={false}
-                              onChange={(mode) => onContextModeChange(note.id, mode)}
-                            />
-                          </div>
-                        )}
-
                         {/* Ellipsis menu for delete action */}
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                              className="h-8 w-8 p-0 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 transition-opacity"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <MoreVertical className="h-4 w-4" />
@@ -179,11 +161,11 @@ export function NotesColumn({
                     </div>
 
                     {note.title && (
-                      <h4 className="text-sm font-medium mb-2 break-all">{note.title}</h4>
+                      <h4 className="text-sm font-medium mb-2 wrap-anywhere">{note.title}</h4>
                     )}
 
                     {note.content && (
-                      <p className="text-sm text-muted-foreground line-clamp-3 break-all">
+                      <p className="text-sm text-muted-foreground line-clamp-3 wrap-anywhere">
                         {note.content}
                       </p>
                     )}

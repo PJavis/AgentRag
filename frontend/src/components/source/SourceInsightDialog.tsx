@@ -6,10 +6,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { FileText } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { useInsight } from '@/lib/hooks/use-insights'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { gfm } from '@/lib/utils/markdown'
 
 interface SourceInsightDialogProps {
   open: boolean
@@ -30,12 +30,7 @@ export function SourceInsightDialog({ open, onOpenChange, insight, onDelete }: S
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
 
-  // Ensure insight ID has 'source_insight:' prefix for API calls
-  const insightIdWithPrefix = insight?.id
-    ? (insight.id.includes(':') ? insight.id : `source_insight:${insight.id}`)
-    : ''
-
-  const { data: fetchedInsight, isLoading } = useInsight(insightIdWithPrefix, { enabled: open && !!insight?.id })
+  const { data: fetchedInsight, isLoading } = useInsight(insight?.id ?? '', { enabled: open })
 
   // Use fetched data if available, otherwise fall back to passed-in insight
   const displayInsight = fetchedInsight ?? insight
@@ -127,7 +122,7 @@ export function SourceInsightDialog({ open, onOpenChange, insight, onDelete }: S
             ) : displayInsight ? (
               <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none">
                 <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
+                  remarkPlugins={[gfm]}
                   components={{
                     table: ({ children }) => (
                       <div className="my-4 overflow-x-auto">

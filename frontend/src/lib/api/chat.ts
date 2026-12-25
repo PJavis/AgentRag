@@ -5,9 +5,7 @@ import {
   CreateNotebookChatSessionRequest,
   UpdateNotebookChatSessionRequest,
   SendNotebookChatMessageRequest,
-  NotebookChatMessage,
-  BuildContextRequest,
-  BuildContextResponse,
+  ChatMessage,
   DomainFilterValue,
 } from '@/lib/types/api'
 
@@ -52,7 +50,7 @@ export const chatApi = {
   sendMessage: async (data: SendNotebookChatMessageRequest) => {
     const response = await apiClient.post<{
       session_id: string
-      messages: NotebookChatMessage[]
+      messages: ChatMessage[]
     }>(
       `/chat/execute`,
       data
@@ -67,7 +65,7 @@ export const chatApi = {
     form.append('image', file)
     const response = await apiClient.post<{
       session_id: string
-      messages: NotebookChatMessage[]
+      messages: ChatMessage[]
     }>(`/chat/with-image`, form)
     return response.data
   },
@@ -75,23 +73,16 @@ export const chatApi = {
   regenerate: async (data: {
     session_id: string
     assistant_message_id: string
+    excluded_source_ids?: string[]
     domain_filter?: DomainFilterValue | null
     verbosity?: 'concise' | 'detailed' | null
     model_override?: string
   }) => {
     const response = await apiClient.post<{
       session_id: string
-      messages: NotebookChatMessage[]
+      messages: ChatMessage[]
     }>(
       `/chat/regenerate`,
-      data
-    )
-    return response.data
-  },
-
-  buildContext: async (data: BuildContextRequest) => {
-    const response = await apiClient.post<BuildContextResponse>(
-      `/chat/context`,
       data
     )
     return response.data

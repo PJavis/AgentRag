@@ -5,7 +5,6 @@ import {
   UpdateTransformationRequest,
   ExecuteTransformationRequest,
   ExecuteTransformationResponse,
-  DefaultPrompt
 } from '@/lib/types/transformations'
 
 export const transformationsApi = {
@@ -37,14 +36,4 @@ export const transformationsApi = {
     const response = await apiClient.post<ExecuteTransformationResponse>('/transformations/execute', data)
     return response.data
   },
-
-  getDefaultPrompt: async () => {
-    const response = await apiClient.get<DefaultPrompt>('/transformations/default-prompt')
-    return response.data
-  },
-
-  updateDefaultPrompt: async (prompt: { transformation_instructions: string }) => {
-    const response = await apiClient.put<DefaultPrompt>('/transformations/default-prompt', prompt)
-    return response.data
-  }
 }

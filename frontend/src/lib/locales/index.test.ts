@@ -33,60 +33,44 @@ describe('Locale Parity', () => {
   )
 })
 
-describe('Unused Key Detection', () => {
-  it(
-    'all en-US leaf keys should be referenced in source files',
-    () => {
-      const srcDir = path.resolve(__dirname, '../../..')
-      const localesDir = path.resolve(__dirname)
+const src = path.resolve(__dirname, '../..')
 
-      const files = fs.readdirSync(srcDir, { recursive: true }) as string[]
-      const sourceFiles = files.filter(f => {
-        const full = path.join(srcDir, f)
-        if (full.startsWith(localesDir)) return false
-        if (f.endsWith('.test.ts') || f.endsWith('.test.tsx')) return false
-        return f.endsWith('.ts') || f.endsWith('.tsx')
-      })
+it('asks for a quick summary in words that the server knows', () => {
+  // Without one of them the server answers from a few passages instead of
+  // reading the document from beginning to end.
+  const router = fs.readFileSync(path.join(src, '../../src/agentrag/adapter/routers/chat.py'), 'utf-8')
+  const list = /_SUMMARY_REQUEST_TOKENS = \(([^)]*)\)/.exec(router)![1]
+  const words = [...list.matchAll(/"([^"]+)"/g)].map(m => m[1])
+  expect(words).toContain('summary')
+  for (const [code, { translation }] of Object.entries(resources)) {
+    const request = translation.chat.summaryRequest
+    expect(request, code).toContain('{title}')
+    expect(words.filter(word => request.toLowerCase().includes(word)), code).not.toEqual([])
+  }
+})
 
-      // Normalize optional chaining (t?.common?.key → t.common.key)
-      // so that keys like "common.errorDetails" match "common?.errorDetails"
-      const corpus = sourceFiles
-        .map(f => fs.readFileSync(path.join(srcDir, f), 'utf-8'))
-        .join('\n')
-        .replace(/\?\./g, '.')
+const source = (fs.readdirSync(src, { recursive: true }) as string[])
+  .filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith(path.join('lib', 'locales')))
+  .map(f => fs.readFileSync(path.join(src, f), 'utf-8'))
+  .join('\n')
 
-      // A key is "referenced" if its full dotted path OR a meaningful ancestor
-      // (section.subsection or deeper) appears in source — covers objects fetched
-      // whole, e.g. t('sources.ingestStages', { returnObjects: true }) then indexed
-      // by stage. We stop at depth 2 so a bare top-level section ('common') can't
-      // mark everything used.
-      const isReferenced = (key: string): boolean => {
-        const parts = key.split('.')
-        for (let i = parts.length; i >= 2; i--) {
-          if (corpus.includes(parts.slice(0, i).join('.'))) return true
-        }
-        return false
-      }
+it('has every text that is asked for', () => {
+  const asked = [...source.matchAll(/\bt\(\s*['"]([\w.]+)['"]/g)].map(m => m[1])
+  expect(asked.length).toBeGreaterThan(500)
+  const known = getKeys(enUS)
+  expect(asked.filter(key => !known.some(k => k === key || k.startsWith(`${key}.`)))).toEqual([])
+})
 
-      // Keys with no current string-literal reference in source — either dead (the
-      // UI hardcoded the English) or pending wiring. Tracked here so the gate stays
-      // green; when deleting a key, remove it from the locales AND this list.
-      const KNOWN_UNREFERENCED = new Set([
-        'auth.connectErrorHint', 'auth.loginDesc', 'auth.loginTitle',
-        'auth.passwordPlaceholder', 'auth.signIn', 'auth.signingIn',
-        'common.apiUrl', 'common.built', 'common.checkConsoleLogs',
-        'common.connectionError', 'common.diagnosticInfo', 'common.frontendUrl',
-        'common.retryConnection', 'common.unableToConnect', 'common.version',
-      ])
-
-      const leafKeys = getKeys(enUS)
-      const unused = leafKeys.filter(key => !isReferenced(key) && !KNOWN_UNREFERENCED.has(key))
-
-      expect(
-        unused,
-        `Found ${unused.length} unused i18n key(s):\n${unused.join('\n')}`,
-      ).toEqual([])
-    },
-    30_000,
+it('shows every text somewhere', () => {
+  // t('a.b.c'), t(`a.b.${x}`) or enUS.a.b, which ErrorBoundary reads as t?.a?.b.
+  const named = new Set(
+    [...source.matchAll(/(?:['"`]|\bt\??\.)([a-zA-Z_]\w*(?:\??\.\w+)+)/g)].map(m => m[1].replaceAll('?.', '.')),
   )
+  // A named group shows all of its texts; a whole section does not count.
+  const isNamed = (key: string) => {
+    const parts = key.split('.')
+    return parts.some((_, i) => i > 0 && named.has(parts.slice(0, i + 1).join('.')))
+  }
+
+  expect(getKeys(enUS).filter(key => !isNamed(key))).toEqual([])
 })

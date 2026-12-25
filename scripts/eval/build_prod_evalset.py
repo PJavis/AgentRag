@@ -133,7 +133,7 @@ async def _sample_chunk_pairs(k: int) -> list[tuple[str, str]]:
     """Sample K pairs of distinct sizable chunks from the SAME document — the
     substrate for multi-hop questions (a random cross-document pair rarely shares
     connectable facts). Over-samples documents, then takes two chunks each."""
-    from sqlalchemy import select, func
+    from sqlalchemy import select
     from src.agentrag.database import AsyncSessionLocal
     from src.agentrag.database.models import Segment
 

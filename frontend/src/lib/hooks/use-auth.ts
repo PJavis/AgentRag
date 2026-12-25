@@ -1,19 +1,17 @@
 'use client'
 
 import { useAuthStore } from '@/lib/stores/auth-store'
-import { useRouter } from 'next/navigation'
+import { leaveForGood } from '@/lib/utils/page-before-login'
 import { useEffect } from 'react'
 
 export function useAuth() {
-  const router = useRouter()
   const {
     isAuthenticated,
     isLoading,
-    login,
+    error,
     logout,
     checkAuth,
     checkAuthRequired,
-    error,
     hasHydrated,
     authRequired
   } = useAuthStore()
@@ -28,7 +26,7 @@ export function useAuth() {
           if (required) {
             checkAuth()
           }
-        })
+        }).catch(() => {}) // The store holds the outcome
       } else if (authRequired) {
         // Auth is required, check credentials
         checkAuth()
@@ -38,31 +36,22 @@ export function useAuth() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasHydrated, authRequired])
 
-  const handleLogin = async (password: string) => {
-    const success = await login(password)
-    if (success) {
-      // Check if there's a stored redirect path
-      const redirectPath = sessionStorage.getItem('redirectAfterLogin')
-      if (redirectPath) {
-        sessionStorage.removeItem('redirectAfterLogin')
-        router.push(redirectPath)
-      } else {
-        router.push('/notebooks')
-      }
-    }
-    return success
+  const handleLogout = () => {
+    leaveForGood()
+    logout()
+    // Loaded anew, not router.push: the next person at this computer must not find
+    // in the tab what it has loaded for the one before.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = '/login'
   }
 
-  const handleLogout = () => {
-    logout()
-    router.push('/login')
-  }
+  // A new browser does not know yet whether there is a sign-in at all. If the
+  // server cannot be asked, there is an error, and the sign-in page comes.
+  const isUnknown = !isAuthenticated && authRequired === null && !error
 
   return {
     isAuthenticated,
-    isLoading: isLoading || !hasHydrated, // Treat lack of hydration as loading
-    error,
-    login: handleLogin,
+    isLoading: isLoading || !hasHydrated || isUnknown, // Treat lack of hydration as loading
     logout: handleLogout
   }
 }

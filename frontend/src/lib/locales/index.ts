@@ -1,3 +1,4 @@
+import { viVN } from './vi-VN';
 import { zhCN } from './zh-CN';
 import { enUS } from './en-US';
 import { zhTW } from './zh-TW';
@@ -10,6 +11,7 @@ import { bnIN } from './bn-IN';
 import { esES } from './es-ES';
 
 export const resources = {
+  'vi-VN': { translation: viVN },
   'zh-CN': { translation: zhCN },
   'en-US': { translation: enUS },
   'zh-TW': { translation: zhTW },
@@ -22,9 +24,7 @@ export const resources = {
   'es-ES': { translation: esES },
 } as const;
 
-export type TranslationKeys = typeof enUS;
-
-export type LanguageCode = 'zh-CN' | 'en-US' | 'zh-TW' | 'pt-BR' | 'ja-JP' | 'it-IT' | 'fr-FR' | 'ru-RU' | 'bn-IN' | 'es-ES';
+export type LanguageCode = keyof typeof resources;
 
 export type Language = {
   code: LanguageCode;
@@ -32,6 +32,7 @@ export type Language = {
 };
 
 export const languages: Language[] = [
+  { code: 'vi-VN', label: 'Tiếng Việt' },
   { code: 'en-US', label: 'English' },
   { code: 'zh-CN', label: '简体中文' },
   { code: 'zh-TW', label: '繁體中文' },
@@ -44,4 +45,4 @@ export const languages: Language[] = [
   { code: 'es-ES', label: 'Español' },
 ];
 
-export { zhCN, enUS, zhTW, ptBR, jaJP, itIT, frFR, ruRU, bnIN, esES };
+export { viVN, zhCN, enUS, zhTW, ptBR, jaJP, itIT, frFR, ruRU, bnIN, esES };

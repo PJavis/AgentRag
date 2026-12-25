@@ -49,19 +49,14 @@ def enrich_job_id(document_id: str, content_hash: str | None) -> str:
 
 async def enqueue_enrich(pool: Any, *, document_id: str, content_hash: str | None, **kwargs: Any) -> bool:
     """Queue `enrich_segments`; False when the same job is already queued or
-    running. ARQ also refuses an id whose RESULT is still kept (keep_result,
-    1 h) — a finished run, possibly failed, or one whose segments a re-ingest
-    of the same row just replaced. Both callers only queue when the work is
-    needed now, so that stale result is dropped first."""
-    from arq.constants import result_key_prefix
+    running. The kept result of a finished run does not count: it possibly failed,
+    or a re-ingest of the same row just replaced its segments."""
+    from src.agentrag.worker.pool import enqueue_once
 
-    job_id = enrich_job_id(document_id, content_hash)
-    await pool.delete(result_key_prefix + job_id)
-    job = await pool.enqueue_job(
-        "enrich_segments", document_id=document_id, content_hash=content_hash,
-        _job_id=job_id, **kwargs,
+    return await enqueue_once(
+        pool, "enrich_segments", enrich_job_id(document_id, content_hash),
+        document_id=document_id, content_hash=content_hash, **kwargs,
     )
-    return job is not None
 
 
 @dataclass(frozen=True)

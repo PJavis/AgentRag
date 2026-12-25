@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from openai import AsyncOpenAI
 
-from src.agentrag.common import langfuse_client
 from src.agentrag.common.langfuse_client import init_langfuse, make_async_openai
 from src.agentrag.config import settings
 

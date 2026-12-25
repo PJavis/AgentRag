@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
+from collections.abc import Collection
 from hashlib import sha256
 from typing import Any
 
-from elasticsearch import AsyncElasticsearch, NotFoundError as ESNotFoundError
+from elasticsearch import AsyncElasticsearch, BadRequestError, NotFoundError as ESNotFoundError
 
 from src.agentrag.config import settings
+
+logger = logging.getLogger(__name__)
+
+#: What one request writes. Elasticsearch refuses a request of more than 100 MB, and a passage
+#: takes 20 to 70 kB of it, by the length of its embedding.
+_ENTRIES_PER_REQUEST = 500
 
 
 # Process-wide AsyncElasticsearch singleton. Each new ElasticsearchStore()
@@ -32,6 +41,31 @@ async def close_shared_es_client() -> None:
             await _SHARED_ES_CLIENT.close()
         finally:
             _SHARED_ES_CLIENT = None
+
+
+def with_id(field: str, ids: list[str]) -> dict[str, Any]:
+    """Query for the entries that have one of `ids`. In an index that
+    scripts/migrate_structmem_indices.py made before 2026-12-24 the ids are text, cut into
+    words; the whole id is in a keyword field below."""
+    whole = f"{field}.keyword"
+    return {"bool": {"should": [
+        {"terms": {whole: ids}},
+        {"bool": {"filter": [{"terms": {field: ids}}], "must_not": [{"exists": {"field": whole}}]}},
+    ]}}
+
+
+#: What does not say whose it is: passages from before 2026-11-09, facts from before 2026-12-24.
+NO_DOCUMENT_ID: dict[str, Any] = {"bool": {"must_not": [{"exists": {"field": "document_id"}}]}}
+
+
+def facts_of(group_ids: list[str], document_ids: list[str]) -> dict[str, Any]:
+    """Query for the facts of these documents. A group is made from a file name, and files
+    whose names come to the same share one, so a fact also names its document."""
+    return {"bool": {
+        "filter": [with_id("group_id", group_ids)],
+        "should": [with_id("document_id", document_ids), NO_DOCUMENT_ID],
+        "minimum_should_match": 1,
+    }}
 
 
 def _tag_filter_clauses(filters: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -87,8 +121,6 @@ class ElasticsearchStore:
         # when one-shot scripts spin up multiple ES stores.
         self.client = _get_shared_es_client()
         self.index_name = settings.ELASTICSEARCH_INDEX_NAME
-        self.entity_index_name = settings.ELASTICSEARCH_ENTITY_INDEX_NAME
-        self.relationship_index_name = settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME
         # R4: unified doc memory index. `entries_index_name` and
         # `synthesis_index_name` are kept as aliases pointing at the same
         # physical index so existing call sites continue to compile; rows are
@@ -138,43 +170,37 @@ class ElasticsearchStore:
 
     async def delete_document(
         self,
-        document_title: str,
-        document_id: str | None = None,
+        titles: Collection[str],
+        document_id: str,
         *,
         group_id: str | None = None,
-        title_shared: bool = False,
+        stop_at_error: bool = False,
     ) -> dict[str, Any]:
         """Purge every ES doc belonging to one document across the segment,
-        StructMem-memory, entity and relationship indices. Best-effort: missing
-        indices / fields are ignored. Returns per-index deleted counts.
+        StructMem-memory, entity and relationship indices. Missing indices are
+        ignored. Returns per-index deleted counts, or "error:<type>" for an index
+        that still holds the document.
 
-        With `document_id`, segments are matched by id, plus legacy segments
-        (indexed before the id field existed) that carry the title and no id.
-        Memory is matched by StructMem `group_id` when given. Anything still
-        keyed only by title (legacy segments, memory without a group, entities,
-        relationships) is skipped when `title_shared` — another document carries
-        the same title and those hits are its too."""
+        Segments and facts are matched by `document_id`. Those without an id are
+        matched by `titles`, the ones that no other document is known by, and
+        facts by the StructMem `group_id`, given when no other document has the
+        same one. What may be another document's is left.
+
+        `stop_at_error` is for a caller that gives up then: an index that does
+        not answer takes 10 s to say so, each of them."""
         from src.agentrag.config import settings as _settings
 
-        by_title = {"term": {"document_title.keyword": document_title}}
-        legacy = {"bool": {"filter": [by_title], "must_not": [{"exists": {"field": "document_id"}}]}}
-        if document_id:
-            seg_q = {"bool": {"should": [{"term": {"document_id": str(document_id)}}] + ([] if title_shared else [legacy]), "minimum_should_match": 1}}
-        else:
-            seg_q = None if title_shared else by_title
-        if group_id:
-            mem_q = {"term": {"group_id": group_id}}
-        else:
-            # No (unshared) group known: fall back to the title, unless another
-            # document carries it. Callers pass group_id=None when the group is
-            # shared with another document.
-            mem_q = None if title_shared else by_title
-        title_q = None if title_shared else by_title
+        by_id = with_id("document_id", [str(document_id)])
+        by_title = {"terms": {"document_title.keyword": sorted(titles)}} if titles else None
+        older = [{"bool": {"filter": [by_title], **NO_DOCUMENT_ID["bool"]}}] if by_title else []
         plan = [
-            (self.index_name, seg_q),
-            (_settings.STRUCTMEM_INDEX, mem_q),
-            (self.entity_index_name, title_q),
-            (self.relationship_index_name, title_q),
+            (self.index_name, {"bool": {"should": [by_id, *older]}}),
+            (_settings.STRUCTMEM_INDEX,
+             {"bool": {"should": [by_id, *([with_id("group_id", [group_id])] if group_id else older)]}}),
+            # Left by the retired Graphiti version. Nothing fills them any more,
+            # but an old deployment may still hold document text in them.
+            (_settings.ELASTICSEARCH_ENTITY_INDEX_NAME, by_title),
+            (_settings.ELASTICSEARCH_RELATIONSHIP_INDEX_NAME, by_title),
         ]
         result: dict[str, Any] = {}
         for idx, q in plan:
@@ -182,14 +208,61 @@ class ElasticsearchStore:
                 result[idx] = "kept: title shared with another document"
                 continue
             try:
-                resp = await self.client.delete_by_query(
-                    index=idx, body={"query": q}, conflicts="proceed",
-                    refresh=True, ignore_unavailable=True,
-                )
-                result[idx] = resp.get("deleted", 0)
-            except Exception as exc:  # missing field/index → skip
-                result[idx] = f"skip:{type(exc).__name__}"
+                deleted = 0
+                for _ in range(3):
+                    resp = await self.client.delete_by_query(
+                        index=idx, body={"query": q}, conflicts="proceed",
+                        refresh=True, ignore_unavailable=True,
+                    )
+                    deleted += resp.get("deleted", 0)
+                    # An entry that something else changes meanwhile is left out.
+                    if not (resp.get("version_conflicts") or resp.get("failures")):
+                        break
+                else:
+                    raise RuntimeError("some entries could not be deleted")
+                result[idx] = deleted
+            except Exception as exc:
+                logger.error("%s still holds document %s: %s", idx, document_id, exc)
+                result[idx] = f"error:{type(exc).__name__}"
+                if stop_at_error:
+                    break
         return result
+
+    async def rename_document(self, document_id: str, old_titles: Collection[str], title: str) -> None:
+        """Give everything indexed for a document its new title.
+
+        `old_titles` find segments and memory without a document id. Leave out a
+        title that another document is known by: they may be its. What is found
+        gets the id, because another document can have the new title one day."""
+        from src.agentrag.config import settings as _settings
+
+        should = [with_id("document_id", [document_id])]
+        if old_titles:
+            should.append({"bool": {
+                "filter": [{"terms": {"document_title.keyword": sorted(old_titles)}}], **NO_DOCUMENT_ID["bool"]}})
+        for index in (self.index_name, _settings.STRUCTMEM_INDEX):
+            await self._map_document_id(index)
+        await self.client.update_by_query(
+            index=f"{self.index_name},{_settings.STRUCTMEM_INDEX}",
+            body={
+                "query": {"bool": {"should": should}},
+                "script": {
+                    "source": "ctx._source.document_title = params.title; ctx._source.document_id = params.id",
+                    "params": {"title": title, "id": document_id},
+                },
+            },
+            refresh=True, ignore_unavailable=True,
+        )
+
+    async def _map_document_id(self, index: str) -> None:
+        """Before an id is written where there was none: Elasticsearch would guess that it is
+        a text, and cut it into words."""
+        try:
+            await self.client.indices.put_mapping(index=index, properties={"document_id": {"type": "keyword"}})
+        except ESNotFoundError:
+            pass  # there is no such index yet
+        except BadRequestError:
+            logger.warning("document_id is a text in %s", index)  # `with_id` finds it all the same
 
     async def ensure_index(self, embedding_dims: int) -> None:
         await self._recreate_index_if_dims_changed(self.index_name, embedding_dims)
@@ -292,103 +365,36 @@ class ElasticsearchStore:
         except Exception:
             pass  # field already exists or index unavailable — safe to ignore
 
-    async def ensure_entity_index(self, embedding_dims: int) -> None:
-        await self._recreate_index_if_dims_changed(self.entity_index_name, embedding_dims)
-        exists = await self.client.indices.exists(index=self.entity_index_name)
-        if exists:
-            return
-        mapping = {
-            "settings": {
-                "analysis": {
-                    "analyzer": {
-                        "default": {
-                            "type": "standard",
-                        }
-                    }
-                }
-            },
-            "mappings": {
-                "properties": {
-                    "name": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "type": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "description": {"type": "text"},
-                    "document_title": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "group_id": {"type": "keyword"},
-                    "source_node_uuid": {"type": "keyword"},
-                    "embedding": {
-                        "type": "dense_vector",
-                        "dims": embedding_dims,
-                        "index": True,
-                        "similarity": "cosine",
-                    },
-                    "metadata": {"type": "object", "enabled": True},
-                }
-            },
-        }
-        await self.client.indices.create(index=self.entity_index_name, body=mapping)
+    async def _bulk(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Send pairs of an action and its content, in as many requests as it takes. The last
+        one makes all of them visible. Returns what Elasticsearch says about refused entries."""
+        refused: list[dict[str, Any]] = []
+        size = 2 * _ENTRIES_PER_REQUEST
+        for start in range(0, len(actions), size):
+            response = await self.client.bulk(
+                body=actions[start : start + size], refresh=start + size >= len(actions)
+            )
+            if response.get("errors"):
+                refused += [
+                    result for item in response["items"] for result in item.values() if result.get("error")
+                ]
+        return refused
 
-    async def ensure_relationship_index(self, embedding_dims: int) -> None:
-        await self._recreate_index_if_dims_changed(self.relationship_index_name, embedding_dims)
-        exists = await self.client.indices.exists(index=self.relationship_index_name)
-        if exists:
-            return
-        mapping = {
-            "settings": {
-                "analysis": {
-                    "analyzer": {
-                        "default": {
-                            "type": "standard",
-                        }
-                    }
-                }
-            },
-            "mappings": {
-                "properties": {
-                    "src_entity": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "tgt_entity": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "rel_type": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "keywords": {"type": "keyword"},
-                    "description": {"type": "text"},
-                    "document_title": {
-                        "type": "text",
-                        "fields": {"keyword": {"type": "keyword"}},
-                    },
-                    "group_id": {"type": "keyword"},
-                    "source_node_uuid": {"type": "keyword"},
-                    "target_node_uuid": {"type": "keyword"},
-                    "edge_uuid": {"type": "keyword"},
-                    "embedding": {
-                        "type": "dense_vector",
-                        "dims": embedding_dims,
-                        "index": True,
-                        "similarity": "cosine",
-                    },
-                    "metadata": {"type": "object", "enabled": True},
-                }
-            },
-        }
-        await self.client.indices.create(
-            index=self.relationship_index_name,
-            body=mapping,
-        )
+    async def _index(self, actions: list[dict[str, Any]]) -> None:
+        """All of them, or none when something fails. The rest of a failed document would be
+        found, and its next try would not see, and not replace, what is not refreshed yet."""
+        try:
+            refused = await self._bulk(actions)
+            if refused:
+                raise RuntimeError(
+                    f"Elasticsearch refused {len(refused)} of {len(actions) // 2} entries: {refused[0]['error']}"
+                )
+        except Exception:
+            try:
+                await self.client.bulk(body=[{"delete": action["index"]} for action in actions[::2]], refresh=True)
+            except Exception as exc:  # noqa: BLE001 — the first error says more
+                logger.warning("a part of what could not be indexed may be left: %s", exc)
+            raise
 
     async def index_segments(
         self,
@@ -439,63 +445,7 @@ class ElasticsearchStore:
                 doc_body["image_embedding"] = chunk["image_embedding"]
             actions.append(doc_body)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch bulk indexing had errors: {response}")
-
-    async def index_entities(self, entities: list[dict[str, Any]]) -> None:
-        if not entities:
-            return
-        first_embedding = entities[0].get("embedding")
-        if not isinstance(first_embedding, list) or not first_embedding:
-            raise ValueError("Entities must contain non-empty embeddings before indexing")
-        await self.ensure_entity_index(len(first_embedding))
-
-        actions: list[dict[str, Any]] = []
-        for entity in entities:
-            entity_id = self._stable_entity_id(entity)
-            actions.append(
-                {
-                    "index": {
-                        "_index": self.entity_index_name,
-                        "_id": entity_id,
-                    }
-                }
-            )
-            actions.append(entity)
-
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch entity indexing had errors: {response}")
-
-    async def index_relationships(self, relationships: list[dict[str, Any]]) -> None:
-        if not relationships:
-            return
-        first_embedding = relationships[0].get("embedding")
-        if not isinstance(first_embedding, list) or not first_embedding:
-            raise ValueError(
-                "Relationships must contain non-empty embeddings before indexing"
-            )
-        await self.ensure_relationship_index(len(first_embedding))
-
-        actions: list[dict[str, Any]] = []
-        for rel in relationships:
-            rel_id = self._stable_relationship_id(rel)
-            actions.append(
-                {
-                    "index": {
-                        "_index": self.relationship_index_name,
-                        "_id": rel_id,
-                    }
-                }
-            )
-            actions.append(rel)
-
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(
-                f"Elasticsearch relationship indexing had errors: {response}"
-            )
+        await self._index(actions)
 
     async def fetch_all_segments(
         self,
@@ -585,16 +535,11 @@ class ElasticsearchStore:
         for seg_id, fields in updates:
             actions.append({"update": {"_index": self.index_name, "_id": seg_id}})
             actions.append({"doc": fields})
-        response = await self.client.bulk(body=actions, refresh=True)
-        missing = 0
-        if response.get("errors"):
-            for item in response.get("items", []):
-                result = item.get("update", {})
-                if result.get("status") == 404:
-                    missing += 1
-                elif result.get("error"):
-                    raise RuntimeError(f"Elasticsearch segment update failed: {result['error']}")
-        return missing
+        refused = await self._bulk(actions)
+        for result in refused:
+            if result.get("status") != 404:
+                raise RuntimeError(f"Elasticsearch segment update failed: {result['error']}")
+        return len(refused)
 
     async def enrichment_counts(self, document_ids: list[str]) -> dict[str, dict[str, int]]:
         """Per document: leaf segments, image segments, leaves carrying a
@@ -708,8 +653,7 @@ class ElasticsearchStore:
             ve = VisualEmbedder.get()
             qv = ve.embed_text(query_text)
         except Exception as exc:
-            import logging as _logging
-            _logging.getLogger(__name__).warning("visual_search: embed failed: %s", exc)
+            logger.warning("visual_search: embed failed: %s", exc)
             return []
         size = top_k or settings.RETRIEVAL_TOP_K
         search_body: dict[str, Any] = {
@@ -790,18 +734,20 @@ class ElasticsearchStore:
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         size = top_k or settings.RETRIEVAL_TOP_K
-        sparse_hits = await self.sparse_search(
-            query=query,
-            top_k=size,
-            document_title=document_title,
-            filters=filters,
-        )
-        dense_hits = await self.dense_search(
-            query_embedding=query_embedding,
-            top_k=size,
-            num_candidates=num_candidates,
-            document_title=document_title,
-            filters=filters,
+        sparse_hits, dense_hits = await asyncio.gather(
+            self.sparse_search(
+                query=query,
+                top_k=size,
+                document_title=document_title,
+                filters=filters,
+            ),
+            self.dense_search(
+                query_embedding=query_embedding,
+                top_k=size,
+                num_candidates=num_candidates,
+                document_title=document_title,
+                filters=filters,
+            ),
         )
         return self._rrf_fuse(
             sparse_hits=sparse_hits,
@@ -905,6 +851,7 @@ class ElasticsearchStore:
         await self._recreate_index_if_dims_changed(self.memory_doc_index, embedding_dims)
         exists = await self.client.indices.exists(index=self.memory_doc_index)
         if exists:
+            await self._map_document_id(self.memory_doc_index)
             return
         mapping = {
             "settings": {"analysis": {"analyzer": {"default": {"type": "standard"}}}},
@@ -920,6 +867,7 @@ class ElasticsearchStore:
                         "fields": {"keyword": {"type": "keyword"}},
                     },
                     "group_id": {"type": "keyword"},
+                    "document_id": {"type": "keyword"},
                     "embedding": {
                         "type": "dense_vector",
                         "dims": embedding_dims,
@@ -961,13 +909,6 @@ class ElasticsearchStore:
         }
         await self.client.indices.create(index=self.memory_doc_index, body=mapping)
 
-    # Aliases preserved for callers.
-    async def ensure_entries_index(self, embedding_dims: int) -> None:
-        await self._ensure_memory_doc_index(embedding_dims)
-
-    async def ensure_synthesis_index(self, embedding_dims: int) -> None:
-        await self._ensure_memory_doc_index(embedding_dims)
-
     async def index_entries(self, entries: list[dict[str, Any]]) -> None:
         if not entries:
             return
@@ -985,9 +926,7 @@ class ElasticsearchStore:
             actions.append({"index": {"_index": self.memory_doc_index, "_id": doc_id}})
             actions.append(entry)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch entries indexing had errors: {response}")
+        await self._index(actions)
 
     async def search_entries(
         self,
@@ -995,12 +934,14 @@ class ElasticsearchStore:
         query_text: str,
         group_ids: list[str] | None = None,
         top_k: int | None = None,
+        document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid kNN + BM25 search restricted to kind=entry."""
+        """Hybrid kNN + BM25 search restricted to kind=entry, and to the documents
+        with `document_ids` and `group_ids` when they are given."""
         size = top_k or settings.RETRIEVAL_TOP_K
         filters: list[dict[str, Any]] = [{"term": {"kind": "entry"}}]
         if group_ids:
-            filters.append({"terms": {"group_id": group_ids}})
+            filters.append(facts_of(group_ids, document_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {
@@ -1044,6 +985,7 @@ class ElasticsearchStore:
     async def get_entries_by_chunk_position(
         self,
         group_id: str,
+        document_id: str,
         chunk_positions: list[int],
     ) -> list[dict[str, Any]]:
         """Lấy tất cả entries tại các chunk positions cho trước (dùng trong consolidation)."""
@@ -1057,7 +999,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            {"term": {"group_id": group_id}},
+                            facts_of([group_id], [document_id]),
                             {"terms": {"chunk_position": chunk_positions}},
                         ]
                     }
@@ -1071,9 +1013,10 @@ class ElasticsearchStore:
     async def get_unconsolidated_entries(
         self,
         group_id: str,
+        document_id: str,
         max_size: int = 500,
     ) -> list[dict[str, Any]]:
-        """Trả về entries chưa consolidate của một group."""
+        """Trả về entries chưa consolidate của một document."""
         try:
             response = await self.client.search(
                 index=self.memory_doc_index,
@@ -1083,7 +1026,7 @@ class ElasticsearchStore:
                     "bool": {
                         "filter": [
                             {"term": {"kind": "entry"}},
-                            {"term": {"group_id": group_id}},
+                            facts_of([group_id], [document_id]),
                             {"term": {"consolidated": False}},
                         ]
                     }
@@ -1102,7 +1045,9 @@ class ElasticsearchStore:
         for eid in entry_ids:
             actions.append({"update": {"_index": self.memory_doc_index, "_id": eid}})
             actions.append({"doc": {"consolidated": True}})
-        await self.client.bulk(body=actions, refresh=False)
+        # Refreshed: a delete skips what has changed since the last refresh, so the facts
+        # of a document deleted within that second stayed in the memory.
+        await self.client.bulk(body=actions, refresh=True)
 
     def _normalize_entry_hits(
         self, hits: list[dict[str, Any]], source: str
@@ -1173,9 +1118,7 @@ class ElasticsearchStore:
             actions.append({"index": {"_index": self.memory_doc_index, "_id": doc_id}})
             actions.append(doc)
 
-        response = await self.client.bulk(body=actions, refresh=True)
-        if response.get("errors"):
-            raise RuntimeError(f"Elasticsearch synthesis indexing had errors: {response}")
+        await self._index(actions)
 
     async def search_synthesis(
         self,
@@ -1183,12 +1126,13 @@ class ElasticsearchStore:
         query_text: str,
         group_ids: list[str] | None = None,
         top_k: int | None = None,
+        document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid search restricted to kind=synthesis."""
+        """The same restricted to kind=synthesis."""
         size = top_k or max(settings.RETRIEVAL_TOP_K // 2, 3)
         filters: list[dict[str, Any]] = [{"term": {"kind": "synthesis"}}]
         if group_ids:
-            filters.append({"terms": {"group_id": group_ids}})
+            filters.append(facts_of(group_ids, document_ids))
 
         sparse_query: dict[str, Any] = {
             "bool": {
@@ -1252,26 +1196,3 @@ class ElasticsearchStore:
             )
         return normalized
 
-    def _stable_entity_id(self, entity: dict[str, Any]) -> str:
-        material = "|".join(
-            [
-                str(entity.get("document_title", "")),
-                str(entity.get("group_id", "")),
-                str(entity.get("name", "")).strip().lower(),
-                str(entity.get("type", "")).strip().lower(),
-            ]
-        )
-        return sha256(material.encode("utf-8")).hexdigest()
-
-    def _stable_relationship_id(self, relationship: dict[str, Any]) -> str:
-        material = "|".join(
-            [
-                str(relationship.get("document_title", "")),
-                str(relationship.get("group_id", "")),
-                str(relationship.get("src_entity", "")).strip().lower(),
-                str(relationship.get("tgt_entity", "")).strip().lower(),
-                str(relationship.get("rel_type", "")).strip().lower(),
-                str(relationship.get("edge_uuid", "")),
-            ]
-        )
-        return sha256(material.encode("utf-8")).hexdigest()

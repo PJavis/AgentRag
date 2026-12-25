@@ -1,22 +1,28 @@
 """
 FolderConnector: scan thư mục cho tất cả định dạng tài liệu được hỗ trợ.
-Trả về cùng format dict như MarkdownConnector để pipeline không cần thay đổi.
+Trả về list[dict], mỗi dict là một tài liệu cho pipeline.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from src.agentrag.config import settings
 from pathlib import Path
 from typing import Dict, List
 
+logger = logging.getLogger(__name__)
+
 # Mapping ext → source_type
-_EXT_TO_SOURCE_TYPE: dict[str, str] = {
+SOURCE_TYPE_BY_EXT: dict[str, str] = {
     ".md":   "markdown",
+    ".txt":  "markdown",
     ".pdf":  "pdf",
     ".docx": "word",
-    ".doc":  "word",
+    ".pptx": "slides",
+    ".html": "html",
+    ".epub": "epub",
     ".xlsx": "excel",
     ".xls":  "excel",
     ".csv":  "csv",
@@ -37,7 +43,7 @@ _EXT_TO_SOURCE_TYPE: dict[str, str] = {
     ".opus": "audio",
 }
 
-SUPPORTED_EXTENSIONS = set(_EXT_TO_SOURCE_TYPE.keys())
+SUPPORTED_EXTENSIONS = set(SOURCE_TYPE_BY_EXT.keys())
 
 
 #: Settings that change what a PDF parse PRODUCES. Any of these differing from
@@ -111,35 +117,50 @@ def content_cache_key(data: bytes, suffix: str) -> str:
     return digest.hexdigest()
 
 
+def _of_no_interest(name: Path) -> bool:
+    """What the system or an open Office program put there: nobody misses it in the search."""
+    return (any(part.startswith(".") for part in name.parts) or name.name.startswith("~$")
+            or name.name.lower() in ("thumbs.db", "desktop.ini"))
+
+
 class FolderConnector:
     """Scan thư mục đệ quy cho tất cả định dạng được hỗ trợ."""
 
     def __init__(self, folder_path: str, extensions: set[str] | None = None):
         self.folder_path = Path(folder_path).resolve()
         self.extensions = extensions or SUPPORTED_EXTENSIONS
+        #: Files of the last scan that cannot be read, because of their type.
+        self.left_out: list[str] = []
 
     def list_documents(self) -> List[Dict]:
         documents: list[dict] = []
+        self.left_out = []
         for path in sorted(self.folder_path.rglob("*")):
-            if path.suffix.lower() not in self.extensions:
-                continue
             if not path.is_file():
                 continue
+            if path.suffix.lower() not in self.extensions:
+                name = path.relative_to(self.folder_path)
+                if not _of_no_interest(name):
+                    self.left_out.append(str(name))
+                continue
             file_path = path.resolve()
-            raw_sha = hashlib.sha256(file_path.read_bytes()).hexdigest()
-            content_hash = _document_cache_key(file_path, path.suffix.lower())
-            documents.append(
-                {
-                    "source_id": str(path.relative_to(self.folder_path)),
-                    "title": path.stem,
-                    "file_path": str(file_path),
-                    "content_hash": content_hash,
-                    # Identity of the FILE, independent of parser settings.
-                    # Derived artefacts that do NOT depend on the parse (the
-                    # contextualizer's per-chunk blurb) key on this instead, so
-                    # a parser-flag flip does not discard them.
-                    "source_bytes_sha": raw_sha,
-                    "source_type": _EXT_TO_SOURCE_TYPE.get(path.suffix.lower(), "unknown"),
-                }
-            )
+            document = {
+                "source_id": str(path.relative_to(self.folder_path)),
+                "title": path.stem,
+                "file_path": str(file_path),
+                "source_type": SOURCE_TYPE_BY_EXT.get(path.suffix.lower(), "unknown"),
+            }
+            try:
+                # Identity of the FILE, independent of parser settings.
+                # Derived artefacts that do NOT depend on the parse (the
+                # contextualizer's per-chunk blurb) key on this instead, so
+                # a parser-flag flip does not discard them.
+                document["source_bytes_sha"] = hashlib.sha256(file_path.read_bytes()).hexdigest()
+                document["content_hash"] = _document_cache_key(file_path, path.suffix.lower())
+            except OSError as exc:
+                document["error"] = exc  # the ingest reports it and goes on with the next file
+            documents.append(document)
+        if self.left_out:
+            logger.warning("%d files in %s were left out, their type cannot be read: %s",
+                           len(self.left_out), self.folder_path, ", ".join(self.left_out))
         return documents

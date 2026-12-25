@@ -1,4 +1,3 @@
-# src/pam/config.py
 import re
 from pathlib import Path
 from typing import Literal
@@ -32,6 +31,11 @@ class Settings(BaseSettings):
     #: DeepSeek (OpenAI-compatible). Routed per-task via a "deepseek-*" model name
     #: in LLM_TASK_MODEL_MAP. Falls back to OPENAI_API_KEY if unset.
     DEEPSEEK_API_KEY: str | None = None
+    #: Task names (as in LLM_TASK_MODEL_MAP), comma separated, that DeepSeek answers
+    #: without its thinking mode, e.g. "answer". DeepSeek thinks by default: the
+    #: reader waits for all of it before the first word, and AGENT_TEMPERATURE has
+    #: no effect. Empty keeps that default. Not measured here; compare first.
+    DEEPSEEK_NO_THINKING_TASKS: str = ""
     #: Anthropic / Claude — routed per-task via a "claude-*" model name in
     #: LLM_TASK_MODEL_MAP, through Anthropic's OpenAI-compatible endpoint
     #: (https://api.anthropic.com/v1/). Primary use: an INDEPENDENT cross-provider
@@ -101,8 +105,11 @@ class Settings(BaseSettings):
     # S5 — domain tagging during ingest (SectionTagger). Adds system_tag /
     # specialty_tag / canonical_terms to every chunk.
     TAGGING_ENABLED: bool = True
-    # S5 — federated retrieval (DomainRouter + FederatedRetriever).
-    DOMAIN_FILTER_ENABLED: bool = True
+    # S5 — domain filter: DomainRouter guesses the medical field of a question, and only
+    # passages of that field are searched. Off, because this leaves out passages that belong
+    # to the answer (a question about contraindications got 1 of 4), and all measurements in
+    # scripts/eval were made without it. A field that the reader picks is searched either way.
+    DOMAIN_FILTER_ENABLED: bool = False
     DOMAIN_ROUTER_CONFIDENCE_THRESHOLD: float = 0.7
     DOMAIN_ROUTER_TOP_K: int = 3
     # Unified doc memory index (kind ∈ {"entry","synthesis"}). Was previously
@@ -120,9 +127,10 @@ class Settings(BaseSettings):
     RETRIEVAL_RRF_K: int = 60
     RETRIEVAL_RERANK_ENABLED: bool = False
 
-    #: PROBE-ONLY (throwaway, 2026-07-24). When True, PDFParser appends each page's
-    #: detected tables as GFM markdown, gated on table_quality.is_safe_to_markdown.
-    #: Arm B of the table-data probe. Delete with table_quality.py. Default OFF.
+    #: When True, PDFParser appends each page's detected tables as GFM markdown,
+    #: gated on table_quality.is_safe_to_markdown. Shipped on 2026-09-07: a corpus
+    #: ingested with it loses its tables if it is re-ingested with this off
+    #: (docs/eval/table_arm_b_rollout_2026-09-06.md).
     PDF_PRESERVE_TABLES: bool = False
     RETRIEVAL_RERANK_TOP_N: int = 20
     # local_cross_encoder: bge-reranker-v2-m3 on CPU/GPU (free, no API). Default.
@@ -206,10 +214,17 @@ class Settings(BaseSettings):
     #: 503 storm the total can exceed 120s (2026-06-26). On exceeding this budget the
     #: chat returns a graceful "busy, retry" response (timed_out=True) instead of hanging.
     AGENT_TOTAL_TIMEOUT_S: float = 90.0
+    #: Which flow answers a chat turn. "graph": agent/graph_service.py (LangGraph),
+    #: the one all measurements in docs/eval were made with. "pipeline":
+    #: agent/pipeline.py, one call to understand the question, one search pass and
+    #: a streamed answer. Compare both with scripts/eval/compare_backends.py.
+    AGENT_BACKEND: str = "graph"
+    #: Pipeline only: after this long the turn goes on without the understanding
+    #: call and searches the question as typed.
+    UNDERSTAND_TIMEOUT_S: float = 8.0
     AGENT_TOOL_TOP_K: int = 30  # 2026-07-16: 5→30, deep gold needs a wide pool (rerank-before-trim keeps precision)
     AGENT_MAX_CONTEXT_CHUNKS: int = 8
     CHAT_HISTORY_WINDOW: int = 10
-    CHAT_REDIS_TTL_SECONDS: int = 300
 
     # Chat StructMem — áp dụng dual-perspective memory cho lịch sử hội thoại.
     # Single index, rows discriminated by `kind` ∈ {"entry","synthesis"}.
@@ -226,7 +241,7 @@ class Settings(BaseSettings):
     # Vision LLM — for describing images extracted from PDFs and standalone image files.
     # If VISION_PROVIDER is None, image extraction is skipped (text-only ingestion).
     VISION_PROVIDER: Literal["openai", "gemini", "ollama"] | None = None
-    VISION_MODEL: str | None = None          # e.g. gpt-4o | gemini-1.5-flash | llava:13b
+    VISION_MODEL: str | None = None          # e.g. gpt-4o | gemini-2.5-flash | llava:13b
     VISION_BASE_URL: str | None = None
     IMAGE_STORAGE_DIR: str = "data/images"
     # Persist original uploaded bytes (PDF/DOCX/XLSX/MD) so users can re-download
@@ -318,9 +333,6 @@ class Settings(BaseSettings):
     #: and blocks the far better vision path. A correctly-read scanned A4
     #: medical page yields ~1500-2000 chars.
     PDF_OCR_VISION_THRESHOLD: int = 250
-    # PDF parser backend escalation when PyMuPDF text-layer is thin:
-    #   hybrid (default) → Tesseract → vision LLM
-    PDF_PARSER_BACKEND: str = "hybrid"
     # Lost-in-the-middle: reorder packed chunks so the top-ranked entries sit
     # at the start AND end of the prompt, weaker middle. Set false for plain
     # rank-order packing.
@@ -347,8 +359,6 @@ class Settings(BaseSettings):
     QUERY_REWRITE_ENABLED: bool = True   # 2026-07-17: HyDE A/B on clean_v2 — on 0.904 vs off 0.864 (−0.039, 2 regressions); ship on (matches validated eval; OOC 15/15 safe)
     # HyDE: generate hypothetical answer and augment query for better kNN match
     QUERY_REWRITE_HYDE: bool = True
-    # Decompose: split complex questions into sub-queries for multi-hop retrieval
-    QUERY_REWRITE_DECOMPOSE: bool = False
 
     # ── WS1: Contextual Retrieval (Anthropic) ────────────────────────────────
     #: When on, each chunk gets a 50–100 token LLM-generated context prepended
@@ -399,13 +409,6 @@ class Settings(BaseSettings):
     CRAG_MIN_HITS: int = 1
     CRAG_GROUNDING_ENABLED: bool = True
     AGENT_CRITIQUE_MAX_RETRIES: int = 1
-    AGENT_MULTIHOP_ENABLED: bool = False
-
-    # ── WS5: Semantic retrieval cache ────────────────────────────────────────
-    SEMANTIC_CACHE_ENABLED: bool = False
-    SEMANTIC_CACHE_THRESHOLD: float = 0.97
-    SEMANTIC_CACHE_TTL_SECONDS: int = 120
-    SEMANTIC_CACHE_MAX_ITEMS: int = 256
 
     #: Exact-match answer cache (valkey). EXACT match only — never semantic: at
     #: a 0.97 similarity threshold "liều cho người lớn" and "liều cho trẻ em"
@@ -415,9 +418,6 @@ class Settings(BaseSettings):
     ANSWER_CACHE_ENABLED: bool = False
     ANSWER_CACHE_TTL_SECONDS: int = 86400
 
-    # Observability (ADR 0001 Phase B)
-    OBSERVABILITY_TRACE_ENABLED: bool = True
-
     # ── Langfuse LLM tracing ───────────────────────────────────────────────────
     # When enabled, every LLM call (agent / vision / reranker) is traced via the
     # langfuse.openai drop-in wrapper. Keys come from the self-hosted (or cloud)
@@ -425,7 +425,7 @@ class Settings(BaseSettings):
     LANGFUSE_ENABLED: bool = False
     LANGFUSE_PUBLIC_KEY: str | None = None
     LANGFUSE_SECRET_KEY: str | None = None
-    LANGFUSE_HOST: str = "http://localhost:3000"   # self-host default (docker-compose profile=observability)
+    LANGFUSE_HOST: str = "http://localhost:3002"   # self-host default (docker-compose profile=observability)
     #: Privacy gate: when False (default) the question/answer/comment TEXT is NOT sent to
     #: the trace store — only latency/token/structure/session. Medical PHI must not leave
     #: the app unless this is explicitly enabled (dev/debug on non-PHI data).
@@ -449,7 +449,7 @@ class Settings(BaseSettings):
     # ── User auth (JWT) ────────────────────────────────────────────────────────
     AUTH_ENABLED: bool = True                   # require login if true (else open access)
     AUTH_ALLOW_SIGNUP: bool = True              # allow public signup
-    ADMIN_EMAILS: str = ""                      # comma-separated; matching emails auto-promoted on signup/login
+    ADMIN_EMAILS: str = ""                      # comma-separated; promoted on Google sign-in (password accounts: `make admin`)
     # Fallback model when AGENT_MODEL / EXTRACTION_MODEL returns "model not
     # found" at runtime (e.g. qwen-agentrag absent because finetune never
     # ran). Set blank to disable. Default = qwen2.5:7b-instruct, the base
@@ -458,18 +458,18 @@ class Settings(BaseSettings):
     # Ollama num_ctx override (default 8192 truncates long prompts silently).
     # 32768 = 32k tokens, fits qwen2.5 7B Q4 within 16GB VRAM.
     LLM_OLLAMA_NUM_CTX: int = 32768
-    JWT_SECRET: str | None = None               # signing secret; auto-derived in dev
+    JWT_SECRET: str | None = None               # signing secret; blank = random one kept in .cache/jwt_secret
     JWT_TTL_DAYS: int = 7
 
     # Google OAuth — leave blank to disable Google sign-in
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
-    GOOGLE_REDIRECT_URI: str | None = None      # e.g. http://localhost:8000/on/api/auth/google/callback
+    GOOGLE_REDIRECT_URI: str | None = None      # blank: <FRONTEND_URL>/api/auth/google/callback
     FRONTEND_URL: str = "http://localhost:3000"
 
     # ── Rate limit & dedupe ────────────────────────────────────────────────────
     RATE_LIMIT_ENABLED: bool = True
-    RATE_LIMIT_PER_MIN_DEFAULT: int = 120       # per-user per-min for chat/search
+    RATE_LIMIT_PER_MIN_DEFAULT: int = 120       # per-user per-min for chat/search; reading: ten times that
     RATE_LIMIT_UPLOAD_PER_MIN: int = 20         # per-user per-min for uploads
     UPLOAD_MAX_BYTES: int = 100 * 1024 * 1024   # 100 MB
     UPLOAD_DEDUPE_BY_HASH: bool = True
@@ -487,7 +487,6 @@ class Settings(BaseSettings):
     ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE: bool = False
 
     # Worker concurrency (for uvicorn / gunicorn)
-    UVICORN_WORKERS: int = 1
 
     def __repr_args__(self):
         # Mask credentials wherever the object is printed (repr/str, pytest and
@@ -509,8 +508,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-
-# Apply persisted UI overrides (PUT /on/api/models/defaults) on top of .env.
-from src.agentrag.config_overrides import apply_overrides  # noqa: E402
-
-apply_overrides(settings)

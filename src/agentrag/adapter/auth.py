@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from src.agentrag.adapter.auth_service import (
     AuthIdentity,
     LEGACY_PASSWORD_USER_ID,
+    account_deleted,
     decode_token,
     ensure_user_row,
 )
@@ -119,12 +120,13 @@ class OpenNotebookAuthMiddleware(BaseHTTPMiddleware):
         # table. Recreate the user row idempotently so FK constraints
         # (documents.user_id, conversations.user_id) keep working.
         if not identity.is_legacy and identity.user_id != "anonymous":
-            await ensure_user_row(
+            if not await ensure_user_row(
                 user_id=identity.user_id,
                 email=identity.email,
                 name=identity.name,
                 is_admin=identity.is_admin,
-            )
+            ):
+                return JSONResponse(status_code=401, content={"detail": "Account deleted"})
 
         request.state.auth_identity = identity
         return await call_next(request)
@@ -177,6 +179,8 @@ class RootAuthMiddleware:
                 return await self._deny(scope, receive, send, 401, detail)
             if not identity.is_admin:
                 return await self._deny(scope, receive, send, 403, "Admin only")
+            if not identity.is_legacy and await account_deleted(identity.user_id):
+                return await self._deny(scope, receive, send, 401, "Account deleted")
         if identity is not None:
             scope.setdefault("state", {})["auth_identity"] = identity
         return await self.app(scope, receive, send)

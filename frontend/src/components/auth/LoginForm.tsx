@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuthStore } from '@/lib/stores/auth-store'
 import { getApiUrl, getConfig } from '@/lib/config'
+import { pageBeforeLogin } from '@/lib/utils/page-before-login'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -57,9 +58,8 @@ export function LoginForm() {
       const token = decodeURIComponent(m[1])
       setAuthState(token)
       window.history.replaceState({}, '', window.location.pathname)
-      router.push('/notebooks')
     }
-  }, [router])
+  }, [])
 
   // ── Discover whether auth is required + which providers are available.
   useEffect(() => {
@@ -74,7 +74,6 @@ export function LoginForm() {
           setStatus(data)
           if (!data.auth_enabled) {
             setAuthState('not-required')
-            router.push('/notebooks')
             return
           }
         }
@@ -89,11 +88,12 @@ export function LoginForm() {
     return () => {
       cancelled = true
     }
-  }, [hasHydrated, checkAuthRequired, router])
+  }, [hasHydrated, checkAuthRequired])
 
+  // Every way to sign in ends here.
   useEffect(() => {
     if (isAuthenticated && hasHydrated && !isCheckingAuth) {
-      router.push('/notebooks')
+      router.push(pageBeforeLogin())
     }
   }, [isAuthenticated, hasHydrated, isCheckingAuth, router])
 
@@ -126,7 +126,8 @@ export function LoginForm() {
       })
       if (!resp.ok) {
         const detail = await resp.json().catch(() => ({}))
-        setError(detail.detail || `Authentication failed (${resp.status})`)
+        // The reason, or a list of refused fields, which is no text to show.
+        setError(typeof detail.detail === 'string' ? detail.detail : `Authentication failed (${resp.status})`)
         setIsSubmitting(false)
         return
       }
@@ -138,7 +139,6 @@ export function LoginForm() {
         return
       }
       setAuthState(token)
-      router.push('/notebooks')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error')
       setIsSubmitting(false)

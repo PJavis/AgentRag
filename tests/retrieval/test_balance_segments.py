@@ -1,7 +1,6 @@
 """S10 — image-segment cap in retrieval top_k."""
 from __future__ import annotations
 
-import pytest
 
 from src.agentrag.config import settings
 from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever

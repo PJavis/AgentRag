@@ -32,7 +32,7 @@ interface SourcesColumnProps {
   onRefresh?: () => void
   contextSelections?: Record<string, ContextMode>
   onContextModeChange?: (sourceId: string, mode: ContextMode) => void
-  onQuickSummary?: (sourceTitle: string) => void
+  onQuickSummary?: (sourceId: string, sourceTitle: string) => void
   // Pagination props
   hasNextPage?: boolean
   isFetchingNextPage?: boolean
@@ -105,9 +105,8 @@ export function SourcesColumn({
     if (!sourceToDelete) return
 
     try {
+      // The dialog closed with the click. By the answer it can be open for another one.
       await deleteSource.mutateAsync(sourceToDelete)
-      setDeleteDialogOpen(false)
-      setSourceToDelete(null)
       onRefresh?.()
     } catch (error) {
       console.error('Failed to delete source:', error)
@@ -127,8 +126,6 @@ export function SourcesColumn({
         notebookId,
         sourceId: sourceToRemove
       })
-      setRemoveDialogOpen(false)
-      setSourceToRemove(null)
     } catch (error) {
       console.error('Failed to remove source from notebook:', error)
       // Error toast is handled by the hook
@@ -205,7 +202,6 @@ export function SourcesColumn({
                     onDelete={handleDeleteClick}
                     onRetry={handleRetry}
                     onRemoveFromNotebook={handleRemoveFromNotebook}
-                    onRefresh={onRefresh}
                     onQuickSummary={onQuickSummary}
                     showRemoveFromNotebook={true}
                     contextMode={contextSelections?.[source.id]}

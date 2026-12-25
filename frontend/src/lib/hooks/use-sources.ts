@@ -1,19 +1,13 @@
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query'
-import { useCallback, useMemo } from 'react'
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery, type QueryKey } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { sourcesApi } from '@/lib/api/sources'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import {
-  CreateSourceRequest,
-  UpdateSourceRequest,
-  SourceResponse,
-  SourceStatusResponse,
-  SourceListResponse
-} from '@/lib/types/api'
+import { CreateSourceRequest, SourceListResponse } from '@/lib/types/api'
 
-const NOTEBOOK_SOURCES_PAGE_SIZE = 30
+const PAGE_SIZE = 100
 
 export function useSources(notebookId?: string) {
   return useQuery({
@@ -25,33 +19,25 @@ export function useSources(notebookId?: string) {
   })
 }
 
-/**
- * Hook for fetching notebook sources with infinite scroll pagination.
- * Returns flattened sources array and pagination controls.
- */
-export function useNotebookSources(notebookId: string) {
-  const queryClient = useQueryClient()
-
+/** A list of sources that grows by a page with every `fetchNextPage`. */
+function useSourcePages(queryKey: QueryKey, which: Parameters<typeof sourcesApi.list>[0], enabled = true) {
   const query = useInfiniteQuery({
-    queryKey: QUERY_KEYS.sourcesInfinite(notebookId),
-    queryFn: async ({ pageParam = 0 }) => {
-      const data = await sourcesApi.list({
-        notebook_id: notebookId,
-        limit: NOTEBOOK_SOURCES_PAGE_SIZE,
-        offset: pageParam,
-        sort_by: 'updated',
-        sort_order: 'desc',
-      })
+    queryKey,
+    queryFn: async ({ pageParam }) => {
+      const data = await sourcesApi.list({ ...which, limit: PAGE_SIZE, offset: pageParam })
       return {
         sources: data,
-        nextOffset: data.length === NOTEBOOK_SOURCES_PAGE_SIZE ? pageParam + data.length : undefined,
+        nextOffset: data.length === PAGE_SIZE ? pageParam + data.length : undefined,
       }
     },
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.nextOffset,
-    enabled: !!notebookId,
+    enabled,
     staleTime: 5 * 1000,
     refetchOnWindowFocus: true,
+    // Live updates (useIngestProgress) need Redis and can break off; this does not.
+    refetchInterval: ({ state }) =>
+      state.data?.pages.some((page) => page.sources.some((s) => s.status === 'processing')) ? 3000 : false,
   })
 
   // Flatten all pages into a single array (memoized to prevent infinite re-renders)
@@ -59,32 +45,32 @@ export function useNotebookSources(notebookId: string) {
     () => query.data?.pages.flatMap(page => page.sources) ?? [],
     [query.data?.pages]
   )
-
-  // Refetch function that resets to first page
-  const refetch = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sourcesInfinite(notebookId) })
-  }, [queryClient, notebookId])
+  const { isRefetching } = query
 
   return {
     sources,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isFetchingNextPage: query.isFetchingNextPage,
     hasNextPage: query.hasNextPage,
-    fetchNextPage: query.fetchNextPage,
-    refetch,
+    // After a reload that is under way, not instead of it: the old rows would stay.
+    fetchNextPage: async () => {
+      const { error } = await query.fetchNextPage({ cancelRefetch: false })
+      if (isRefetching && !error) await query.fetchNextPage({ cancelRefetch: false })
+    },
+    refetch: query.refetch,
     error: query.error,
   }
 }
 
-export function useSource(id: string) {
-  return useQuery({
-    queryKey: QUERY_KEYS.source(id),
-    queryFn: () => sourcesApi.get(id),
-    enabled: !!id,
-    staleTime: 30 * 1000, // 30 seconds - shorter stale time for more responsive updates
-    refetchOnWindowFocus: true, // Refetch when user comes back to the tab
-  })
-}
+export const useNotebookSources = (notebookId: string) => useSourcePages(
+  QUERY_KEYS.sourcesInfinite(notebookId),
+  { notebook_id: notebookId, sort_by: 'updated', sort_order: 'desc' },
+  !!notebookId,
+)
+
+export const useAllSources = (sort_by: 'created' | 'updated', sort_order: 'asc' | 'desc') =>
+  useSourcePages(['sources', 'all', sort_by, sort_order], { sort_by, sort_order })
 
 export function useCreateSource() {
   const queryClient = useQueryClient()
@@ -93,80 +79,23 @@ export function useCreateSource() {
 
   return useMutation({
     mutationFn: (data: CreateSourceRequest) => sourcesApi.create(data),
-    onSuccess: (result: SourceResponse, variables) => {
-      // Invalidate queries for all relevant notebooks with immediate refetch
-      if (variables.notebooks) {
-        variables.notebooks.forEach(notebookId => {
-          queryClient.invalidateQueries({
-            queryKey: QUERY_KEYS.sources(notebookId),
-            refetchType: 'active'
-          })
-          queryClient.invalidateQueries({
-            queryKey: QUERY_KEYS.sourcesInfinite(notebookId),
-            refetchType: 'active'
-          })
-        })
-      } else if (variables.notebook_id) {
-        queryClient.invalidateQueries({
-          queryKey: QUERY_KEYS.sources(variables.notebook_id),
-          refetchType: 'active'
-        })
-        queryClient.invalidateQueries({
-          queryKey: QUERY_KEYS.sourcesInfinite(variables.notebook_id),
-          refetchType: 'active'
-        })
-      }
-
-      // Invalidate general sources query too with immediate refetch
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sources(),
-        refetchType: 'active'
-      })
-
-      // Show different messages based on processing mode
-      if (variables.async_processing) {
-        toast({
-          title: t('sources.sourceQueued'),
-          description: t('sources.sourceQueuedDesc'),
-        })
-      } else {
-        toast({
-          title: t('common.success'),
-          description: t('sources.sourceAddedSuccess'),
-        })
-      }
-    },
-    onError: (error: unknown) => {
-      toast({
-        title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToAddSource')),
-        variant: 'destructive',
-      })
-    },
-  })
-}
-
-export function useUpdateSource() {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const { t } = useTranslation()
-
-  return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateSourceRequest }) =>
-      sourcesApi.update(id, data),
-    onSuccess: (_, { id }) => {
-      // Invalidate ALL sources queries (both general and notebook-specific)
+    onSuccess: ({ deduplicated, title }) => {
+      // Every list of sources: those of its notebooks and the one with all of them.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(id) })
-      toast({
-        title: t('common.success'),
-        description: t('sources.sourceUpdatedSuccess'),
+      // The cards of the notebooks show how many there are.
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
+      toast(deduplicated ? {
+        title: t('sources.alreadyThere').replace('{title}', () => title ?? ''),
+        description: t('sources.alreadyThereDesc'),
+      } : {
+        title: t('sources.sourceQueued'),
+        description: t('sources.sourceQueuedDesc'),
       })
     },
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToUpdateSource')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToAddSource'),
         variant: 'destructive',
       })
     },
@@ -180,11 +109,14 @@ export function useDeleteSource() {
 
   return useMutation({
     mutationFn: (id: string) => sourcesApi.delete(id),
-    onSuccess: (_, id) => {
-      // Invalidate ALL sources queries (both general and notebook-specific)
+    onSettled: (_, _error, id) => {
+      // Refused or not: the server may have deleted a part of it, and says so in the list.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Also invalidate the specific source
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(id) })
+    },
+    onSuccess: () => {
       toast({
         title: t('common.success'),
         description: t('sources.sourceDeletedSuccess'),
@@ -193,67 +125,9 @@ export function useDeleteSource() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToDeleteSource')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToDeleteSource'),
         variant: 'destructive',
       })
-    },
-  })
-}
-
-export function useFileUpload() {
-  const queryClient = useQueryClient()
-  const { toast } = useToast()
-  const { t } = useTranslation()
-
-  return useMutation({
-    mutationFn: ({ file, notebookId }: { file: File; notebookId: string }) =>
-      sourcesApi.upload(file, notebookId),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sources(variables.notebookId)
-      })
-      queryClient.invalidateQueries({
-        queryKey: QUERY_KEYS.sourcesInfinite(variables.notebookId),
-        refetchType: 'active'
-      })
-      toast({
-        title: t('common.success'),
-        description: t('sources.fileUploadedSuccess'),
-      })
-    },
-    onError: (error: unknown) => {
-      toast({
-        title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToUploadFile')),
-        variant: 'destructive',
-      })
-    },
-  })
-}
-
-export function useSourceStatus(sourceId: string, enabled = true) {
-  return useQuery({
-    queryKey: ['sources', sourceId, 'status'],
-    queryFn: () => sourcesApi.status(sourceId),
-    enabled: !!sourceId && enabled,
-    refetchInterval: (query) => {
-      // Auto-refresh every 2 seconds if processing
-      // The query.state.data contains the SourceStatusResponse
-      const data = query.state.data as SourceStatusResponse | undefined
-      if (data?.status === 'running' || data?.status === 'queued' || data?.status === 'new') {
-        return 2000
-      }
-      // No auto-refresh if completed, failed, or unknown
-      return false
-    },
-    staleTime: 0, // Always consider status data stale for real-time updates
-    retry: (failureCount, error) => {
-      // Don't retry on 404 (source not found)
-      const axiosError = error as { response?: { status?: number } }
-      if (axiosError?.response?.status === 404) {
-        return false
-      }
-      return failureCount < 3
     },
   })
 }
@@ -266,10 +140,6 @@ export function useRetrySource() {
   return useMutation({
     mutationFn: (sourceId: string) => sourcesApi.retry(sourceId),
     onSuccess: (result, sourceId) => {
-      // Invalidate status query to refetch latest status
-      queryClient.invalidateQueries({
-        queryKey: ['sources', sourceId, 'status']
-      })
       // Invalidate ALL sources queries to refresh the UI
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })
@@ -282,7 +152,7 @@ export function useRetrySource() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToRetry')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToRetry'),
         variant: 'destructive',
       })
     },
@@ -314,6 +184,7 @@ export function useAddSourcesToNotebook() {
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // Specifically invalidate the notebook's sources
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sources(notebookId) })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Invalidate each affected source
       sourceIds.forEach(sourceId => {
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })
@@ -344,7 +215,7 @@ export function useAddSourcesToNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToAddSourcesToNotebook')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToAddSourcesToNotebook'),
         variant: 'destructive',
       })
     },
@@ -367,6 +238,7 @@ export function useRemoveSourceFromNotebook() {
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // Specifically invalidate the notebook's sources
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sources(notebookId) })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Also invalidate the specific source
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })
 
@@ -378,7 +250,7 @@ export function useRemoveSourceFromNotebook() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorMessage(error, (key) => t(key), t('sources.failedToRemoveSourceFromNotebook')),
+        description: getApiErrorMessage(error, (key) => t(key), 'sources.failedToRemoveSourceFromNotebook'),
         variant: 'destructive',
       })
     },

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 
+from src.agentrag.common.redis_options import REDIS_OPTIONS
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ async def publish_progress(user_id: str | None, source_id: str, stage: str) -> N
     try:
         from redis.asyncio import Redis
 
-        client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        client = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
         try:
             await client.publish(
                 channel_for(user_id),

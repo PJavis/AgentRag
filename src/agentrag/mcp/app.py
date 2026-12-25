@@ -4,7 +4,7 @@ from __future__ import annotations
 FastMCP app — expose AgentRag tools via MCP protocol.
 
 Mounted at /mcp in the FastAPI app (streamable HTTP transport).
-MCP clients (e.g. Claude Desktop) connect to: http://host/mcp/
+MCP clients (e.g. Claude Desktop) connect to: http://host:8000/mcp/mcp
 
 Tools:
   - search:            hybrid retrieval (BM25 + dense + graph)
@@ -15,11 +15,12 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from src.agentrag.common.logs import log_lines
 from src.agentrag.services.knowledge_service import KnowledgeService
-from src.agentrag.services.llm_gateway import LLMGateway
 from src.agentrag.services.security_service import SecurityService
 
 
+log_lines()  # before FastMCP does it: its handler breaks lines at 80 columns, also in a file
 mcp = FastMCP("AgentRag")
 
 # Lazy-initialized singletons — avoids DB/ES connections at import time

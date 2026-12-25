@@ -30,7 +30,6 @@ import { Separator } from '@/components/ui/separator'
 import {
   Book,
   Search,
-  Bot,
   Shuffle,
   Settings,
   LogOut,
@@ -38,7 +37,6 @@ import {
   Menu,
   FileText,
   Plus,
-  Wrench,
   Command,
   DollarSign,
   Activity,
@@ -58,17 +56,13 @@ const getNavigation = (t: TFunction) => [
       { name: t('navigation.askAndSearch'), href: '/search', icon: Search },
     ],
   },
-  // Podcasts are hidden: the backend only stubs them (empty list, no-op
-  // generate), so the page and the "New podcast" action did nothing.
   {
     title: t('navigation.manage'),
     items: [
-      { name: t('navigation.models'), href: '/settings/api-keys', icon: Bot },
       { name: t('navigation.transformations'), href: '/transformations', icon: Shuffle },
       { name: t('navigation.cost') || 'Cost & Tokens', href: '/cost', icon: DollarSign },
       { name: t('navigation.activity') || 'Activity', href: '/activity', icon: Activity },
       { name: t('navigation.settings'), href: '/settings', icon: Settings },
-      { name: t('navigation.advanced'), href: '/advanced', icon: Wrench },
     ],
   },
 ] as const
@@ -119,7 +113,7 @@ export function AppSidebar() {
             <div className="relative flex items-center justify-center w-full">
               <Image
                 src="/logo.svg"
-                alt="Open Notebook"
+                alt={t('common.appName')}
                 width={32}
                 height={32}
                 className="transition-opacity group-hover:opacity-0"
@@ -156,7 +150,7 @@ export function AppSidebar() {
 
         <nav
           className={cn(
-            'flex-1 space-y-1 py-4',
+            'flex-1 min-h-0 overflow-y-auto space-y-1 py-4',
             isCollapsed ? 'px-2' : 'px-3'
           )}
         >

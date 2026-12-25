@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 
-from src.agentrag.ingestion import pipeline
+from src.agentrag.ingestion import enrich_jobs, pipeline
 from src.agentrag.ingestion.enrich_jobs import EnrichJob, process_enrich_job
 
 
@@ -102,6 +102,14 @@ class _FakeRaptor:
 def _patch_raptor(monkeypatch, nodes=None, on_build=None):
     from src.agentrag.ingestion import raptor
 
+    async def _not_renamed(_document_id, title):  # these tests run without a database
+        return title
+
+    async def _not_deleted(_document_id, _title):
+        return False
+
+    monkeypatch.setattr(enrich_jobs, "current_title", _not_renamed)
+    monkeypatch.setattr(enrich_jobs, "purge_if_deleted", _not_deleted)
     monkeypatch.setattr(_FakeRaptor, "nodes", _FakeRaptor.nodes if nodes is None else nodes)
     monkeypatch.setattr(_FakeRaptor, "on_build", on_build)
     monkeypatch.setattr(raptor, "RaptorBuilder", _FakeRaptor)
@@ -288,4 +296,4 @@ def test_pipeline_skips_inline_work_when_deferring():
 def test_worker_registers_the_job():
     from src.agentrag.worker.settings import WorkerSettings
 
-    assert "enrich_segments" in {f.__name__ for f in WorkerSettings.functions}
+    assert "enrich_segments" in {getattr(f, "name", None) or f.__name__ for f in WorkerSettings.functions}

@@ -42,6 +42,7 @@ async def test_resolver_norm_diacritic_insensitive():
     assert out.canonical == "Đau ngực"
 
 
+@pytest.mark.needs_postgres
 @pytest.mark.asyncio
 async def test_resolver_miss_returns_none():
     r = TermResolver()

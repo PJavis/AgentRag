@@ -1,20 +1,19 @@
 'use client'
 
 import { useRouter, useParams } from 'next/navigation'
-import { useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft } from 'lucide-react'
 import { useSourceChat } from '@/lib/hooks/useSourceChat'
 import { useChatStarters } from '@/lib/hooks/useChatStarters'
 import { ChatPanel } from '@/components/source/ChatPanel'
-import { useNavigation } from '@/lib/hooks/use-navigation'
+import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceDetailContent } from '@/components/source/SourceDetailContent'
 
 export default function SourceDetailPage() {
   const router = useRouter()
   const params = useParams()
   const sourceId = params?.id ? decodeURIComponent(params.id as string) : ''
-  const navigation = useNavigation()
+  const { t } = useTranslation()
 
   // Initialize source chat
   const chat = useSourceChat(sourceId)
@@ -22,14 +21,10 @@ export default function SourceDetailPage() {
   const starters = useChatStarters({
     kind: 'source',
     id: sourceId,
-    enabled: chat.messages.length === 0,
+    enabled: chat.isEmpty,
   })
 
-  const handleBack = useCallback(() => {
-    const returnPath = navigation.getReturnPath()
-    router.push(returnPath)
-    navigation.clearReturnTo()
-  }, [navigation, router])
+  const handleBack = () => router.push('/sources')
 
   return (
     <div className="flex flex-col h-screen">
@@ -42,7 +37,7 @@ export default function SourceDetailPage() {
           className="mb-4"
         >
           <ArrowLeft className="mr-2 h-4 w-4" />
-          {navigation.getReturnLabel()}
+          {t('navigation.sources')}
         </Button>
       </div>
 
@@ -61,19 +56,15 @@ export default function SourceDetailPage() {
         <div className="overflow-y-auto px-4 pb-6">
           <ChatPanel
             messages={chat.messages}
-            isStreaming={chat.isStreaming}
+            isStreaming={chat.isSending}
+            streamingStep={chat.streamingStep}
             onCancelStreaming={chat.cancelStreaming}
-            contextIndicators={chat.contextIndicators}
-            onSendMessage={(message, model) => chat.sendMessage(message, model)}
-            modelOverride={chat.currentSession?.model_override}
-            onModelChange={(model) => {
-              if (chat.currentSessionId) {
-                chat.updateSession(chat.currentSessionId, { model_override: model })
-              }
-            }}
+            onSendMessage={(message, model, _domain, verbosity) => chat.sendMessage(message, model, verbosity)}
+            modelOverride={chat.modelOverride}
+            onModelChange={(model) => chat.setModelOverride(model ?? null)}
             sessions={chat.sessions}
             currentSessionId={chat.currentSessionId}
-            onCreateSession={(title) => chat.createSession({ title })}
+            onCreateSession={chat.createSession}
             onSelectSession={chat.switchSession}
             onUpdateSession={(sessionId, title) => chat.updateSession(sessionId, { title })}
             onDeleteSession={chat.deleteSession}

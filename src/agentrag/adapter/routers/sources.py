@@ -3,24 +3,41 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import shutil
 import tempfile
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
-from src.agentrag.adapter.db import adapter_notebook_sources
-from src.agentrag.adapter.models import SourceResponse, SourceStatusResponse
+from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
+from src.agentrag.adapter.models import Limit, Offset, SourceResponse, SourceStatusResponse, SourceUpdate
 from src.agentrag.adapter.upload_dedupe import find_existing_document, hash_bytes
-from src.agentrag.ingestion.connectors.folder import content_cache_key
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import CHANGES
 from src.agentrag.database.models import Document, Project, Segment
-from src.agentrag.ingestion.upload_jobs import link_to_notebooks, run_upload_ingest
+from src.agentrag.ingestion.connectors.folder import (
+    SOURCE_TYPE_BY_EXT,
+    content_cache_key,
+)
+from src.agentrag.ingestion.ingest_lock import ingest_lock
+from src.agentrag.ingestion.upload_jobs import (
+    link_to_notebooks,
+    lock_notebooks,
+    run_upload_ingest,
+    staging_dir,
+    upload_job_id,
+)
+from src.agentrag.services.document_service import rename_document
 
 router = APIRouter(prefix="/sources")
+logger = logging.getLogger(__name__)
 
 
 def _parse_source_id(source_id: str) -> uuid.UUID:
@@ -50,6 +67,12 @@ async def _segment_count(session, doc_id) -> int:
         select(func.count()).where(Segment.document_id == doc_id)
     )
     return row.scalar() or 0
+
+
+async def _counts(session, column, doc_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """Rows per document; `column` is the foreign key to the document."""
+    rows = await session.execute(select(column, func.count()).where(column.in_(doc_ids)).group_by(column))
+    return {doc_id: count for doc_id, count in rows}
 
 
 import re as _re
@@ -101,13 +124,42 @@ async def _stitched_full_text(session, doc_id) -> str | None:
 
 
 def _original_path(doc: Document) -> str | None:
-    """Return absolute path of the persisted original file (if any)."""
-    if not settings.ORIGINALS_DIR:
+    """The stored file: `<document id><extension>` for an upload, the source id
+    for a document ingested from the originals folder itself. The extension is the
+    file's: `source_type` ("word", "image", …) names no file after the ingest."""
+    if not settings.ORIGINALS_DIR or not doc.source_id:
         return None
-    ext = (doc.source_type or "").lower().lstrip(".")
-    ext_safe = f".{ext}" if ext else ""
-    path = os.path.join(settings.ORIGINALS_DIR, f"{doc.id}{ext_safe}")
-    return path if os.path.isfile(path) else None
+    upload = f"{doc.id}{os.path.splitext(doc.source_id)[1]}"
+    for name in (upload, doc.source_id):
+        path = os.path.join(settings.ORIGINALS_DIR, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _refuse_unreadable(filename: str) -> None:
+    """Say so now. The ingest skips such a file, minutes later and out of sight."""
+    ext = os.path.splitext(filename)[1].lower()
+    kind = SOURCE_TYPE_BY_EXT.get(ext)
+    if kind is None:
+        raise HTTPException(
+            415, f"{ext or 'Files without an extension'}: not supported. Readable: {' '.join(sorted(SOURCE_TYPE_BY_EXT))}"
+        )
+    if kind == "image" and not settings.VISION_PROVIDER:
+        raise HTTPException(415, "Pictures need a vision model, and none is set up (VISION_PROVIDER).")
+
+
+async def _existing_notebooks(ids: set[str]) -> list[str]:
+    """404 when one of them is gone, for example deleted in another tab."""
+    try:
+        wanted = {uuid.UUID(i) for i in ids}
+    except ValueError:
+        raise HTTPException(404, "Notebook not found") from None
+    async with AsyncSessionLocal() as session:
+        found = await session.execute(select(AdapterNotebook.id).where(AdapterNotebook.id.in_(wanted)))
+        if set(found.scalars()) != wanted:
+            raise HTTPException(404, "Notebook not found")
+    return [str(i) for i in wanted]
 
 
 async def _doc_to_source(
@@ -116,18 +168,21 @@ async def _doc_to_source(
     notebook_ids: list[str] | None = None,
     *,
     include_full_text: bool = False,
+    segments: dict[uuid.UUID, int] | None = None,
+    insights: dict[uuid.UUID, int] | None = None,
 ) -> dict:
+    """`segments` and `insights`: counts a list has already read for all its rows."""
     status = _STATUS_MAP.get(doc.graph_status, "processing")
-    seg_count = await _segment_count(session, doc.id)
+    if segments is None:
+        segments = await _counts(session, Segment.document_id, [doc.id])
+    if insights is None:
+        insights = await _counts(session, AdapterSourceInsight.source_id, [doc.id])
+    seg_count = segments.get(doc.id, 0)
     full_text = await _stitched_full_text(session, doc.id) if include_full_text else None
     original_path = _original_path(doc)
     asset = None
     if original_path:
-        ext = (doc.source_type or "").lower().lstrip(".")
-        asset = {
-            "file_path": f"{doc.title or 'source'}.{ext}" if ext else (doc.title or "source"),
-            "url": None,
-        }
+        asset = {"file_path": f"{doc.title}{Path(original_path).suffix}", "url": None}
     return SourceResponse(
         id=str(doc.id),
         title=doc.title,
@@ -136,9 +191,11 @@ async def _doc_to_source(
         full_text=full_text,
         embedded=seg_count > 0,
         embedded_chunks=seg_count,
+        insights_count=insights.get(doc.id, 0),
         created=doc.created_at.isoformat() if doc.created_at else "",
         updated=(doc.updated_at or doc.created_at).isoformat() if (doc.updated_at or doc.created_at) else "",
         status=status,
+        message=doc.graph_last_error or "",
         notebooks=notebook_ids,
         ingest_stage=doc.graph_status,
         parse_total_pages=doc.parse_total_pages,
@@ -151,8 +208,8 @@ async def _doc_to_source(
 @router.get("")
 async def list_sources(
     notebook_id: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: Limit = 50,
+    offset: Offset = 0,
     sort_by: str = "created",
     sort_order: str = "desc",
 ):
@@ -169,22 +226,28 @@ async def list_sources(
         else:
             q = select(Document)
 
-        order_col = Document.created_at if sort_by == "created" else Document.updated_at
-        q = q.order_by(order_col.desc() if sort_order == "desc" else order_col.asc())
+        # updated_at is empty until the first change; the id keeps pages apart when
+        # several sources carry the same moment.
+        order_col = Document.created_at if sort_by == "created" else func.coalesce(Document.updated_at, Document.created_at)
+        q = q.order_by(order_col.desc() if sort_order == "desc" else order_col.asc(), Document.id)
         q = q.offset(offset).limit(limit)
         docs = (await session.execute(q)).scalars().all()
 
-        result = []
-        for doc in docs:
-            nb_ids = (
-                await session.execute(
-                    select(adapter_notebook_sources.c.notebook_id).where(
-                        adapter_notebook_sources.c.document_id == doc.id
-                    )
-                )
-            ).scalars().all()
-            result.append(await _doc_to_source(session, doc, [str(n) for n in nb_ids]))
-        return result
+        ids = [doc.id for doc in docs]
+        segments = await _counts(session, Segment.document_id, ids)
+        insights = await _counts(session, AdapterSourceInsight.source_id, ids)
+        links = adapter_notebook_sources.c
+        notebooks: dict[uuid.UUID, list[str]] = {}
+        for doc_id, nb_id in await session.execute(
+            select(links.document_id, links.notebook_id).where(links.document_id.in_(ids))
+        ):
+            notebooks.setdefault(doc_id, []).append(str(nb_id))
+        return [
+            await _doc_to_source(
+                session, doc, notebooks.get(doc.id, []), segments=segments, insights=insights
+            )
+            for doc in docs
+        ]
 
 
 # Concurrent-upload throttle: prevent the same user spamming uploads from
@@ -204,16 +267,59 @@ def _user_upload_semaphore(user_id: str) -> asyncio.Semaphore:
 _WORKER_HEALTH_KEY = "arq:queue:health-check"
 
 
+def _short_name(filename: str) -> str:
+    """File systems allow 255 bytes in a name, and a Vietnamese letter takes up to three."""
+    stem, ext = os.path.splitext(filename)
+    if len(filename.encode()) <= 200 or len(ext) > 20:
+        return filename.encode()[:200].decode(errors="ignore")
+    return stem.encode()[: 200 - len(ext.encode())].decode(errors="ignore").rstrip() + ext
+
+
+def _stage_upload(raw: bytes, source_id: str) -> str:
+    """Write a file where the worker finds it: <staging>/<new folder>/<source_id>.
+    The ingest scans the new folder, so the path below it becomes the source_id."""
+    os.makedirs(settings.UPLOAD_STAGING_DIR, exist_ok=True)
+    dest = os.path.join(tempfile.mkdtemp(prefix="upload_", dir=settings.UPLOAD_STAGING_DIR), source_id)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(raw)
+    return dest
+
+
+async def _start_ingest(
+    background_tasks: BackgroundTasks,
+    dest: str,
+    user_id: str,
+    notebook_ids: list[str],
+    content_hash: str,
+    doc_id: str,
+    retry_of: str | None = None,
+) -> None:
+    """In the worker when one is running, else in this process after the response.
+    `retry_of`: the source_id of an upload that failed before."""
+    if not await _enqueue_upload_ingest(dest, user_id, notebook_ids, content_hash, doc_id, retry_of):
+        background_tasks.add_task(
+            run_upload_ingest, dest, user_id, notebook_ids, content_hash,
+            skeleton_id=doc_id, semaphore=_user_upload_semaphore(user_id),
+        )
+
+
 async def _enqueue_upload_ingest(
-    dest: str, user_id: str, notebook_ids: list[str], content_hash: str, skeleton_id: str
+    dest: str, user_id: str, notebook_ids: list[str], content_hash: str, skeleton_id: str,
+    retry_of: str | None = None,
 ) -> bool:
     """Hand the staged upload to the ARQ worker. False → caller runs it in-process."""
     if not settings.UPLOAD_INGEST_VIA_WORKER:
         return False
     try:
-        from src.agentrag.worker.pool import get_pool
+        from src.agentrag.worker.pool import drop_dead_job, enqueue_once, get_pool
 
         pool = get_pool()
+        if retry_of:
+            # A refused delete also marks a source as failed that is being read: that job goes on.
+            async with ingest_lock(retry_of, wait=False) as nobody_reads_it:
+                if nobody_reads_it:
+                    await drop_dead_job(pool, upload_job_id(skeleton_id))
         # A queue with no consumer accepts the job and the doc sits "pending"
         # forever. The worker refreshes this key every health_check_interval.
         if not await pool.exists(_WORKER_HEALTH_KEY):
@@ -223,15 +329,19 @@ async def _enqueue_upload_ingest(
                 "no live ARQ worker (%s missing); ingesting upload in-process", _WORKER_HEALTH_KEY
             )
             return False
-        job = await pool.enqueue_job(
-            "upload_ingest",
+        queued = await enqueue_once(
+            pool, "upload_ingest", upload_job_id(skeleton_id),
             file_path=os.path.abspath(dest),
             user_id=user_id,
             notebook_ids=notebook_ids,
             content_hash=content_hash,
             skeleton_id=skeleton_id,
         )
-        return job is not None
+        if not queued:
+            # Its job is still in the queue: the worker was restarted in the middle of
+            # it. It has its own copy of the file.
+            shutil.rmtree(staging_dir(dest, skeleton_id), ignore_errors=True)
+        return True
     except Exception:
         import logging
 
@@ -252,7 +362,6 @@ async def create_source(
     title: str = Form(None),
     url: str = Form(None),
     content: str = Form(None),
-    async_processing: bool = Form(False),
 ):
     """Upload a file. Returns a placeholder ASAP; ingest runs in background."""
     if file is None and content is None and url is None:
@@ -278,7 +387,7 @@ async def create_source(
             except json.JSONDecodeError:
                 pass
         flat_notebooks.append(s)
-    all_notebooks = list({n for n in ([notebook_id] + flat_notebooks) if n})
+    all_notebooks = await _existing_notebooks({n for n in ([notebook_id] + flat_notebooks) if n})
 
     if file is not None:
         raw = await file.read()
@@ -294,6 +403,7 @@ async def create_source(
         filename = (title or "note") + ".md"
     else:
         raise HTTPException(400, "URL ingestion not yet supported")
+    _refuse_unreadable(filename)
 
     # Same key the ingest stores as Document.content_hash (bytes + parse
     # settings for PDFs), so the skeleton row below matches its ingest.
@@ -308,37 +418,30 @@ async def create_source(
 
     # Dedupe: the same owner already has these bytes indexed → link + return it.
     if settings.UPLOAD_DEDUPE_BY_HASH:
-        existing = await find_existing_document(bytes_sha, owner_uuid)
-        if existing is not None:
-            async with AsyncSessionLocal() as session:
-                await link_to_notebooks(session, existing.id, all_notebooks)
+        async with AsyncSessionLocal() as session:
+            await lock_notebooks(session, [uuid.UUID(n) for n in all_notebooks])
+            doc = await find_existing_document(session, bytes_sha, owner_uuid)
+            if doc is not None:
+                linked = await link_to_notebooks(session, doc.id, all_notebooks)
+                payload = await _doc_to_source(session, doc, linked)
                 await session.commit()
-                doc = await session.get(Document, existing.id)
-                payload = await _doc_to_source(session, doc, all_notebooks)
                 payload["deduplicated"] = True
                 return payload
 
-    # Persist file outside request lifecycle, on the volume the worker shares.
     # basename: a client-supplied "../x" must not escape the staging dir.
-    filename = os.path.basename(filename) or "upload"
-    # The document id is minted here so the file can be staged under it:
-    # <staging>/<doc id>/<filename>. The ingest scans <staging>, so the
-    # document's source_id becomes "<doc id>/<filename>" — unique per upload.
+    filename = _short_name(os.path.basename(filename) or "upload")
+    # The document id is minted here so that its source_id is unique per upload.
     # It used to be the bare filename: two users' "report.pdf" then shared a
     # source_id (one StructMem group) and a re-ingest of either purged both.
     doc_uuid = uuid.uuid4()
-    os.makedirs(settings.UPLOAD_STAGING_DIR, exist_ok=True)
-    persist_dir = tempfile.mkdtemp(prefix="upload_", dir=settings.UPLOAD_STAGING_DIR)
-    os.makedirs(os.path.join(persist_dir, str(doc_uuid)))
-    dest = os.path.join(persist_dir, str(doc_uuid), filename)
-    with open(dest, "wb") as f:
-        f.write(raw)
+    source_id = f"{doc_uuid}/{filename}"
+    dest = _stage_upload(raw, source_id)
 
     # Pre-create skeleton Document (status=pending, no segments). Pipeline's
     # postgres_store will detect it by source_id+hash and POPULATE in place
     # → frontend GET /sources sees this row immediately.
-    doc_title = os.path.splitext(filename)[0]
-    ext = os.path.splitext(filename)[1].lstrip(".") or "upload"
+    doc_title = (title or "").strip() or os.path.splitext(filename)[0]
+    ext = os.path.splitext(filename)[1].lstrip(".")
     async with AsyncSessionLocal() as session:
         # documents.project_id is NOT NULL — reuse / create default project
         # (pipeline's postgres_store does the same).
@@ -356,19 +459,18 @@ async def create_source(
             user_id=owner_uuid,
             title=doc_title,
             source_type=ext,
-            # = FolderConnector.source_id for <staging>/<doc id>/<filename>
-            source_id=f"{doc_uuid}/{filename}",
+            source_id=source_id,
             content_hash=content_hash,
             source_bytes_sha=bytes_sha,
             graph_synced=False,
             graph_status="pending",
         )
         session.add(skeleton)
-        await session.commit()
+        await session.flush()
+        linked = await link_to_notebooks(session, skeleton.id, all_notebooks)
         await session.refresh(skeleton)
-        await link_to_notebooks(session, skeleton.id, all_notebooks)
+        payload = await _doc_to_source(session, skeleton, linked)
         await session.commit()
-        payload = await _doc_to_source(session, skeleton, all_notebooks)
 
     # S6 — record activity event for the upload
     from src.agentrag.observability.activity import record_event as _record_event
@@ -392,38 +494,15 @@ async def create_source(
         try:
             originals_root = os.path.join(settings.ORIGINALS_DIR)
             os.makedirs(originals_root, exist_ok=True)
-            ext_safe = ("." + ext) if ext else ""
-            original_path = os.path.join(originals_root, f"{skeleton.id}{ext_safe}")
+            original_path = os.path.join(originals_root, f"{skeleton.id}.{ext}")
             with open(original_path, "wb") as fout:
                 fout.write(raw)
         except OSError:
             pass  # not fatal — download endpoint will 404 if missing
 
-    if not await _enqueue_upload_ingest(
-        dest, user_id, all_notebooks, content_hash, str(skeleton.id)
-    ):
-        background_tasks.add_task(
-            run_upload_ingest, dest, user_id, all_notebooks, content_hash,
-            skeleton_id=str(skeleton.id), semaphore=_user_upload_semaphore(user_id),
-        )
+    await _start_ingest(background_tasks, dest, user_id, all_notebooks, content_hash, str(skeleton.id))
     payload["status"] = "processing"
     return payload
-
-
-@router.post("/json")
-async def create_source_json(request: Request, body: dict):
-    """Create source from JSON body (text content)."""
-    return await create_source(
-        request,
-        file=None,
-        type="text",
-        notebooks=body.get("notebooks", []),
-        notebook_id=body.get("notebook_id"),
-        title=body.get("title", "note"),
-        url=None,
-        content=body.get("content", ""),
-        async_processing=False,
-    )
 
 
 _MIME_BY_EXT = {
@@ -449,17 +528,17 @@ async def download_source(source_id: str, request: Request):
         doc = await session.get(Document, _parse_source_id(source_id))
         if not doc:
             raise HTTPException(404, "Source not found")
-        ext = (doc.source_type or "").lower().lstrip(".")
-        ext_safe = f".{ext}" if ext else ""
-        path = os.path.join(settings.ORIGINALS_DIR, f"{doc.id}{ext_safe}")
-        if not os.path.isfile(path):
+        path = _original_path(doc)
+        if path is None:
             raise HTTPException(404, "Original file not available")
+        suffix = Path(path).suffix
+        ext = suffix.lower().lstrip(".")
         mime = _MIME_BY_EXT.get(ext, "application/octet-stream")
         # PDFs / images / text → inline. Office formats → attachment so the
         # browser triggers download instead of showing binary blob.
         inline_types = {"pdf", "md", "txt", "csv", "jpg", "jpeg", "png", "webp", "gif"}
         disposition = "inline" if ext in inline_types else "attachment"
-        filename_for_download = f"{doc.title or 'source'}{ext_safe}"
+        filename_for_download = f"{doc.title}{suffix}"
         # RFC 5987: non-ASCII filenames must be percent-encoded with charset.
         # HTTP headers are latin-1; raw Vietnamese chars crash starlette.
         from urllib.parse import quote as _q
@@ -498,16 +577,25 @@ async def get_source(source_id: str):
 
 
 @router.put("/{source_id}")
-async def update_source(source_id: str, body: dict):
+async def update_source(source_id: str, body: SourceUpdate):
     async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, _parse_source_id(source_id))
+        doc = await session.get(Document, _parse_source_id(source_id), with_for_update=CHANGES)
         if not doc:
             raise HTTPException(404, "Source not found")
-        if "title" in body:
-            doc.title = body["title"]
-        await session.commit()
+        title = (body.title or "").strip()
+        if title:
+            try:
+                await rename_document(session, doc, title)
+            except Exception:
+                logger.exception("rename of %s did not reach the search index", doc.id)
+                raise HTTPException(
+                    503, "The search index did not take the new name. The source keeps its old one; try again."
+                ) from None
+        await session.flush()
         await session.refresh(doc)
-        return await _doc_to_source(session, doc)
+        payload = await _doc_to_source(session, doc)
+        await session.commit()
+        return payload
 
 
 @router.delete("/{source_id}")
@@ -518,7 +606,10 @@ async def delete_source(source_id: str):
         doc_id = _parse_source_id(source_id)
     except ValueError:
         raise HTTPException(404, "Source not found") from None
-    result = await document_service.delete_document(doc_id)
+    try:
+        result = await document_service.delete_document(doc_id)
+    except document_service.SearchIndexDown:
+        raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
     if result is None:
         raise HTTPException(404, "Source not found")
     return {"message": "Source deleted", "purged": result["purged"]}
@@ -536,6 +627,7 @@ async def source_status(source_id: str):
             status=_STATUS_MAP.get(doc.graph_status, "processing"),
             embedded=seg_count > 0,
             embedded_chunks=seg_count,
+            message=doc.graph_last_error or "",
         ).model_dump()
 
 
@@ -545,70 +637,78 @@ async def progress_stream(request: Request):
 
     Each `event: progress` carries `{source_id, stage}`; the frontend refreshes
     its source list on receipt so status chips update live (no polling lag).
+
+    Without Redis it answers 503, so that the browser asks less and less often.
+    A stream that breaks after its headers also breaks other requests which
+    the web app's proxy sends over the same connections.
     """
     identity = getattr(request.state, "auth_identity", None)
     user_id = identity.user_id if identity else "anonymous"
-    from src.agentrag.common.progress import channel_for
+    if not settings.REDIS_URL:
+        raise HTTPException(503, "Live updates are off (REDIS_URL is empty)")
+    from redis.asyncio import Redis
+    from redis.exceptions import RedisError
 
-    channel = channel_for(user_id)
+    from src.agentrag.common.progress import channel_for
+    from src.agentrag.common.redis_options import REDIS_OPTIONS
+
+    client = Redis.from_url(settings.REDIS_URL, **REDIS_OPTIONS)
+    ps = client.pubsub()
+    try:
+        await ps.subscribe(channel_for(user_id))
+    except (RedisError, OSError) as exc:
+        await client.aclose()
+        raise HTTPException(503, "Live updates are unavailable") from exc
 
     async def gen():
-        if not settings.REDIS_URL:
-            yield ": progress-disabled\n\n"
-            return
-        from redis.asyncio import Redis
-
-        client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-        ps = client.pubsub()
-        await ps.subscribe(channel)
         try:
             yield ": connected\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
+            while not await request.is_disconnected():
                 msg = await ps.get_message(ignore_subscribe_messages=True, timeout=15.0)
                 if msg and msg.get("type") == "message":
                     yield f"event: progress\ndata: {msg['data']}\n\n"
                 else:
                     yield ": hb\n\n"  # heartbeat keeps the connection alive
+        except (RedisError, OSError) as exc:
+            logger.warning("live updates: lost Redis: %s", exc)
         finally:
             try:
-                await ps.unsubscribe(channel)
+                await ps.unsubscribe(channel_for(user_id))
                 await ps.aclose()
             except Exception:  # noqa: BLE001
                 pass
             await client.aclose()
 
-    return StreamingResponse(
-        gen(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    return stream_response(gen())
 
 
 @router.post("/{source_id}/retry")
-async def retry_source(source_id: str):
-    return await get_source(source_id)
-
-
-@router.get("/{source_id}/insights")
-async def list_source_insights(source_id: str):
-    """Return insights cached on Document.extra_metadata (set by transformations)."""
+async def retry_source(source_id: str, background_tasks: BackgroundTasks):
+    """Ingest a failed upload again from its stored original. Keeps its id."""
     async with AsyncSessionLocal() as session:
-        doc = await session.get(Document, _parse_source_id(source_id))
+        # Of two quick clicks the second waits here, and then finds nothing to retry.
+        doc = await session.get(Document, _parse_source_id(source_id), with_for_update=CHANGES)
         if not doc:
-            return []
-    return []  # actual insight storage handled by adapter.routers.insights
-
-
-@router.post("/{source_id}/insights")
-async def trigger_insight(source_id: str, body: dict, request: Request):
-    """Async-create an insight (summary/key-points/etc) via transformation."""
-    from src.agentrag.adapter.routers.insights import run_transformation
-
-    transformation = body.get("transformation") or body.get("type") or "summary"
-    return await run_transformation(source_id, transformation, request)
+            raise HTTPException(404, "Source not found")
+        if doc.graph_status != "failed":
+            return await _doc_to_source(session, doc)
+        original = _original_path(doc)
+        if original is None:
+            raise HTTPException(
+                409, "The original file is no longer stored. Delete this source and upload the file again."
+            )
+        doc.graph_status, doc.graph_last_error = "pending", None
+        await session.flush()
+        await session.refresh(doc)
+        payload = await _doc_to_source(session, doc)
+        await session.commit()
+    await _start_ingest(
+        background_tasks,
+        _stage_upload(Path(original).read_bytes(), doc.source_id),
+        str(doc.user_id or "anonymous"),
+        [],
+        doc.content_hash,
+        str(doc.id),
+        retry_of=doc.source_id,
+    )
+    return payload

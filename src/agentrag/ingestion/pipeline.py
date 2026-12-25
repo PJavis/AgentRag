@@ -1,12 +1,14 @@
-# src/pam/ingestion/pipeline.py
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
 import time
 from typing import Any, Literal
+import uuid
 
+import elasticsearch
 from sqlalchemy import select, update
 
 from src.agentrag.database.models import Document
@@ -16,18 +18,30 @@ from src.agentrag.config import settings
 from .connectors.folder import FolderConnector
 from .parsers.markitdown_parser import MarkItDownParser
 from .parsers.excel_parser import ExcelParser
+from .parsers.text_file import read_text
 from .parsers.pdf_parser import PDFParser
 from .parsers.image_parser import ImageParser
 from .chunkers.hybrid_chunker import HybridChunker
 from .embedders.factory import build_embedding_provider
+from .ingest_lock import ingest_lock
 from .stores.postgres_store import PostgresStore
 from .stores.elasticsearch_store import ElasticsearchStore
 from src.agentrag.graph.structmem_service import StructMemService
 
 logger = logging.getLogger(__name__)
 from src.agentrag.graph.structmem_sync import index_structmem_views
-from src.agentrag.graph.graph_jobs import GraphIngestJob
-from src.agentrag.worker.pool import get_pool
+from src.agentrag.services.document_service import (
+    PurgeRef,
+    SearchIndexDown,
+    current_title,
+    groups_of_others,
+    known_titles,
+    purge_document_artifacts,
+    purge_failed,
+    purge_if_deleted,
+    titles_of_others,
+)
+from src.agentrag.worker.pool import enqueue_once, get_pool, is_waiting
 
 # Định dạng parse qua PyMuPDF (page-aware, trả về page_data cho image extraction)
 _PYMUPDF_SOURCE_TYPES = {"pdf"}
@@ -46,13 +60,16 @@ def build_chunk_metadata(source_type: str, document_title: str) -> dict:
         meta["pdf_preserve_tables"] = bool(settings.PDF_PRESERVE_TABLES)
     return meta
 # Định dạng parse qua MarkItDown (Word, PPTX, HTML)
-_MARKITDOWN_SOURCE_TYPES = {"word"}
+_MARKITDOWN_SOURCE_TYPES = {"word", "slides", "html", "epub"}
 # Định dạng Excel/CSV
 _EXCEL_SOURCE_TYPES = {"excel", "csv"}
 # Standalone image files — described via Vision LLM
 _IMAGE_SOURCE_TYPES = {"image"}
 # Audio formats — Whisper transcription
 _AUDIO_SOURCE_TYPES = {"audio"}
+# The embedding server or the search index cannot be reached, or refuses. That is not the
+# fault of the file: the next ones would be read, scans by a model that costs money, and fail too.
+_SERVER_AWAY = (ConnectionError, elasticsearch.ConnectionError, SearchIndexDown)
 
 
 def _embed_input_for_chunk(chunk: dict[str, Any]) -> str:
@@ -75,19 +92,36 @@ async def _build_and_index_raptor(
     summary_nodes = await builder.build(leaf_chunks, document_title)
     if not summary_nodes:
         return 0
-    await es_store.index_segments(summary_nodes, document_title, document_id=document_id)
+    title = await current_title(document_id, document_title)
+    await es_store.index_segments(summary_nodes, title, document_id=document_id)
     return len(summary_nodes)
 
 
-async def _source_id_shared(session: Any, source_id: str, document_id: Any) -> bool:
-    """Another document with this source_id shares its StructMem group (legacy
-    uploads used the bare filename): its memory must survive this re-ingest."""
-    row = await session.execute(
-        select(Document.id)
-        .where(Document.source_id == source_id, Document.id != document_id)
-        .limit(1)
-    )
-    return row.first() is not None
+def _passages(chunks: list[dict[str, Any]], source_type: str) -> list[dict[str, Any]]:
+    """The chunks that search may find. One under 80 characters, often a bare heading, is only
+    noise as a hit of its own, so it goes in front of the next one. It used to be dropped, and
+    a slide or a section like "Chống chỉ định: eGFR < 30" was nowhere.
+
+    A PDF still drops them: its text has no headings, so they are scraps of a page, and the
+    corpus of docs/eval was cut that way.
+    """
+    if source_type in _PYMUPDF_SOURCE_TYPES:
+        return [chunk for chunk in chunks if len(chunk["content"].strip()) >= 80]
+
+    def with_text(chunk: dict[str, Any], *parts: str) -> dict[str, Any]:
+        text = "\n\n".join(parts)
+        return {**chunk, "content": text, "content_hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+    kept: list[dict[str, Any]] = []
+    short: list[str] = []
+    for chunk in chunks:
+        short.append(chunk["content"].strip())
+        if len("\n\n".join(short)) >= 80:
+            kept.append(with_text(chunk, *short))
+            short = []
+    if short and kept:
+        kept[-1] = with_text(kept[-1], kept[-1]["content"], *short)
+    return kept
 
 
 def _contextualize_skip_reason(source_type: str, n_chunks: int) -> str | None:
@@ -126,16 +160,21 @@ async def _mark_ingest_progress(source_id: str, done: int, total: int) -> None:
         logger.debug("ingest progress update failed for %s", source_id, exc_info=True)
 
 
-async def _title_shared(session: Any, title: str, document_id: Any) -> bool:
-    """Does another document carry this title? Then title-keyed ES data (legacy
-    segments without a document_id) is partly that document's and must not be
-    purged with this one."""
-    row = await session.execute(
-        select(Document.id)
-        .where(Document.title == title, Document.id != document_id)
+async def _kept_title(session: Any, doc: dict[str, Any]) -> str | None:
+    """The name this document already has: given at upload, or by a rename. A
+    file only knows its file name. Rows are preferred as in PostgresStore."""
+    rows = await session.execute(
+        select(Document.title)
+        .where(Document.source_id == doc["source_id"])
+        .order_by(
+            Document.user_id.is_(None).desc(),
+            Document.graph_status.in_(("pending", "parsing")).desc(),
+            (Document.content_hash == doc["content_hash"]).desc(),
+            Document.created_at,
+        )
         .limit(1)
     )
-    return row.first() is not None
+    return rows.scalar()
 
 
 async def _indexed_duplicate_of(source_bytes_sha: str | None, source_id: str) -> str | None:
@@ -177,6 +216,41 @@ async def _indexed_duplicate_of(source_bytes_sha: str | None, source_id: str) ->
     return str(found) if found else None
 
 
+def _vision_job_id(document_id: Any, content_hash: str) -> str:
+    """One per version of a document: a second job would store every description twice."""
+    return f"vision_extract:{document_id}:{content_hash}"
+
+
+async def _pictures_waiting(document_id: Any, content_hash: str) -> bool:
+    try:
+        return await is_waiting(get_pool(), _vision_job_id(document_id, content_hash))
+    except Exception:  # noqa: BLE001 — no queue, so nothing waits in it
+        logger.warning("could not ask for the vision job of %s", document_id, exc_info=True)
+        return False
+
+
+async def _report_failure(report: dict[str, Any], reason: str) -> None:
+    """Say why, in the report and on the document if the file came that far."""
+    report["status"], report["skip_reason"] = "failed", reason
+    if "document_id" not in report:
+        return
+    if await purge_if_deleted(report["document_id"], report["title"], report["source_id"]):
+        report["status"] = "deleted"
+        return
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Document)
+            .where(Document.id == report["document_id"])
+            .values(
+                graph_synced=False,
+                graph_status="failed",
+                graph_last_error=reason[:8000],
+                graph_failed_chunks=report.get("graph_chunks", 0),
+            )
+        )
+        await session.commit()
+
+
 async def ingest_folder(
     folder_path: str,
     graph_ingest_mode: Literal["sync", "async"] | None = None,
@@ -184,6 +258,7 @@ async def ingest_folder(
     only: set[str] | None = None,
     defer_enrichment: bool = False,
     skip_content_duplicates: bool = True,
+    document_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Ingest thư mục: hỗ trợ .md, .pdf, .docx, .xlsx, .xls, .csv
@@ -197,6 +272,9 @@ async def ingest_folder(
         stored as <uuid>.pdf, so re-ingesting data/originals turned 35 files
         into 122 documents (2026-09-07). Uploads pass False: their dedupe is
         UPLOAD_DEDUPE_BY_HASH (owner-scoped), before the skeleton.
+    document_id: the row that an upload created for its one file. That row is
+        filled, never a new one: if it is gone, somebody deleted the source, and
+        the report says "deleted".
     """
     mode = graph_ingest_mode or settings.STRUCTMEM_INGEST_MODE
     defer_mode = defer_enrichment and mode == "async"
@@ -245,18 +323,16 @@ async def ingest_folder(
     if mode == "sync":
         structmem_service = StructMemService()
 
-    ingested_count = 0
-    doc_reports: list[dict[str, Any]] = []
-    totals_ms: dict[str, float] = {}
-
-    async with AsyncSessionLocal() as session:
-        for doc in documents:
+    async def ingest_file(doc: dict[str, Any], report: dict[str, Any]) -> None:
+        """Read, store and index one file. `report` is filled on the way: when this
+        raises, it tells how far the file came."""
+        if "error" in doc:
+            raise doc["error"]
+        async with AsyncSessionLocal() as session:
+            doc["title"] = report["title"] = await _kept_title(session, doc) or doc["title"]
             file_path = doc["file_path"]
-            report: dict[str, Any] = {
-                "source_id": doc["source_id"],
-                "title": doc["title"],
-            }
             timings: dict[str, float] = {}
+            report["timings_ms"] = timings
             _pdf_images: list[dict] = []
 
             if skip_content_duplicates:
@@ -267,10 +343,23 @@ async def ingest_folder(
                     report["document_id"] = dup_of
                     logger.info("ingest: %r has the same content as document %s; skipped",
                                 doc["source_id"], dup_of)
-                    doc_reports.append(report)
-                    continue
+                    return
+
+            unchanged = await pg_store.unchanged_document(
+                session, doc, _pictures_waiting, uuid.UUID(document_id) if document_id else None)
+            await session.rollback()  # reading the file can take an hour: not inside a transaction
+            if unchanged:
+                report["status"] = "skipped"
+                report["document_id"] = str(unchanged)
+                report["skip_reason"] = (
+                    "This file is indexed already. New chunk, context or embedding settings "
+                    "reach it only after you delete the document and ingest it again."
+                )
+                return
 
             # ── Parse theo source_type ─────────────────────────────────────
+            # In a thread. That can take minutes, in which the worker renews its sign of life
+            # and the api answers others.
             source_type = doc.get("source_type", "markdown")
             await _mark_ingest_progress(doc["source_id"], 0, 0)
             t0 = time.perf_counter()
@@ -279,9 +368,8 @@ async def ingest_folder(
                 if image_parser is None:
                     report["status"] = "skipped"
                     report["skip_reason"] = "VISION_PROVIDER not configured"
-                    doc_reports.append(report)
-                    continue
-                parse_result = await image_parser.parse(file_path, doc["title"])
+                    return
+                parse_result = await image_parser.parse(file_path, doc["source_id"])
                 content = parse_result["parsed_content"]
                 report["pages"] = 1
                 # Inject image URL into metadata so it survives chunking → ES
@@ -289,19 +377,25 @@ async def ingest_folder(
                 doc["_image_path"] = parse_result.get("image_path", "")
 
             elif source_type in _PYMUPDF_SOURCE_TYPES:
-                parse_result = pdf_parser.parse(file_path)
+                try:
+                    parse_result = await asyncio.to_thread(pdf_parser.parse, file_path)
+                    if image_parser is not None:
+                        _pdf_images = await asyncio.to_thread(
+                            pdf_parser.extract_images, file_path, doc["source_id"])
+                except asyncio.CancelledError:
+                    pdf_parser.stop()
+                    raise
                 content = parse_result["parsed_content"]
                 report["pages"] = parse_result.get("pages", 1)
-                if image_parser is not None:
-                    _pdf_images = pdf_parser.extract_images(file_path, doc["title"])
 
             elif source_type in _MARKITDOWN_SOURCE_TYPES:
-                parse_result = markitdown_parser.parse(file_path)
+                parse_result = await asyncio.to_thread(markitdown_parser.parse, file_path)
                 content = parse_result["parsed_content"]
                 report["pages"] = parse_result.get("pages", 1)
 
             elif source_type in _EXCEL_SOURCE_TYPES:
-                parse_result = excel_parser.parse(file_path, mode=settings.EXCEL_INGEST_MODE)
+                parse_result = await asyncio.to_thread(
+                    excel_parser.parse, file_path, mode=settings.EXCEL_INGEST_MODE)
                 content = parse_result["parsed_content"]
                 report["sheets"] = parse_result.get("sheets", [])
                 report["total_rows"] = parse_result.get("total_rows", 0)
@@ -309,7 +403,7 @@ async def ingest_folder(
             elif source_type in _AUDIO_SOURCE_TYPES:
                 from .parsers.audio_parser import AudioParser
                 audio_parser = AudioParser()
-                parse_result = audio_parser.parse(file_path, doc["title"])
+                parse_result = await asyncio.to_thread(audio_parser.parse, file_path, doc["title"])
                 content = parse_result["content"]
                 _md = parse_result.get("metadata", {}) or {}
                 report["audio_duration_s"] = _md.get("duration_s")
@@ -318,7 +412,7 @@ async def ingest_folder(
 
             else:
                 # markdown — đọc trực tiếp
-                content = Path(file_path).read_text(encoding="utf-8")
+                content = read_text(file_path)
 
             timings["parse_ms"] = (time.perf_counter() - t0) * 1000
             # ──────────────────────────────────────────────────────────────
@@ -327,9 +421,7 @@ async def ingest_folder(
             chunks_search = search_chunker.chunk(
                 content, metadata=build_chunk_metadata(source_type, doc["title"])
             )
-            # Bỏ các chunk chỉ có heading hoặc quá ngắn để tránh nhiễu retrieval.
-            # Threshold 80 chars loại bỏ "## API", "## Overview" nhưng giữ lại nội dung thực.
-            chunks_search = [c for c in chunks_search if len(c["content"].strip()) >= 80]
+            chunks_search = _passages(chunks_search, source_type)
             timings["chunk_search_ms"] = (time.perf_counter() - t0) * 1000
 
             # Enrich standalone image chunks with segment_type + image metadata
@@ -390,6 +482,15 @@ async def ingest_folder(
                     ]
                 report["pdf_images"] = len(_pdf_images)
 
+            if not chunks_search and not _pending_vision_records:
+                # Saving it would replace what is indexed with nothing and call it done.
+                report["status"] = "skipped"
+                report["skip_reason"] = (
+                    "No readable text was found: nothing in this file is at least 80 characters long. "
+                    "A scan needs OCR."
+                )
+                return
+
             t0 = time.perf_counter()
             chunks_graph = graph_chunker.chunk(
                 content, metadata={"document_title": doc["title"]}
@@ -447,44 +548,49 @@ async def ingest_folder(
                 c["embedding"] = emb
             timings["embed_ms"] = (time.perf_counter() - t0) * 1000
 
+            # Before the save: the passages it replaces know what the document was first called.
+            titles = await known_titles(
+                session, Document.id == uuid.UUID(document_id) if document_id else Document.source_id == doc["source_id"]
+            )
+            merged_ids: list[str] = []
             doc_id, status = await pg_store.save_document_and_segments(
-                session, doc, chunks_search
+                session, doc, chunks_search, merged_ids=merged_ids,
+                document_id=uuid.UUID(document_id) if document_id else None,
             )
             report["document_id"] = str(doc_id)
+            if status == "replaced":
+                # The same path is a new version. It can also be the file of another folder.
+                logger.info("%s replaced the older file of that name", doc["source_id"])
+                report["replaced"], status = True, "ingested"
             report["status"] = status
 
             if status == "skipped":
-                report["timings_ms"] = timings
-                for k, v in timings.items():
-                    totals_ms[k] = totals_ms.get(k, 0.0) + v
-                doc_reports.append(report)
-                continue
+                return
 
-            if status != "retry":
+            if status not in ("retry", "deleted"):
                 t0 = time.perf_counter()
+                doc["title"] = await current_title(doc_id, doc["title"])
                 # index_segments assigns a fresh uuid4 _id per chunk, so it
                 # APPENDS — re-ingesting a document leaves its previous chunks in
                 # place and retrieval then serves both generations at once. Purge
                 # the document's ES docs first so a re-ingest replaces rather
                 # than accumulates.
-                try:
-                    await es_store.delete_document(
-                        doc["title"],
-                        document_id=str(doc_id),
-                        group_id=(
-                            None
-                            if await _source_id_shared(session, doc["source_id"], doc_id)
-                            else StructMemService.normalize_group_id(doc["source_id"])
-                        ),
-                        title_shared=await _title_shared(session, doc["title"], doc_id),
-                    )
-                except Exception:
-                    logger.exception(
-                        "ES purge before re-index failed for %r", doc["title"]
-                    )
+                titles.add(doc["title"])
+                group_id = StructMemService.normalize_group_id(doc["source_id"])
+                purged = await es_store.delete_document(
+                    titles - await titles_of_others(session, titles, doc_id),
+                    document_id=str(doc_id),
+                    group_id=None if await groups_of_others(session, {group_id}, doc_id) else group_id,
+                    stop_at_error=True,
+                )
+                if purge_failed(purged):
+                    raise SearchIndexDown("The search index does not answer. Try again in a moment.")
+                if merged_ids:
+                    await purge_document_artifacts([PurgeRef(merged_id, None) for merged_id in merged_ids])
                 await es_store.index_segments(
                     chunks_search, doc["title"], document_id=str(doc_id)
                 )
+                report["segments_indexed"] = len(chunks_search)
                 timings["elasticsearch_ms"] = (time.perf_counter() - t0) * 1000
                 if want_raptor and defer:
                     report["raptor"] = "deferred"
@@ -502,7 +608,12 @@ async def ingest_folder(
             else:
                 timings["elasticsearch_ms"] = 0.0
 
-            skip_graph = (
+            # Deleted while it was read or indexed. The reading also left pictures.
+            if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+                report["status"] = "deleted"
+                return
+
+            skip_graph = not settings.STRUCTMEM_ENABLED or (
                 settings.STRUCTMEM_SKIP_SPREADSHEETS and source_type in _EXCEL_SOURCE_TYPES
             )
             try:
@@ -546,7 +657,12 @@ async def ingest_folder(
                         structmem_results=structmem_results,
                         document_title=doc["title"],
                         group_id=group_id,
+                        document_id=doc_id,
+                        content_hash=doc["content_hash"],
                     )
+                    if await purge_if_deleted(doc_id, doc["title"], doc["source_id"]):
+                        report["status"] = "deleted"
+                        return
                     timings["structmem_ms"] = (time.perf_counter() - t0) * 1000
                     await session.execute(
                         update(Document)
@@ -616,6 +732,7 @@ async def ingest_folder(
                         source_id=doc["source_id"],
                         title=doc["title"],
                         parsed_cache_path=parsed_cache_path,
+                        content_hash=doc["content_hash"],
                     )
 
                 if defer and status != "retry" and (want_contextualize or want_raptor):
@@ -660,39 +777,47 @@ async def ingest_folder(
 
                 # Queue vision describe job nếu async + có pending images
                 if _pending_vision_records:
-                    await get_pool().enqueue_job(
-                        "vision_extract",
+                    queued = await enqueue_once(
+                        get_pool(), "vision_extract", _vision_job_id(doc_id, doc["content_hash"]),
                         document_id=str(doc_id),
                         title=doc["title"],
                         image_records=_pending_vision_records,
+                        content_hash=doc["content_hash"],
                     )
-                    report["vision_status"] = "queued"
+                    report["vision_status"] = "queued" if queued else "already_queued"
                     report["pdf_images_pending"] = len(_pending_vision_records)
-            except Exception as e:
-                await session.execute(
-                    update(Document)
-                    .where(Document.id == doc_id)
-                    .values(
-                        graph_synced=False,
-                        graph_status="failed",
-                        graph_last_error=str(e)[:8000],
-                        graph_failed_chunks=len(chunks_graph),
-                    )
-                )
-                await session.commit()
+            except Exception:
                 report["graph_status"] = "failed"
-                report["graph_error"] = str(e)
-                report["timings_ms"] = timings
-                for k, v in timings.items():
-                    totals_ms[k] = totals_ms.get(k, 0.0) + v
-                doc_reports.append(report)
-                continue
+                report["graph_chunks"] = len(chunks_graph)
+                raise
 
-            ingested_count += 1
-            report["timings_ms"] = timings
-            for k, v in timings.items():
-                totals_ms[k] = totals_ms.get(k, 0.0) + v
-            doc_reports.append(report)
+    doc_reports: list[dict[str, Any]] = []
+    stopped_by: str | None = None
+    for doc in documents:
+        report = {"source_id": doc["source_id"], "title": doc["title"]}
+        doc_reports.append(report)
+        if stopped_by:
+            report["status"], report["skip_reason"] = "failed", f"Not read: {stopped_by}"
+            continue
+        # Until the document has the last status of this run. Another ingest of the same
+        # file waits here, and then finds it unchanged.
+        async with ingest_lock(doc["source_id"]):
+            try:
+                await ingest_file(doc, report)
+            except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
+                logger.exception("ingest of %r failed", doc["source_id"])
+                # Readers see it: with the name of the file, not with its place on the server.
+                reason = str(exc).replace(doc["file_path"], Path(doc["file_path"]).name)
+                await _report_failure(report, reason or type(exc).__name__)
+                if isinstance(exc, _SERVER_AWAY):
+                    stopped_by = report["skip_reason"]
+
+    statuses = [report["status"] for report in doc_reports]
+    failed = statuses.count("failed")
+    totals_ms: dict[str, float] = {}
+    for report in doc_reports:
+        for k, v in report.get("timings_ms", {}).items():
+            totals_ms[k] = totals_ms.get(k, 0.0) + v
 
     # A new corpus generation now exists — publish it so anything caching an
     # answer derived from the old one stops matching. Best-effort: a failure
@@ -706,9 +831,12 @@ async def ingest_folder(
         logger.exception("corpus version bump failed")
 
     return {
-        "status": "success",
-        "ingested": ingested_count,
+        "status": "success" if not failed else "partial" if failed < len(statuses) else "failed",
+        "ingested": statuses.count("ingested"),
+        "failed": failed,
         "total": len(documents),
+        "left_out": connector.left_out,
+        "stopped_by": stopped_by,
         "corpus_version": corpus_version,
         "graph_ingest_mode": mode,
         "chunking": {

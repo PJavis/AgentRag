@@ -9,12 +9,6 @@ trigram fuzzy). Mục đích: tag chunk khi ingest (`SectionTagger`) và phục 
 taxonomy tĩnh cho UI/router. Đây là một **vocabulary store thuần** — không gọi
 LLM, không phụ thuộc vào `ServiceContainer`.
 
-## Plane
-**Execution Plane / Infrastructure.** Stateless IO worker: `TermResolver` mở
-session Postgres riêng cho mỗi call và đọc bảng `ontology_terms`. Không chứa
-prompt hay branching logic (Reasoning Plane). Quyết định "dùng tag nào để route"
-nằm ở `orchestration/domain_router.py` và `retrieval/federated.py`, không ở đây.
-
 ## Key files
 | File | Responsibility |
 |------|----------------|
@@ -24,8 +18,7 @@ nằm ở `orchestration/domain_router.py` và `retrieval/federated.py`, không 
 | `__init__.py` | Docstring-only; không export gì. |
 
 ## Public interface
-Import trực tiếp (không qua `ServiceContainer`, không có Protocol trong
-`services/protocols.py`):
+Import trực tiếp:
 
 ```python
 from src.agentrag.ontology.resolver import TermResolver
@@ -82,7 +75,7 @@ Postgres (`AsyncSessionLocal`, bảng `ontology_terms`).
 
 `_FUZZY_THRESHOLD = 0.45` là **hằng số hard-coded** trong `resolver.py`, không
 phải env flag. `DOMAIN_ROUTER_CONFIDENCE_THRESHOLD` / `DOMAIN_ROUTER_TOP_K` thuộc
-về router/federated retrieval, không đọc trong package `ontology/`.
+về router, không đọc trong package `ontology/`.
 
 ## Gotchas
 - **Resolver tự mở session, không nhận session injection.** Chữ ký
@@ -99,10 +92,7 @@ về router/federated retrieval, không đọc trong package `ontology/`.
   migration `2026051501`) **không** tăng tốc query này. Chỉ
   `ix_ontology_canonical_trgm` (GIN `gin_trgm_ops` trên `canonical_norm`, từ
   migration `2026051502`) phục vụ bước fuzzy.
-- **`expand_query` hiện chưa có caller nội bộ.** Trùng tên với
-  `KnowledgeService.expand_query(query, intent)` ở `services/knowledge_service.py`
-  và `services/reasoning_knowledge.py:expand_query(query, intent)` — đó là hàm
-  KHÁC (chữ ký khác, intent-based), không liên quan tới ontology. Đừng nhầm.
+- **`expand_query` hiện chưa có caller nội bộ.**
 - **Fuzzy cần extension `pg_trgm`.** Thiếu extension → `func.similarity` lỗi ở
   runtime. Bật qua migration `2026051502_enable_pg_trgm.py`.
 - **`source` không có giá trị mặc định ở DB** (`nullable=False`, không default);
@@ -111,8 +101,7 @@ về router/federated retrieval, không đọc trong package `ontology/`.
 
 ## Adjacent (ngoài package này)
 - `ingestion/section_tagger.py` — `SectionTagger` (caller chính của resolver).
-- `retrieval/federated.py` — `FederatedRetriever` + `system_override` /
-  `specialty_override`; route bằng `orchestration/domain_router.py:DomainRouter`.
+- `orchestration/domain_router.py` — `DomainRouter` đoán lĩnh vực của câu hỏi.
 - `retrieval/context.py` — ContextVars `set_domain_filter` / `get_domain_filter`
   (và `set_document_scope` / `get_document_scope`) propagate override per-turn.
 - `adapter/routers/ontology.py` — `GET /ontology/systems`, `/ontology/specialties`
@@ -124,5 +113,5 @@ về router/federated retrieval, không đọc trong package `ontology/`.
 - Migrations: `2026051501_add_ontology_terms.py`, `2026051502_enable_pg_trgm.py`.
 
 > Lưu ý: package `ontology/` **không** bị đụng tới bởi đợt RAG-enhancement
-> 2026-06 (Contextual Retrieval, RAPTOR, CRAG, adaptive routing, semantic cache).
+> 2026-06 (Contextual Retrieval, RAPTOR, CRAG).
 > Không có flag mới hay code path mới ở đây.

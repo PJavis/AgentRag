@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { AppShell } from '@/components/layout/AppShell'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { DefaultPromptEditor } from './components/DefaultPromptEditor'
 import { TransformationsList } from './components/TransformationsList'
 import { TransformationPlayground } from './components/TransformationPlayground'
 import { useTransformations } from '@/lib/hooks/use-transformations'
@@ -58,7 +57,6 @@ export default function TransformationsPage() {
           </div>
           
           <TabsContent value="transformations" className="space-y-6">
-            <DefaultPromptEditor />
             <TransformationsList 
               transformations={transformations} 
               isLoading={isLoading}

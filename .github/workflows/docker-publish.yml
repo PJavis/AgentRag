@@ -1,6 +1,6 @@
 name: docker-publish
 
-# Build/push the api + frontend images. Two design goals beyond "it builds":
+# Build/push the api + frontend images. Three design goals beyond "it builds":
 #
 # 1. Docs-only PRs must NOT trigger the ~9GB CUDA api build. A `changes` job
 #    (dorny/paths-filter) decides per-image whether a PR touched real build
@@ -14,6 +14,9 @@ name: docker-publish
 #    SINGLE `build-gate` check. A skipped image build reports success through
 #    the gate; a real build FAILURE fails the gate. A per-image required check
 #    would hang "pending" on any PR that legitimately skips that image.
+#
+# 3. `make docker-deploy` pulls :latest, so nothing is pushed before the tests
+#    pass. On a PR nothing is pushed at all, and ci.yml runs by itself.
 
 on:
   push:
@@ -26,6 +29,10 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
   # Which images did this PR actually touch? Only meaningful for pull_request;
   # push/tag events build both unconditionally (see job `if`s below), so this
   # filter step is skipped for them to sidestep base-ref edge cases on tags.
@@ -60,9 +67,9 @@ jobs:
               - '.github/workflows/docker-publish.yml'
 
   api:
-    needs: changes
-    # Build on any push/tag; on PR only when api build inputs changed.
-    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.api == 'true' }}
+    needs: [changes, tests]
+    # Push/tag: once the tests passed. PR: only when api build inputs changed.
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (github.event_name == 'pull_request' && needs.changes.outputs.api == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -106,6 +113,11 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
+          # In the startup log: which commit is this container running?
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            BUILD_ID=${{ github.run_id }}
+            BUILT_AT=${{ github.event.head_commit.timestamp }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -113,8 +125,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=agentrag-api
 
   frontend:
-    needs: changes
-    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
+    needs: [changes, tests]
+    if: ${{ !cancelled() && (needs.tests.result == 'success' || (github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -154,17 +166,18 @@ jobs:
   # Single required status check. Runs whenever the build jobs finished (or were
   # skipped) but not on cancel. Fails only if a build that DID run failed.
   build-gate:
-    needs: [api, frontend]
+    needs: [tests, api, frontend]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Aggregate build results
         run: |
+          tests='${{ needs.tests.result }}'
           api='${{ needs.api.result }}'
           fe='${{ needs.frontend.result }}'
-          echo "api=$api frontend=$fe"
-          if [ "$api" = "failure" ] || [ "$fe" = "failure" ]; then
-            echo "::error::a required image build failed"
+          echo "tests=$tests api=$api frontend=$fe"
+          if [ "$tests" = "failure" ] || [ "$api" = "failure" ] || [ "$fe" = "failure" ]; then
+            echo "::error::the tests or a required image build failed"
             exit 1
           fi
-          echo "all required image builds passed or were skipped"
+          echo "tests and required image builds passed or were skipped"

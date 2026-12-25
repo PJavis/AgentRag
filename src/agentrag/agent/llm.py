@@ -10,6 +10,10 @@ from src.agentrag.common.langfuse_client import make_async_openai
 from src.agentrag.config import settings
 from src.agentrag.observability.cost import record_llm_call
 
+#: How a provider says that it stopped in the middle: the token limit, its content
+#: filter, and DeepSeek when it is overloaded. The connection ends normally then.
+_CUT_OFF = ("length", "content_filter", "insufficient_system_resource")
+
 
 def _is_model_missing(exc: Exception) -> bool:
     """Detect 'model not found' across Ollama / OpenAI / vLLM error shapes."""
@@ -22,8 +26,9 @@ def _is_model_missing(exc: Exception) -> bool:
 def _loads_lenient(text: str | None) -> dict[str, Any] | None:
     """Best-effort parse of a JSON object from noisy LLM output. Handles leading
     prose, markdown code fences, and — the dominant gemini-2.5-flash-lite failure
-    — a valid object followed by trailing text (json.loads 'Extra data'). Returns
-    the first JSON object found, or None when none can be recovered."""
+    — a valid object followed by trailing text (json.loads 'Extra data'), and line
+    breaks that are not escaped inside a string (strict=False). Returns the first
+    JSON object found, or None when none can be recovered."""
     if not text:
         return None
     s = text.strip()
@@ -40,7 +45,7 @@ def _loads_lenient(text: str | None) -> dict[str, Any] | None:
     s = s[idx:]
     # 1) raw_decode parses the first JSON value and ignores trailing data.
     try:
-        obj, _end = json.JSONDecoder().raw_decode(s)
+        obj, _end = json.JSONDecoder(strict=False).raw_decode(s)
         if isinstance(obj, dict):
             return obj
     except json.JSONDecodeError:
@@ -66,10 +71,24 @@ def _loads_lenient(text: str | None) -> dict[str, Any] | None:
             depth -= 1
             if depth == 0:
                 try:
-                    obj = json.loads(s[: i + 1])
+                    obj = json.loads(s[: i + 1], strict=False)
                     return obj if isinstance(obj, dict) else None
                 except json.JSONDecodeError:
                     return None
+    return None
+
+
+def provider_of_model(model: str) -> str | None:
+    """The cloud provider that a model name stands for. None: the one of AGENT_PROVIDER."""
+    name = model.lower()
+    if name.startswith(("gemini-", "gemma-")):
+        return "gemini"
+    if name.startswith(("gpt-", "o1", "o3")):
+        return "openai"
+    if name.startswith("deepseek"):
+        return "deepseek"
+    if name.startswith("claude"):
+        return "anthropic"
     return None
 
 
@@ -84,16 +103,7 @@ class AgentLLM:
         # in LLM_TASK_MODEL_MAP can target a different backend than the
         # global AGENT_PROVIDER.
         if provider_override is None and model_override:
-            mlow = model_override.lower()
-            if mlow.startswith("gemini-") or mlow.startswith("gemma-"):
-                provider_override = "gemini"
-            elif mlow.startswith("gpt-") or mlow.startswith("o1") or mlow.startswith("o3"):
-                provider_override = "openai"
-            elif mlow.startswith("deepseek"):
-                provider_override = "deepseek"
-            elif mlow.startswith("claude"):
-                provider_override = "anthropic"
-            # else: stay on default provider (Ollama / whatever AGENT_PROVIDER set)
+            provider_override = provider_of_model(model_override)
         if provider_override:
             self.model, self.base_url, self.api_key = self._resolve_backend_for(
                 provider_override, model_override
@@ -112,10 +122,11 @@ class AgentLLM:
         # fallback for the rest of the process. Avoids re-hitting the 404.
         self._fallback_engaged = False
 
-    def _resolve_backend_for(self, provider: str, model: str | None) -> tuple[str, str | None, str]:
+    @staticmethod
+    def _resolve_backend_for(provider: str, model: str | None) -> tuple[str, str | None, str]:
         """Resolve backend for an arbitrary provider (used by per-task routing
         to mix providers — e.g. local Ollama for orchestration + Gemini for
-        the final answer)."""
+        the final answer). ValueError when its key is missing."""
         if provider == "gemini":
             if not settings.GEMINI_API_KEY:
                 raise ValueError("GEMINI_API_KEY required for Gemini-routed task")
@@ -157,6 +168,18 @@ class AgentLLM:
                 settings.HF_TOKEN,
             )
         raise ValueError(f"Unknown provider: {provider}")
+
+    def _is_deepseek(self) -> bool:
+        return "api.deepseek.com" in (self.base_url or "")
+
+    def _provider_options(self, task: str) -> dict[str, Any]:
+        """Request fields outside the OpenAI schema, for the provider that knows them."""
+        if self.base_url and "11434" in self.base_url:
+            return {"extra_body": {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}}
+        no_thinking = {t.strip() for t in settings.DEEPSEEK_NO_THINKING_TASKS.split(",")}
+        if self._is_deepseek() and task in no_thinking:
+            return {"extra_body": {"thinking": {"type": "disabled"}}}
+        return {}
 
     async def _create(self, **kwargs):
         """Wrap client.chat.completions.create with model-missing fallback."""
@@ -205,8 +228,7 @@ class AgentLLM:
                 {"role": "user", "content": content},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or "{}"
@@ -254,8 +276,7 @@ class AgentLLM:
         )
         # Ollama-only: force a larger context window. Gemini/OpenAI ignore or
         # reject extra options, so only pass when targeting an Ollama base URL.
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or "{}"
@@ -301,8 +322,7 @@ class AgentLLM:
                 {"role": "user", "content": user_prompt},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
         response = await self._create(**kwargs)
         latency_ms = (time.perf_counter() - started) * 1000
         raw = response.choices[0].message.content or ""
@@ -319,9 +339,19 @@ class AgentLLM:
         system_prompt: str,
         user_prompt: str,
         task: str = "stream",
+        image_urls: list[str] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream raw text tokens từ LLM (không ép JSON)."""
+        """Stream the answer text as the model writes it, without its reasoning.
+        Raises at the end when the provider cut the answer off."""
+        from src.agentrag.common.thinking import drop_thinking
+
         started = time.perf_counter()
+        user_content: Any = user_prompt
+        if image_urls:
+            user_content = [
+                {"type": "text", "text": user_prompt},
+                *({"type": "image_url", "image_url": {"url": url}} for url in image_urls),
+            ]
         kwargs: dict[str, Any] = dict(
             model=self.model,
             temperature=self.temperature,
@@ -329,23 +359,44 @@ class AgentLLM:
             stream=True,
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": user_content},
             ],
         )
-        if self.base_url and "11434" in self.base_url:
-            kwargs["extra_body"] = {"options": {"num_ctx": settings.LLM_OLLAMA_NUM_CTX}}
+        kwargs.update(self._provider_options(task))
+        if self.base_url is None or self._is_deepseek():
+            # OpenAI and DeepSeek then end the stream with the token counts.
+            kwargs["stream_options"] = {"include_usage": True}
         stream = await self._create(**kwargs)
         buf: list[str] = []
-        async for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
-            if delta:
-                buf.append(delta)
-                yield delta
+        usage: Any = None
+        ended: str | None = None
+
+        async def deltas() -> AsyncIterator[str]:
+            nonlocal usage, ended
+            async for chunk in stream:
+                usage = getattr(chunk, "usage", None) or usage
+                if not chunk.choices:
+                    continue
+                ended = getattr(chunk.choices[0], "finish_reason", None) or ended
+                if delta := chunk.choices[0].delta.content:
+                    buf.append(delta)
+                    yield delta
+
+        try:
+            async for text in drop_thinking(deltas()):
+                yield text
+        finally:
+            # Someone who leaves mid-answer must not keep the model writing.
+            close = getattr(stream, "close", None)
+            if close is not None:
+                await close()
         latency_ms = (time.perf_counter() - started) * 1000
         record_llm_call(
             task=task, model=self.model, latency_ms=latency_ms,
-            in_text=system_prompt + user_prompt, out_text="".join(buf),
+            in_text=system_prompt + user_prompt, out_text="".join(buf), usage=usage,
         )
+        if ended in _CUT_OFF:
+            raise RuntimeError(f"The model ended the answer early ({ended}).")
 
     def _resolve_backend(self) -> tuple[str, str | None, str]:
         provider = settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER

@@ -1,4 +1,7 @@
 .env
+# Backups that `make use-preset` writes: they hold the same keys.
+.env.*
+!.env.example
 *.pyc
 .cache
 .run/
@@ -22,3 +25,9 @@ models/agentrag-rerank-*/
 # Local-dev compose override (see docker-compose.override.yml.example).
 # Must never be committed: it is auto-merged into bare `docker compose` runs.
 docker-compose.override.yml
+
+# Built by `uv sync` / `pip install -e`
+*.egg-info/
+
+# database dumps
+*.sql

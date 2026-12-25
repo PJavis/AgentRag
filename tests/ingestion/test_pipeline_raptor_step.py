@@ -1,14 +1,29 @@
 import asyncio
+
+import pytest
+
+from src.agentrag.ingestion import pipeline
 from src.agentrag.ingestion.pipeline import _build_and_index_raptor
+
+
+@pytest.fixture(autouse=True)
+def renamed(monkeypatch):
+    """Somebody renames the document while the summaries are written."""
+    async def _current_title(_document_id, _otherwise):
+        return "New name"
+
+    monkeypatch.setattr(pipeline, "current_title", _current_title)
 
 
 class _Store:
     def __init__(self):
         self.indexed = None
+        self.title = None
         self.document_id = None
 
     async def index_segments(self, chunks, title, document_id=None):  # noqa: ANN001
         self.indexed = chunks
+        self.title = title
         self.document_id = document_id
 
 
@@ -25,6 +40,7 @@ def test_indexes_summary_nodes_when_builder_returns_them():
     assert store.indexed and store.indexed[0]["segment_type"] == "raptor_summary"
     # Summaries are scoped like their leaves: by the document's id.
     assert store.document_id == "D1"
+    assert store.title == "New name"
 
 
 def test_no_index_when_builder_returns_empty():

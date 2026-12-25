@@ -2,17 +2,30 @@ from __future__ import annotations
 
 import json
 import re
-import time
-from typing import Any, AsyncIterator
+import unicodedata
+from collections.abc import Collection, Iterable
+from typing import Any
 
 _VI_RE = re.compile(
     r"[àáảãạăắặằẳẵâấầẩẫậèéẻẽẹêếềệểễìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵđ]",
     re.IGNORECASE,
 )
 
-# Chit-chat / small-talk patterns (Vietnamese + English). Matched as substrings
-# on lowercased message. Short messages with these tokens skip retrieval and
-# get a quick warm reply from the cheap model.
+
+def _any_of(phrases: Iterable[str]) -> re.Pattern[str]:
+    """Matches these phrases, the longest first, where they stand as whole words."""
+    longest_first = sorted(phrases, key=len, reverse=True)
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, longest_first))})(?!\w)")
+
+
+def _nothing_but(text: str, phrases: re.Pattern[str], words: Collection[str]) -> bool:
+    """One of the phrases at least, and besides them only these words."""
+    rest, found = phrases.subn(" ", unicodedata.normalize("NFC", text or "").lower())
+    return found > 0 and all(word in words for word in re.findall(r"[^\W_]+", rest))
+
+
+# Greetings and thanks (Vietnamese + English). A message that holds nothing else but the
+# words below skips retrieval and gets a quick warm reply from the cheap model.
 _CHITCHAT_TOKENS = (
     "hi", "hello", "hey", "yo", "sup",
     "chào", "xin chào", "alo",
@@ -23,35 +36,23 @@ _CHITCHAT_TOKENS = (
     "you there", "still there", "wassup",
     "ok thanks", "ok cool", "got it", "đã hiểu",
 )
+_CHITCHAT = _any_of(_CHITCHAT_TOKENS)
+_CHITCHAT_WORDS = frozenset(
+    """
+    bạn em anh chị cô thầy bác sĩ mọi người các cả nhà trợ lý bot ai mình tôi tớ cậu ơi ạ à nhé nha
+    nhá vâng dạ ừ ok oke okay rồi rất nhiều lắm quá thật và vì đã của này trên có ở đó không là một lần
+    nữa buổi sáng trưa chiều tối ngày mới hôm nay giúp đỡ câu trả lời hay tốt tuyệt vời hữu ích dễ hiểu
+    hẹn gặp lại
+    a again all and answer are day evening everyone for friend good great help helpful is it lot me
+    morning much my night so that the there to today u very you your
+    """.split()
+)
 
 
 def _is_chitchat(question: str) -> bool:
-    """Heuristic — short message containing a greeting/thanks token and no
-    obvious request-for-info signal. Conservative; LLM still answers when
-    in doubt by running full pipeline.
-    """
-    if not question:
-        return False
-    q = question.strip().lower()
-    if len(q) > 60:
-        return False
-    # Strong information-request signals → not chitchat.
-    if any(c in q for c in ("?", "tại sao", "vì sao", "what", "why", "how do",
-                            "explain", "tóm tắt", "summarize", "list", "compare",
-                            "khi nào", "ở đâu", "what is", "là gì", "định nghĩa",
-                            "ví dụ", "example")):
-        return False
-    # Whole-word match — short tokens ("hi", "yo", "ok") must not substring-match
-    # inside Vietnamese words ("hi" in "hiếm", "khi"; "yo" in ...). Multi-word
-    # tokens ("xin chào", "how are you") are still matched as phrases.
-    words = set(re.findall(r"[^\W_]+", q, re.UNICODE))
-    for tok in _CHITCHAT_TOKENS:
-        if " " in tok:
-            if tok in q:
-                return True
-        elif tok in words:
-            return True
-    return False
+    """A greeting or thanks and nothing else. With a question next to it, or in "ty thể", it is
+    a question: its answer has to come from the documents."""
+    return _nothing_but(question, _CHITCHAT, _CHITCHAT_WORDS)
 
 
 def _lang_instruction(question: str) -> str:
@@ -113,21 +114,49 @@ def _in_gray_band(packed_context: list[dict[str, Any]] | None, floor: float, mar
     return floor <= best < floor + margin
 
 
-def _should_drop_abstention_citations(answer: str, packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
-    """A clean abstention over thin context should cite nothing — drop the
-    distractor citations so the refusal is clean. Mirrors the abstain trigger in
-    `_answer_system_prompt`: fires on thin context OR (when the gate is enabled) a
-    gray-band abstention — otherwise a gray-band refusal keeps distractor citations."""
-    if not settings.ANSWER_ABSTAIN_ON_THIN_CONTEXT or not _has_uncertainty(answer or ""):
+def _low_relevance(packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
+    """Nothing retrieved looks relevant: thin context, or a gray-band best score
+    when ANSWERABILITY_GATE_ENABLED. Always False with abstaining switched off."""
+    if not settings.ANSWER_ABSTAIN_ON_THIN_CONTEXT:
         return False
-    thin = _is_thin_context(packed_context, floor)
-    gray = (settings.ANSWERABILITY_GATE_ENABLED
-            and _in_gray_band(packed_context, floor, settings.ANSWERABILITY_GRAY_MARGIN_PROB))
-    return thin or gray
+    return _is_thin_context(packed_context, floor) or (
+        settings.ANSWERABILITY_GATE_ENABLED
+        and _in_gray_band(packed_context, floor, settings.ANSWERABILITY_GRAY_MARGIN_PROB)
+    )
+
+
+# Added to the answer prompt when _low_relevance. It asks the model to check
+# instead of ordering a refusal: "summarise this document" also scores low
+# against every passage, and is answerable.
+LOW_RELEVANCE_RULE = (
+    "LOW RELEVANCE: search rated every context passage as probably unrelated to this question. "
+    "First check whether a passage really contains the answer. If none does, the whole answer is "
+    "ONE sentence saying that the documents have no information on this topic, with no citations "
+    "and no highlights. Do NOT answer from your own medical or background knowledge, even if you "
+    "are certain, and do NOT guess. "
+)
 
 
 # Same shape the UI links ([n] not followed by "(", i.e. not a markdown link).
 _CITATION_MARKER_RE = re.compile(r"[ \t]*\[\d{1,3}\](?!\()")
+# Up to a full stop or the end of the line. Markers written after the full stop
+# belong to the sentence before them.
+_SENTENCE_RE = re.compile(rf"""[^\n]+?(?:[.!?…][*_)"”]*(?:{_CITATION_MARKER_RE.pattern})*(?=\s|$)|$)""", re.MULTILINE)
+
+
+def _should_drop_abstention_citations(answer: str, packed_context: list[dict[str, Any]] | None, floor: float) -> bool:
+    """A clean abstention over thin context should cite nothing — drop the
+    distractor citations so the refusal is clean. Same trigger as the
+    LOW_RELEVANCE_RULE that asked for it. An answer that states something with a
+    source and only adds what is missing is not a refusal: it keeps them."""
+    return (
+        _has_uncertainty(answer or "")
+        and _low_relevance(packed_context, floor)
+        and not any(
+            _CITATION_MARKER_RE.search(sentence) and not _has_uncertainty(sentence)
+            for sentence in _SENTENCE_RE.findall(answer)
+        )
+    )
 
 
 def _strip_citation_markers(answer: str) -> str:
@@ -142,6 +171,9 @@ def _strip_citation_markers(answer: str) -> str:
 _EMPTY_CONTEXT_REFUSAL_VI = (
     "Tài liệu hiện có không có thông tin để trả lời câu hỏi này."
 )
+BUSY_MESSAGE = "Hệ thống đang bận, vui lòng thử lại sau giây lát."
+NO_ANSWER_MESSAGE = "Chưa tạo được câu trả lời, vui lòng thử lại."
+
 _EMPTY_CONTEXT_REFUSAL_EN = (
     "The available documents contain no information to answer this question."
 )
@@ -189,12 +221,76 @@ def _is_verbose_followup(question: str) -> bool:
     )
 
 
+# "Chi tiết hơn", "cho ví dụ": what to do with the last answer, but not what it is about.
+# "Tóm tắt tài liệu" is about the document.
+_FOLLOW_UP = _any_of([
+    *_VERBOSE_TOKENS,
+    *(token for token in _SUMMARY_TOKENS if "tài liệu" not in token),
+    "giải thích", "ví dụ", "ngắn gọn", "ngắn hơn", "đơn giản", "dễ hiểu", "điểm chính", "ý chính",
+    "explain", "example", "examples", "shorter", "simpler",
+])
+_FOLLOW_UP_WORDS = _CHITCHAT_WORDS.union(
+    *(token.split() for token in _CHITCHAT_TOKENS),
+    """
+    viết nói làm cho hãy xin vui lòng ơn với thể được hơn thêm chút cách đi về phần đoạn mục ý điểm nội
+    dung chưa còn vẫn đây kia những liệt kê cụ minh hoạ họa dưới dạng gạch đầu dòng thành theo bằng ra
+    vừa nêu
+    about above an as bullet can could give i in into last more of on one please points previous
+    simple simply this us with would
+    """.split(),
+)
+
+# What points at the answer above. "Trên" is also a place in the body ("chi trên", "phần trên của
+# dạ dày") and "on" ("thuốc trên thận"): only these words are followed by it, and only the end of
+# the phrase or one of the second list comes after it.
+_POINTS_ABOVE = re.compile(
+    r"""(?<!\w)(?:
+        (?:nội\ dung|câu\ trả\ lời|thông\ tin|giải\ thích|phần|mục|đoạn|ý|điều|điểm|vấn\ đề|câu|bảng|danh\ sách
+          |trường\ hợp|bệnh|thuốc|triệu\ chứng)\s+
+        (?:vừa\s+(?:rồi|nêu|nói)
+          |(?:(?:ở|bên|phía)\s+)?trên(?=\s*(?:[^\w\s]|$)
+            |\s+(?:một\ cách|dưới\ dạng|cho|giúp|thành|theo|với|và|là|có|được|thì|hơn|khi|ở|không|để|nhé|ạ|đi)(?!\w)))
+        |the\ above|your\ answer|(?:above|previous|last)\ (?:answer|explanation|text|points?)
+        |(?:answer|explanation|text|points?)\ above
+    )(?!\w)""",
+    re.VERBOSE,
+)
+
+
+def _asks_for_more(question: str) -> bool:
+    return _nothing_but(question, _FOLLOW_UP, _FOLLOW_UP_WORDS)
+
+
+def question_in_full(question: str, chat_history: list[dict[str, Any]] | None) -> str:
+    """The question as it was typed. When it goes on from the answer above it ("chi tiết hơn", "so
+    sánh nội dung trên với metformin"), what it goes on from stands in front of it, or the search
+    would not know the subject. That is the last question with a subject of its own and what
+    follow-ups have added to it since."""
+
+    def goes_on(text: str) -> bool:
+        return bool(_POINTS_ABOVE.search(unicodedata.normalize("NFC", text).lower()))
+
+    if _is_chitchat(question) or not (_asks_for_more(question) or goes_on(question)):
+        return question
+    before: list[str] = []
+    for message in reversed(chat_history or []):
+        earlier = (message.get("content") or "").strip()
+        if message.get("role") != "user" or not earlier or earlier == question.strip():
+            continue
+        if _is_chitchat(earlier) or _asks_for_more(earlier):
+            continue
+        before.insert(0, earlier)
+        if not goes_on(earlier):
+            break
+    return "\n".join([*before, question])
+
+
 # Shared Markdown formatting rules. Both the semantic _answer prompt and the
 # structured AnswerSynthesizer use this so every assistant turn renders with
 # bold highlights / blockquote warnings / GFM tables / LaTeX formulas in the
 # ReactMarkdown frontend (remark-gfm + remark-math + rehype-katex).
 MARKDOWN_FORMAT_RULES = (
-    "FORMAT: `answer` field is Markdown. Required: "
+    "Required: "
     "**bold** key terms (drug names, doses, lab values, diagnoses, percentages); "
     "bullet lists `- ` for parallel facts; `### Heading` between sections; "
     "GFM tables `| a | b |` for comparisons; LaTeX `$...$` or `$$...$$` for formulas "
@@ -230,86 +326,9 @@ from src.agentrag.agent.context import _lost_in_middle_reorder
 from src.agentrag.config import settings
 
 
-def _answer_system_prompt(
-    question: str, verbose: bool, packed_context: list[dict[str, Any]] | None
-) -> str:
-    """Shared answer-prompt builder for the streaming chat (and reusable elsewhere).
-
-    Encodes: grounding, inline [n] citations keyed to each context item's
-    'source', length/format (detailed → H2 headings + numbered lists), and a
-    multi-document COMPARE mode (table + relations) when the packed context spans
-    ≥2 documents.
-    """
-    thin = _is_thin_context(packed_context, settings.RETRIEVAL_RELEVANCE_MIN_PROB)
-    gray = (settings.ANSWERABILITY_GATE_ENABLED
-            and _in_gray_band(packed_context, settings.RETRIEVAL_RELEVANCE_MIN_PROB,
-                              settings.ANSWERABILITY_GRAY_MARGIN_PROB))
-    if settings.ANSWER_ABSTAIN_ON_THIN_CONTEXT and (thin or gray):
-        return (
-            f"{_lang_instruction(question)} "
-            "The retrieved context does NOT contain information that answers the question. "
-            "You MUST refuse: reply in ONE sentence that the document/corpus has no information "
-            "on this topic. This rule overrides everything else. "
-            "Do NOT answer from your own medical/background knowledge even if you are certain of "
-            "the answer. Do NOT guess, do NOT hedge, do NOT cite any source. Do NOT return JSON."
-        )
-    docs = {(c.get("document_title") or "").strip() for c in (packed_context or [])}
-    docs.discard("")
-    multi_doc = len(docs) >= 2
-
-    if verbose:
-        length = (
-            "LENGTH: thorough and detailed — produce a COMPLETE multi-section summary of the "
-            "document, not a brief overview. Start each section with a Markdown H2 heading on "
-            "its own line (e.g. `## Định nghĩa`), body below. Use NUMBERED lists (`1.` `2.` `3.`) "
-            "for classifications, causes, steps and ranked items; bullets only for non-sequential "
-            "parallel facts. Aim for 4+ sections covering EVERY relevant part — do not stop at the "
-            "first section. Begin the response immediately with the first `##` section heading — no "
-            "preamble, no meta-commentary, and do not ask a clarifying question. The request is "
-            "clear: write the full detailed summary of the document content now. "
-        )
-    else:
-        length = (
-            "LENGTH: concise — answer directly; 1–3 sentences for a lookup, a short structured "
-            "reply for an explanation. "
-        )
-
-    if multi_doc:
-        multidoc = (
-            "MULTI-DOCUMENT COMPARE MODE: the context spans multiple documents (each item has a "
-            "'document_title'). (1) Produce a GFM comparison table — one row per topic/part, one "
-            "column per document (column header = the document_title), each cell = that document's "
-            "content on that part (use '—' when a document doesn't cover it). (2) Then a "
-            "`## Mối liên hệ giữa các tài liệu` section stating where the documents agree, differ, "
-            "complement each other, or leave gaps. Attribute every fact to its source document. "
-        )
-    else:
-        multidoc = "Name the source document for key facts; focus on the document(s) relevant to the question. "
-
-    return (
-        f"{_lang_instruction(question)} "
-        "You are a knowledgeable research companion — warm, direct, intellectually honest. "
-        "PRIMARY RULE: factual claims must come ONLY from the provided context; do NOT invent "
-        "facts, pages, or quotations. ANTI-SYCOPHANCY: if the user is contradicted by the context, "
-        "push back and cite the contradicting passage. UNCERTAINTY: if context is thin or absent, "
-        "say so plainly instead of guessing. "
-        "INLINE CITATIONS: every context item has a numeric 'source' field; append the supporting "
-        "source number(s) in square brackets immediately after each factual sentence — e.g. "
-        "'Hà Nội là thủ đô [1].' Cite ONLY the source(s) that support the claim; never invent numbers. "
-        f"{length}{multidoc}{MARKDOWN_FORMAT_RULES} {ANTI_INJECTION_RULE}"
-        "CONVERSATIONAL: greetings / small talk → reply briefly without retrieval and no citations. "
-        "Do NOT return JSON. "
-        + (
-            ""
-            if verbose
-            else "If the question is too vague to answer usefully, ask ONE focused "
-            "clarifying question (don't both answer and ask)."
-        )
-    )
 from src.agentrag.services import (
     ContextAssemblyService,
     KnowledgeService,
-    LLMGateway,
     SecurityService,
 )
 
@@ -425,6 +444,119 @@ def _find_answer_field(obj: Any, max_depth: int = 6) -> str | None:
     return None
 
 
+_JSON_OUTPUT = (
+    "OUTPUT SCHEMA (strict): {\"answer\": \"<markdown string>\", "
+    "\"citations\": [{\"document_title\": str, \"section_path\": str, "
+    "\"position\": int, \"content_hash\": str}], "
+    "\"highlights\": [\"sentence1\", \"sentence2\", ...]} . "
+    "The top-level keys MUST be exactly \"answer\", \"citations\", \"highlights\". "
+    "Do NOT name the top-level key after a tool, search method, or topic. "
+    "Do NOT output \"summary\", \"search_results\", \"search_hybrid_kg\", \"response\", \"output\". "
+    "Each citation must include document_title, section_path, position, content_hash. "
+    "highlights: array of 3-5 strings — the most important facts or takeaways from the answer, "
+    "each a complete self-contained sentence. "
+    "FORMAT: `answer` field is Markdown. "
+)
+_MARKDOWN_OUTPUT = (
+    "OUTPUT: write the answer itself, as Markdown. No JSON, no code fence around the answer, "
+    "no list of sources at the end. "
+    "FORMAT: Markdown. "
+)
+
+
+def answer_prompt(
+    question: str,
+    packed_context: list[dict[str, Any]] | None,
+    *,
+    verbose: bool,
+    as_json: bool,
+) -> str:
+    """System prompt of the answer step: one set of rules, two output formats.
+    JSON for the LangGraph flow, plain Markdown for the pipeline that streams it."""
+    if as_json:
+        output = _JSON_OUTPUT
+        clarify = "set answer to ONE focused clarifying question, citations to [], and highlights to []"
+        cite = 'In the "answer" markdown, append'
+    else:
+        output = _MARKDOWN_OUTPUT
+        clarify = "reply with ONE focused clarifying question"
+        cite = "Append"
+    length_directive = (
+        "LENGTH: thorough, multi-paragraph. STRUCTURE (required): start each "
+        "section with a Markdown H2 heading on its own line (e.g. `## Định nghĩa`), "
+        "then the body below it. For medical/overview topics use these sections "
+        "when relevant: Tổng quan, Định nghĩa, Phân loại, Nguyên nhân, Chẩn đoán, "
+        "Điều trị, Tiên lượng. Use NUMBERED lists (`1.` `2.` `3.`) for "
+        "classifications, causes, steps and ranked items; bullets only for "
+        "non-sequential parallel facts. Bold key terms. "
+        "Open each section with a 1-2 sentence prose passage before any list, so the "
+        "answer reads as mixed prose + bullets, not bullets alone. "
+        if verbose
+        else
+        "LENGTH: concise — focus on the question. Still use **bold** and bullets when appropriate. "
+    )
+    return (
+        f"{_lang_instruction(question)} "
+        "Answer ONLY from the provided context. "
+        f"{ANTI_INJECTION_RULE}"
+        f"{LOW_RELEVANCE_RULE if _low_relevance(packed_context, settings.RETRIEVAL_RELEVANCE_MIN_PROB) else ''}"
+        f"{output}"
+        # Markdown formatting — frontend renders ReactMarkdown + GFM + KaTeX.
+        f"{MARKDOWN_FORMAT_RULES}"
+        f"{length_directive}"
+        "MULTI-DOCUMENT: each context item has a 'document_title'. Attribute facts to "
+        "their source document (name it). When several documents are relevant — comparison, "
+        "'summarize all', or multi-source questions — cover EACH relevant document in detail "
+        "and explicitly RELATE them: note where they agree, differ, or complement, per topic/part. "
+        "Only ignore documents genuinely unrelated to the question. "
+        "If the question is too vague to give a useful answer (e.g., which item, which document, or which aspect is missing), "
+        f"{clarify}. "
+        "Do not answer and ask at the same time. "
+        "If context is insufficient for a specific question, say so explicitly. "
+        "Answer in clear, natural sentences and avoid broken wording. "
+        "Only cite claims directly supported by the provided context. "
+        "INLINE CITATIONS: every context item has a numeric 'source' field. "
+        f"{cite} the supporting source number(s) in square brackets "
+        "immediately after each factual sentence or clause — e.g. 'Hà Nội là thủ đô [1].' "
+        "Cite ONLY the source(s) whose content directly supports that claim; never cite a "
+        "source that does not support it and never invent source numbers. Multiple supporting "
+        "sources → [1][2]. Conversational or clarifying replies need no citations. "
+        "Do NOT add examples, field names, or details not explicitly present in the context. "
+        # Image-segment context: treat vision LLM descriptions as primary
+        # evidence when no text segments are available (scanned PDFs).
+        "If the context contains segments with segment_type='image', the 'content' "
+        "field of each such segment is the vision-LLM transcription of a slide/figure "
+        "from the source PDF. Treat it as legitimate textual evidence and ground your "
+        "answer in it — do NOT say the document has no information just because the "
+        "evidence comes from image descriptions. Translate to Vietnamese when needed. "
+        "You MAY perform simple arithmetic (×, ÷, +, −) on numeric values explicitly stated in the context; "
+        "show the calculation briefly (e.g. '15 mg/kg × 20 kg = 300 mg')."
+    )
+
+
+def _wants_detail(question: str, verbosity: str | None) -> bool:
+    """The length picked in the UI wins; otherwise the words of the question decide."""
+    if verbosity in ("detailed", "concise"):
+        return verbosity == "detailed"
+    return _is_verbose_followup(question)
+
+
+def _context_images(packed_context: list[dict[str, Any]]) -> list[str]:
+    """Up to four image URLs from the context, so a vision-capable answer model
+    can read the pixels and not only the caption that search matched."""
+    urls: list[str] = []
+    for item in packed_context:
+        url = item.get("image_url")
+        if item.get("segment_type") != "image" or not url:
+            continue
+        # A path served by the API's /images mount needs the public base URL.
+        if url.startswith("/images/") and getattr(settings, "PUBLIC_BASE_URL", None):
+            url = settings.PUBLIC_BASE_URL.rstrip("/") + url
+        if url not in urls:
+            urls.append(url)
+    return urls[:4]
+
+
 class AgentService:
     def __init__(self):
         # S4: fetch execution-plane services through the container so that
@@ -440,158 +572,10 @@ class AgentService:
         if not settings.CHAT_STRUCTMEM_ENABLED or not conversation_id:
             return []
         try:
-            from src.agentrag.chat.structmem import ChatMemoryService
-            svc = ChatMemoryService()
-            return await svc.retrieve(conversation_id, question)
+            from src.agentrag.chat.structmem import chat_memory_service
+            return await chat_memory_service().retrieve(conversation_id, question)
         except Exception:
             return []
-
-    async def chat_stream(
-        self,
-        question: str,
-        document_title: str | None = None,
-        chat_history: list[dict[str, Any]] | None = None,
-        conversation_id: str | None = None,
-        model_override: str | None = None,
-        verbosity: str | None = None,
-    ) -> AsyncIterator[str]:
-        """
-        SSE generator. Yields chuỗi "data: <json>\\n\\n" theo Server-Sent Events format.
-
-        Event types:
-          status   — bước đang chạy (retrieval, thinking, ...)
-          token    — một token của câu trả lời
-          done     — payload cuối gồm citations, tool_trace, timings_ms
-          error    — lỗi
-        """
-        def _sse(event: str, data: Any) -> str:
-            return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-        try:
-            self.security.validate_chat_request(question=question, document_title=document_title)
-            memory_context = await self._retrieve_memory(conversation_id, question)
-
-            # ── Chit-chat fast-path ───────────────────────────────────────────
-            if _is_chitchat(question):
-                yield _sse("status", {"step": "chitchat"})
-                client = self.llm_gateway._resolve_client("classify")
-                async for token in client.stream_text(
-                    f"{_lang_instruction(question)} {_CHITCHAT_SYSTEM_PROMPT}",
-                    question,
-                    task="classify",
-                ):
-                    yield _sse("token", {"text": token})
-                yield _sse("done", {
-                    "citations": [],
-                    "reasoning_path": "chitchat",
-                    "tool_trace": [],
-                })
-                return
-
-            # ── Semantic retrieval ────────────────────────────────────────────
-            tool_trace: list[dict[str, Any]] = []
-            seen_calls: set[str] = set()
-
-            yield _sse("status", {"step": "retrieve"})
-            bootstrap_input, bootstrap_output = await self.knowledge.bootstrap_search(
-                query=question,
-                document_title=document_title,
-            )
-            bootstrap_output = self.security.filter_tool_results(
-                tool_output=bootstrap_output,
-                document_title=document_title,
-            )
-            tool_trace.append({
-                "tool_name": "search_hybrid_kg",
-                "tool_input": bootstrap_input,
-                "tool_output": bootstrap_output,
-            })
-            seen_calls.add(self.knowledge.fingerprint_call("search_hybrid_kg", bootstrap_input))
-
-            # Same budget as the graph: AGENT_MAX_STEPS - 2 decide→tool rounds
-            # after the bootstrap search (graph_service._decide_can_act).
-            for _ in range(max(settings.AGENT_MAX_STEPS - 2, 0)):
-                yield _sse("status", {"step": "decide"})
-                decision = await self._decide(question, document_title, tool_trace, chat_history, memory_context)
-                if decision.get("done"):
-                    break
-                tool_name = decision.get("tool_name") or "search_hybrid_kg"
-                tool_input = decision.get("tool_input") or {}
-                norm_name, norm_input = self.knowledge.normalize_tool_call(
-                    tool_name=tool_name, tool_input=tool_input,
-                    question=question, document_title=document_title,
-                )
-                fp = self.knowledge.fingerprint_call(norm_name, norm_input)
-                if fp in seen_calls:
-                    break
-                seen_calls.add(fp)
-                yield _sse("status", {"step": "tool", "tool": norm_name})
-                _, _, tool_output = await self.knowledge.execute_tool(
-                    tool_name=norm_name, tool_input=norm_input,
-                    question=question, document_title=document_title,
-                )
-                tool_output = self.security.filter_tool_results(
-                    tool_output=tool_output, document_title=document_title,
-                )
-                tool_trace.append({
-                    "tool_name": norm_name,
-                    "tool_input": norm_input,
-                    "tool_output": tool_output,
-                })
-
-            assembly = await self.context.assemble(question, [e["tool_output"] for e in tool_trace])
-
-            # ── Stream answer tokens ──────────────────────────────────────────
-            yield _sse("status", {"step": "answer"})
-            packed = assembly["packed_context"]
-            if verbosity == "detailed":
-                verbose = True
-            elif verbosity == "concise":
-                verbose = False
-            else:
-                verbose = _is_verbose_followup(question)
-            system_prompt = _answer_system_prompt(question, verbose, packed)
-            # Lost-in-middle reorder for the prompt copy only; returned context
-            # stays in relevance order so inline [n] maps to retrieval_context[n-1].
-            prompt_context = packed
-            if settings.AGENT_LOST_IN_MIDDLE_REORDER and len(packed) > 2:
-                prompt_context = _lost_in_middle_reorder(packed)
-            user_payload: dict[str, Any] = {
-                "question": question,
-                "chat_history": self.summarize_history(chat_history, limit=6),
-                "context": prompt_context,
-            }
-            if memory_context:
-                user_payload["conversation_memory"] = memory_context
-            user_prompt = _prompt_json(user_payload)
-
-            # UI model override (picker) wins for the answer step; else task routing.
-            if model_override:
-                from src.agentrag.agent.llm import AgentLLM
-                client = AgentLLM(model_override=model_override)
-            else:
-                client = self.llm_gateway._resolve_client("answer")
-            async for token in client.stream_text(system_prompt, user_prompt, task="answer"):
-                yield _sse("token", {"text": token})
-
-            packed = assembly["packed_context"]
-            # Cite by source number: inline [n] = packed_context position. Build
-            # the full ordered list (tagged `source` = n) so every [n] resolves,
-            # then attach source_id for deep-linking.
-            deduped_citations = self._build_packed_citations(packed)
-            await _attach_source_ids(deduped_citations)
-            yield _sse("done", {
-                "citations": deduped_citations,
-                "highlights": [],
-                "reasoning_path": "semantic",
-                "tool_trace": [
-                    {"tool_name": s["tool_name"], "tool_input": s["tool_input"]}
-                    for s in tool_trace
-                ],
-            })
-
-        except Exception as exc:
-            yield _sse("error", {"message": str(exc)})
 
     @staticmethod
     def summarize_history(
@@ -750,68 +734,6 @@ class AgentService:
                 return {"grounded": False, "reason": "uncertain_answer"}
         return {"grounded": True, "reason": "ok"}
 
-    def _ground_citations(
-        self,
-        citations: list[dict[str, Any]],
-        packed_context: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        # Build lookup: content_hash → full context item (for page + excerpt enrichment)
-        hash_to_ctx: dict[str, dict[str, Any]] = {
-            item["content_hash"]: item
-            for item in packed_context
-            if item.get("content_hash")
-        }
-        allowed = {
-            (
-                item.get("document_title"),
-                item.get("section_path"),
-                item.get("position"),
-                item.get("content_hash"),
-            )
-            for item in packed_context
-        }
-        grounded: list[dict[str, Any]] = []
-        for citation in citations:
-            key = (
-                citation.get("document_title"),
-                citation.get("section_path"),
-                citation.get("position"),
-                citation.get("content_hash"),
-            )
-            if key not in allowed:
-                continue
-            ctx = hash_to_ctx.get(citation.get("content_hash", ""), {})
-            seg_type = ctx.get("segment_type") or citation.get("segment_type") or "text"
-            mime = self._mime_for_segment(ctx, seg_type)
-            excerpt = (ctx.get("excerpt") or ctx.get("content") or "")[:300]
-            entry: dict[str, Any] = {
-                "document_title": citation.get("document_title"),
-                "document_id": citation.get("document_id") or ctx.get("document_id"),
-                "section_path": citation.get("section_path"),
-                "position": citation.get("position"),
-                "content_hash": citation.get("content_hash"),
-                "excerpt": excerpt,
-                "segment_type": seg_type,
-                "mime": mime,
-            }
-            # Page-aware fields (PDF only)
-            page = ctx.get("page") or ctx.get("page_start")
-            if page is not None:
-                entry["page"] = page
-                entry["page_label"] = f"p.{page}"
-            if ctx.get("page_start") is not None:
-                entry["page_start"] = ctx["page_start"]
-            if ctx.get("page_end") is not None:
-                entry["page_end"] = ctx["page_end"]
-            # Image segments — expose URL so the UI can render <img>
-            if seg_type == "image":
-                meta = ctx.get("metadata") or {}
-                img = meta.get("image_url") or meta.get("image_path") or ctx.get("image_url")
-                if img:
-                    entry["image_url"] = self._normalize_image_url(img)
-            grounded.append(entry)
-        return grounded
-
     @staticmethod
     def _mime_for_segment(ctx: dict[str, Any], seg_type: str) -> str | None:
         """Infer mime from document filename suffix; falls back by segment_type."""
@@ -885,100 +807,22 @@ class AgentService:
             return f"/api/{raw}"
         return raw
 
-    async def _answer(
+    def _answer_payload(
         self,
         question: str,
         packed_context: list[dict[str, Any]],
-        tool_trace: list[dict[str, Any]],
-        final_answer: dict[str, Any] | None,
         chat_history: list[dict[str, Any]] | None,
-        memory_context: list[dict[str, Any]] | None = None,
-        verbosity: str | None = None,
-    ) -> dict[str, Any]:
-        if final_answer and final_answer.get("answer"):
-            return {
-                "answer": final_answer["answer"],
-                "citations": final_answer.get("citations", []),
-                "highlights": final_answer.get("highlights", []),
-            }
-
-        # No context to ground on (e.g. the relevance-floor gate dropped every
-        # sub-floor candidate) → refuse deterministically WITHOUT calling the
-        # answer LLM, which would otherwise hallucinate from parametric memory.
-        deterministic = _empty_context_refusal(question, packed_context)
-        if deterministic is not None:
-            return deterministic
-
-        if verbosity == "detailed":
-            verbose = True
-        elif verbosity == "concise":
-            verbose = False
-        else:
-            verbose = _is_verbose_followup(question)
-        length_directive = (
-            "LENGTH: thorough, multi-paragraph. STRUCTURE (required): start each "
-            "section with a Markdown H2 heading on its own line (e.g. `## Định nghĩa`), "
-            "then the body below it. For medical/overview topics use these sections "
-            "when relevant: Tổng quan, Định nghĩa, Phân loại, Nguyên nhân, Chẩn đoán, "
-            "Điều trị, Tiên lượng. Use NUMBERED lists (`1.` `2.` `3.`) for "
-            "classifications, causes, steps and ranked items; bullets only for "
-            "non-sequential parallel facts. Bold key terms. "
-            "Open each section with a 1-2 sentence prose passage before any list, so the "
-            "answer reads as mixed prose + bullets, not bullets alone. "
-            if verbose
-            else
-            "LENGTH: concise — focus on the question. Still use **bold** and bullets when appropriate. "
-        )
-        system_prompt = (
-            f"{_lang_instruction(question)} "
-            "Answer ONLY from the provided context. "
-            f"{ANTI_INJECTION_RULE}"
-            "OUTPUT SCHEMA (strict): {\"answer\": \"<markdown string>\", "
-            "\"citations\": [{\"document_title\": str, \"section_path\": str, "
-            "\"position\": int, \"content_hash\": str}], "
-            "\"highlights\": [\"sentence1\", \"sentence2\", ...]} . "
-            "The top-level keys MUST be exactly \"answer\", \"citations\", \"highlights\". "
-            "Do NOT name the top-level key after a tool, search method, or topic. "
-            "Do NOT output \"summary\", \"search_results\", \"search_hybrid_kg\", \"response\", \"output\". "
-            "Each citation must include document_title, section_path, position, content_hash. "
-            "highlights: array of 3-5 strings — the most important facts or takeaways from the answer, "
-            "each a complete self-contained sentence. "
-            # Markdown formatting — frontend renders ReactMarkdown + GFM + KaTeX.
-            f"{MARKDOWN_FORMAT_RULES}"
-            f"{length_directive}"
-            "MULTI-DOCUMENT: each context item has a 'document_title'. Attribute facts to "
-            "their source document (name it). When several documents are relevant — comparison, "
-            "'summarize all', or multi-source questions — cover EACH relevant document in detail "
-            "and explicitly RELATE them: note where they agree, differ, or complement, per topic/part. "
-            "Only ignore documents genuinely unrelated to the question. "
-            "If the question is too vague to give a useful answer (e.g., which item, which document, or which aspect is missing), "
-            "set answer to ONE focused clarifying question, citations to [], and highlights to []. "
-            "Do not answer and ask at the same time. "
-            "If context is insufficient for a specific question, say so explicitly. "
-            "Answer in clear, natural sentences and avoid broken wording. "
-            "Only cite claims directly supported by the provided context. "
-            "INLINE CITATIONS: every context item has a numeric 'source' field. In the "
-            "\"answer\" markdown, append the supporting source number(s) in square brackets "
-            "immediately after each factual sentence or clause — e.g. 'Hà Nội là thủ đô [1].' "
-            "Cite ONLY the source(s) whose content directly supports that claim; never cite a "
-            "source that does not support it and never invent source numbers. Multiple supporting "
-            "sources → [1][2]. Conversational or clarifying replies need no citations. "
-            "Do NOT add examples, field names, or details not explicitly present in the context. "
-            # Image-segment context: treat vision LLM descriptions as primary
-            # evidence when no text segments are available (scanned PDFs).
-            "If the context contains segments with segment_type='image', the 'content' "
-            "field of each such segment is the vision-LLM transcription of a slide/figure "
-            "from the source PDF. Treat it as legitimate textual evidence and ground your "
-            "answer in it — do NOT say the document has no information just because the "
-            "evidence comes from image descriptions. Translate to Vietnamese when needed. "
-            "You MAY perform simple arithmetic (×, ÷, +, −) on numeric values explicitly stated in the context; "
-            "show the calculation briefly (e.g. '10 × 3000 = 30,000 gold')."
-        )
+        memory_context: list[dict[str, Any]] | None,
+        in_full: str | None = None,
+    ) -> str:
+        """User prompt of the answer step: question, history, context, memory.
+        `in_full`: a follow-up with its subject filled in, next to what was typed."""
         history_view = self.summarize_history(chat_history, limit=10)
-        # When verbose follow-up and ChatStructMem suppressed the slidng window,
-        # surface the last 2 turns trimmed to 1200 chars each so 7B models don't
+        # When ChatStructMem suppressed the sliding window, the last 2 messages still
+        # go along: the memory learns of an answer only when a job in the background is
+        # done, and never of a picture. Trimmed to 1200 chars each so 7B models don't
         # blow their context budget (was 4 turns × 4000 chars = 16k).
-        if verbose and not history_view and chat_history:
+        if not history_view and chat_history:
             history_view = [
                 {
                     "role": item.get("role"),
@@ -1000,27 +844,44 @@ class AgentService:
         }
         if memory_context:
             answer_payload["conversation_memory"] = memory_context
-        user_prompt = _prompt_json(answer_payload)
+        if in_full:
+            answer_payload["question_in_full"] = in_full
+        return _prompt_json(answer_payload)
+
+    async def _answer(
+        self,
+        question: str,
+        packed_context: list[dict[str, Any]],
+        tool_trace: list[dict[str, Any]],
+        final_answer: dict[str, Any] | None,
+        chat_history: list[dict[str, Any]] | None,
+        memory_context: list[dict[str, Any]] | None = None,
+        verbosity: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """`model`: the user's pick in the UI; None = normal task routing."""
+        if final_answer and final_answer.get("answer"):
+            return {
+                "answer": final_answer["answer"],
+                "citations": final_answer.get("citations", []),
+                "highlights": final_answer.get("highlights", []),
+            }
+
+        # No context to ground on (e.g. the relevance-floor gate dropped every
+        # sub-floor candidate) → refuse deterministically WITHOUT calling the
+        # answer LLM, which would otherwise hallucinate from parametric memory.
+        deterministic = _empty_context_refusal(question, packed_context)
+        if deterministic is not None:
+            return deterministic
+
+        verbose = _wants_detail(question, verbosity)
+        system_prompt = answer_prompt(question, packed_context, verbose=verbose, as_json=True)
+        user_prompt = self._answer_payload(question, packed_context, chat_history, memory_context)
+        picked = {"model": model} if model else {}
         # Debug: log payload sizes to diagnose summarization failures.
         import logging as _logging
         _ctx_log = _logging.getLogger(__name__)
-        # Collect image URLs from packed_context for multimodal grounding —
-        # so a vision-capable answer model (Gemini 2.5/3.5 Flash, GPT-4o) can
-        # read pixels, not just the vision-LLM caption that fed retrieval.
-        image_urls: list[str] = []
-        seen_urls: set[str] = set()
-        for c in packed_context:
-            if c.get("segment_type") == "image":
-                url = c.get("image_url")
-                if url and url not in seen_urls:
-                    # If url is a relative path served by FastAPI /images
-                    # static mount, prepend the public base URL when known.
-                    if url.startswith("/images/") and getattr(settings, "PUBLIC_BASE_URL", None):
-                        url = settings.PUBLIC_BASE_URL.rstrip("/") + url
-                    image_urls.append(url)
-                    seen_urls.add(url)
-                    if len(image_urls) >= 4:
-                        break  # cap to keep prompt budget reasonable
+        image_urls = _context_images(packed_context)
         _ctx_log.info(
             "_answer: question=%r packed_context_count=%d packed_chars=%d verbose=%s images=%d",
             question[:80], len(packed_context),
@@ -1041,12 +902,14 @@ class AgentService:
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     task="answer",
+                    **picked,
                 )
         else:
             answer, _latency_ms = await self.llm_gateway.json_response(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 task="answer",
+                **picked,
             )
         _ctx_log.info(
             "_answer: raw_answer_keys=%s answer_field_len=%d",
@@ -1074,8 +937,7 @@ class AgentService:
                     "highlights": answer.get("highlights") or [],
                 }
             else:
-                # Last resort: pull a coherent text field (reflection/reason/summary)
-                # or synthesize a graceful "not found" so UI never shows empty bubble.
+                # Last resort: pull a coherent text field (reflection/reason/summary).
                 fallback_text = ""
                 for k in ("reflection", "reason", "summary", "explanation", "response"):
                     v = answer.get(k)
@@ -1083,13 +945,7 @@ class AgentService:
                         fallback_text = v.strip()
                         break
                 if not fallback_text:
-                    fallback_text = (
-                        "Tôi chưa tìm được thông tin chính xác cho câu hỏi này. Bạn có thể thử:\n\n"
-                        "- **\"Tóm tắt tài liệu\"** — xem tổng quan toàn bộ nội dung\n"
-                        "- Hỏi cụ thể hơn về một mục, trang, hoặc thuật ngữ\n"
-                        "- Dùng từ khoá có trong tài liệu (tên thuốc, chẩn đoán, hệ cơ quan)\n\n"
-                        "Tôi không tìm thấy thông tin đủ rõ trong tài liệu để trả lời câu hỏi này. "
-                        "Bạn có thể hỏi cụ thể hơn về một mục hoặc trang nào không?"
-                    )
+                    # Nothing was said about the documents, not even that they have no answer.
+                    raise RuntimeError(NO_ANSWER_MESSAGE)
                 answer = {"answer": fallback_text, "citations": answer.get("citations") or [], "highlights": []}
         return answer

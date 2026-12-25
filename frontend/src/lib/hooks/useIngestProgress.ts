@@ -7,9 +7,10 @@ import { useAuthStore } from '@/lib/stores/auth-store'
 
 /**
  * Subscribe to the backend ingest-progress SSE stream and refresh the source
- * lists live on each stage transition (queued→parsing→searchable→enriching→
- * done). Uses a fetch-based reader (not EventSource) so the Bearer token can be
- * sent. Reconnects with backoff if the stream drops. Mount once (AppShell).
+ * lists live after a stage transition (queued→parsing→searchable→enriching→
+ * done), at most once a second: many files at once send many events. Uses a
+ * fetch-based reader (not EventSource) so the Bearer token can be sent.
+ * Reconnects with backoff if the stream drops. Mount once (AppShell).
  */
 export function useIngestProgress(enabled: boolean = true) {
   const queryClient = useQueryClient()
@@ -19,9 +20,15 @@ export function useIngestProgress(enabled: boolean = true) {
     let cancelled = false
     let controller: AbortController | null = null
     let retryMs = 1000
+    let timer: ReturnType<typeof setTimeout> | undefined
 
     const refresh = () => {
-      queryClient.invalidateQueries({ queryKey: ['sources'] })
+      timer ??= setTimeout(() => {
+        timer = undefined
+        // Not into a list that is loading page by page: it would begin again with the first.
+        if (queryClient.isFetching({ queryKey: ['sources'] })) refresh()
+        else queryClient.invalidateQueries({ queryKey: ['sources'] })
+      }, 1000)
     }
 
     async function connect() {
@@ -72,6 +79,7 @@ export function useIngestProgress(enabled: boolean = true) {
     connect()
     return () => {
       cancelled = true
+      clearTimeout(timer)
       controller?.abort()
     }
   }, [enabled, queryClient])

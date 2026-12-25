@@ -9,26 +9,20 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
 (Contextual Retrieval, RAPTOR, S5 section tagging, visual/CLIP embedding) cắm vào
 *trước khi* embedding/indexing.
 
-## Plane
-**Execution Plane** — Infrastructure IO worker. Module này parse/chunk/embed/index;
-không có vòng lặp reasoning, không có prompt-branching quyết định. Ngoại lệ đáng
-chú ý: `contextualizer.py` và `raptor.py` *gọi LLM* (`LLMGateway.text_response`) để
-sinh context/summary, nhưng đó là enrichment phụ trợ cố định trên đường ingest, không
-phải decision logic. `section_tagger.py` dùng `ontology/resolver.py` (lookup, không
-LLM).
-
 ## Key files
 | File | Responsibility |
 |---|---|
 | `pipeline.py` | `ingest_folder()` — orchestrator của toàn bộ workflow per-document |
+| `ingest_lock.py` | `ingest_lock(source_id)` — mỗi file chỉ một ingest tại một thời điểm, trên mọi process (Postgres advisory lock) |
+| `upload_jobs.py` | Ingest một upload từ UI (`run_upload_ingest`); tìm upload bị ngắt giữa chừng (`fail_interrupted_uploads`) |
 | `contextualizer.py` | WS1 Contextual Retrieval — sinh 1 câu "situating context" / chunk (file-cached) |
 | `raptor.py` | WS2 RAPTOR — cluster embeddings + summarize đệ quy → summary nodes |
 | `section_tagger.py` | S5 — gán `system_tag` / `specialty_tag` / `canonical_terms` cho chunk |
 | `connectors/folder.py` | `FolderConnector` — quét đệ quy, map extension → `source_type`, tính `content_hash` |
-| `connectors/markdown.py` | `MarkdownConnector` — legacy, chỉ quét `.md` |
 | `parsers/pdf_parser.py` | `PDFParser` — page-aware (PyMuPDF) + Tesseract/vision OCR escalation; page markers; `extract_images()` |
 | `parsers/markitdown_parser.py` | `MarkItDownParser` — DOCX/PPTX/HTML → Markdown (không có page info) |
 | `parsers/excel_parser.py` | `ExcelParser` — XLSX/XLS/CSV → markdown table hoặc CSV-for-SQL |
+| `parsers/text_file.py` | `read_text()` — .md/.txt/.csv: UTF-8 (có hoặc không BOM), UTF-16 có BOM; encoding khác → lỗi, không đoán |
 | `parsers/image_parser.py` | `ImageParser` — mô tả ảnh qua Vision LLM (standalone + PDF-extracted) |
 | `parsers/audio_parser.py` | `AudioParser` — Whisper transcription (faster-whisper / OpenAI) với timestamp markers |
 | `chunkers/hybrid_chunker.py` | `HybridChunker` — split theo heading/paragraph/token; strip page markers → `page_start/page_end` |
@@ -43,7 +37,11 @@ LLM).
 - **`ingest_folder(folder_path, graph_ingest_mode=None, user_id=None) -> dict`**
   (`pipeline.py`) — hàm chính. Gọi trực tiếp (không qua ServiceContainer). Upstream:
   `adapter/routers/sources.py` (background task sau upload) và `eval/freshness.py`.
-  Trả về report `{status, ingested, total, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
+  Trả về report `{status, ingested, failed, total, stopped_by, graph_ingest_mode, chunking, timings_ms_totals, documents[]}`.
+  Một file lỗi không dừng cả thư mục: file đó có `status="failed"` + `skip_reason`, các file sau vẫn
+  chạy. `status` chung = `success` | `partial` (có file lỗi) | `failed` (mọi file đều lỗi). Riêng khi
+  embedding server hoặc Elasticsearch không kết nối được (`_SERVER_AWAY`) thì dừng ngay và ghi
+  `stopped_by`: đọc tiếp chỉ tốn tiền OCR.
 - **`ElasticsearchStore`** (`stores/elasticsearch_store.py`) — KHÔNG chỉ dùng khi
   ingest. Đây là search backend cho retrieval: `sparse_search` / `dense_search` /
   `hybrid_search` (RRF fuse), `visual_search` (kNN trên `image_embedding`),
@@ -51,9 +49,11 @@ LLM).
   summary). Readers: `retrieval/elasticsearch_retriever.py`,
   `generation/summary_service.py`, `generation/mindmap_service.py`. Có shared
   process-wide client; `close_shared_es_client()` được gọi từ FastAPI lifespan shutdown.
-- **`PostgresStore.save_document_and_segments(session, doc_data, chunks, project_id=None)`**
-  → `(doc_id, status)` với `status ∈ {ingested, skipped}` (và đường `retry`/`failed`
+- **`PostgresStore.save_document_and_segments(session, doc_data, chunks, project_id=None, document_id=None)`**
+  → `(doc_id, status)` với `status ∈ {ingested, replaced, skipped, deleted}` (pipeline báo `replaced` là `ingested` + `"replaced": true`; và đường `retry`/`failed`
   do pipeline xử lý). PG là source of truth cho full-text reconstruction + tool API.
+  `document_id` = skeleton của upload: chỉ điền vào đúng dòng đó. Dòng không còn → `deleted`,
+  không lưu gì.
 - Parsers/chunkers/embedders được `pipeline.py` import & dựng trực tiếp (không qua
   Protocol). Embedders tuân `BaseEmbeddingProvider.embed(texts) -> list[list[float]]`.
 
@@ -62,27 +62,27 @@ LLM).
 ingest_folder(folder_path, graph_ingest_mode)
   mode = graph_ingest_mode or settings.STRUCTMEM_INGEST_MODE
   FolderConnector.list_documents()        → [{source_id, title, file_path, content_hash, source_type}]
-  for each doc:
+  for each doc, trong ingest_lock(source_id):
+    ── PostgresStore.unchanged_document()  → file đã index, hash không đổi: skipped → next doc
     ── parse theo source_type ──
       image  → ImageParser.parse()            (skip nếu VISION_PROVIDER=None)
       pdf    → PDFParser.parse() (+ extract_images() nếu vision bật)
       word   → MarkItDownParser.parse()
       excel/csv → ExcelParser.parse(mode=EXCEL_INGEST_MODE)
       audio  → AudioParser.parse()            (Whisper)
-      markdown → Path.read_text()
-    ── HybridChunker (search: SEARCH_CHUNK_*) → drop chunk < 80 chars ──
+      markdown → text_file.read_text()        (.md, .txt)
+    ── HybridChunker (search: SEARCH_CHUNK_*) → chunk < 80 chars gộp vào chunk sau (PDF: drop) ──
     ── HybridChunker (graph: STRUCTMEM_CHUNK_*) → chunks_graph (cho StructMem) ──
     ── [TAGGING_ENABLED]            SectionTagger.tag_chunk  → system/specialty/canonical
     ── [CONTEXTUAL_RETRIEVAL_ENABLED] Contextualizer         → chunk["context_text"]
     ── embed: _embed_input_for_chunk(c) → embedder.embed()   → chunk["embedding"]
     ── PostgresStore.save_document_and_segments() → (doc_id, status)
-       skipped → next doc
     ── ElasticsearchStore.index_segments(chunks_search)
     ── [RAPTOR_ENABLED] RaptorBuilder.build() → index summary nodes
     ── mode=sync : StructMemService.sync_chunks() + index_structmem_views() → graph_status=done
        mode=async: graph_status="searchable" → enqueue ARQ "graph_ingest"
                    (+ cache parsed text vào STRUCTMEM_CACHE_DIR/parsed/)
-    ── pending PDF vision images (async) → enqueue ARQ "vision_extract"
+    ── pending PDF vision images (async) → enqueue ARQ "vision_extract" (một job mỗi version)
 ```
 Downstream phụ thuộc: `graph/structmem_service.py`, `graph/structmem_sync.py`,
 `worker/pool.py` (ARQ enqueue `graph_ingest` / `vision_extract`),
@@ -115,7 +115,6 @@ ra citation. ES lưu cả `content` và `context_text`; `sparse_search` boost
 | `STRUCTMEM_CACHE_DIR` | `.cache/agentrag/extract` | Cache parsed text cho ARQ worker (`/parsed/`) |
 | `ELASTICSEARCH_INDEX_NAME` | `agentrag_segments` | Index segment retrieval |
 | **PDF / OCR** | | |
-| `PDF_PARSER_BACKEND` | `hybrid` | `hybrid`=PyMuPDF→Tesseract→vision (escalation). (Lưu ý gotcha) |
 | `PDF_OCR_VISION_FALLBACK` | `True` | Cho phép gửi page ảnh qua VISION_PROVIDER khi text-layer mỏng |
 | **Vision images** | | |
 | `VISION_PROVIDER` / `VISION_MODEL` | `None` | `None`=bỏ qua image parsing hoàn toàn |
@@ -164,9 +163,8 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   `VISUAL_EMBEDDING_ENABLED`.
 
 ## Gotchas
-- **`PDF_PARSER_BACKEND` = `hybrid` (PyMuPDF → Tesseract → vision escalation).** Mọi PDF
-  luôn route qua `PDFParser` (pipeline `_PYMUPDF_SOURCE_TYPES = {"pdf"}` cố định);
-  `PDFParser` đọc config cho escalation nội bộ `hybrid` (mặc định, khuyến nghị).
+- **Mọi PDF đi qua `PDFParser`**: PyMuPDF trước, trang nào quá ít chữ thì Tesseract, rồi vision LLM
+  (`PDF_OCR_*`).
 - **Page markers `\x00P{N}\x00`** là ký tự null không in được, embed trong full text.
   `HybridChunker._resolve_page_numbers` strip chúng + gán `page_start/page_end` rồi
   **recompute `content_hash`**. Đừng dedupe/so hash trước khi qua chunker.
@@ -178,10 +176,24 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   tail (ARQ → `enriching` → `done`). RAPTOR + contextualize vẫn chạy **inline** ngay
   cả async (chúng nằm trên đường chính của `ingest_folder`, không phải trong worker).
 - **Dedupe & skeleton**: `PostgresStore` so `content_hash` cấp document. Hash trùng +
-  đã extract → `"skipped"` (bỏ qua cả ES re-index). Skeleton (`graph_status="pending"`,
+  đã extract → `"skipped"` trước khi parse/embed (bỏ qua cả ES re-index); đổi chunk
+  size, contextual retrieval hay embedding model thì phải xóa document rồi ingest lại. Skeleton (`graph_status="pending"`,
   chưa có segment, tạo trước bởi `/sources` upload) hoặc doc `"failed"` → được
-  populate/reset thay vì tạo mới. Hash khác → **xóa toàn bộ** doc cũ cùng `source_id`
-  rồi re-ingest.
+  populate/reset thay vì tạo mới. Doc `done`/`done_partial` mà không có segment nào (scan không
+  mô tả được) cũng được ingest lại, trừ khi job `vision_extract` của nó còn chờ hoặc đang chạy. Hash khác → cập nhật
+  document cũ tại chỗ: giữ id, owner, notebook và insight, thay toàn bộ segment. Upload cũ cũng dùng
+  tên file trần làm `source_id`: nếu nhiều dòng trùng `source_id` thì file trong thư mục là dòng
+  không có owner, document của người dùng để yên.
+- **Mỗi file chỉ một ingest tại một thời điểm.** `ingest_folder` giữ `ingest_lock(source_id)` từ trước
+  khi hỏi "file có đổi không" đến khi document có trạng thái cuối của lần chạy đó. Ingest thứ hai của
+  cùng file chờ, rồi thấy file không đổi → `skipped`, không parse hay trả tiền lần nữa. Lock nằm trên
+  connection riêng nên tự mất khi process chết. Không gọi `ingest_folder` khi đang giữ lock của một file
+  trong thư mục đó: nó sẽ chờ chính mình.
+- **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
+  document thì khoá dòng đó trong lúc ghi (`document_service.locked_version`), hoặc sau khi ghi phải
+  gọi `document_service.purge_if_deleted`: text ghi sau lệnh xoá sẽ nằm lại trong index mà không
+  lệnh xoá nào tới được nữa. Một `select` thường không đủ: lệnh xoá dọn index trước rồi mới
+  commit, đến lúc đó dòng vẫn còn; `purge_if_deleted` chờ lệnh xoá đó xong rồi mới trả lời.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`
   raise `EmbeddingDimMismatch` (trước đây DROP index → một embedder sai là mất cả corpus).
   Đổi model có chủ đích: set `ES_ALLOW_INDEX_RECREATE_ON_DIM_CHANGE=true`, rồi re-ingest. CLIP `image_embedding` dims cố định
@@ -189,7 +201,13 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
 - **StructMem index hợp nhất**: `entries_index_name` / `synthesis_index_name` chỉ là
   alias trỏ về `STRUCTMEM_INDEX` (`agentrag_memory_doc`); phân biệt entry/synthesis qua
   field `kind` lúc query, không phải index riêng.
-- **Chunk < 80 chars bị drop** ở lớp search (loại heading-only như "## API"). Threshold
-  này chỉ áp cho `chunks_search`, không áp `chunks_graph`.
-- **`connectors/markdown.py` (`MarkdownConnector`) là legacy** — pipeline dùng
-  `FolderConnector` (đa định dạng). Giữ lại cho back-compat.
+- **Chunk < 80 chars không đứng riêng** ở lớp search: nó được gộp vào chunk kế tiếp (chunk cuối thì gộp
+  ngược lại), vì một slide hay mục ngắn như "Chống chỉ định: eGFR < 30" cũng phải tìm được. Riêng PDF vẫn
+  drop: text của nó không có heading, và corpus của `docs/eval` đã được cắt như vậy. Chỉ áp cho
+  `chunks_search`, không áp `chunks_graph`.
+- **File bảng:** header là dòng đầu có hơn một ô, dòng phía trên (tiêu đề, ghi chú) đứng thành text. Riêng
+  bảng hai cột mà ô góc trống: text đó có tên cột duy nhất, nên đi kèm cả các phần sau của bảng, chừng nào
+  mỗi dòng còn là một tên với một con số cùng kiểu. Sau một dòng khác có thể đã là bảng khác. CSV được đọc
+  với dấu `;`, tab hoặc `,`, tuỳ dấu nào cho nhiều dòng cùng số cột nhất, không kể phần trong ngoặc kép:
+  Excel tiếng Việt ghi `;` vì dấu phẩy là dấu thập phân. `.txt`, `.md`, `.csv` phải là UTF-8 hoặc UTF-16;
+  bảng mã cũ bị từ chối.

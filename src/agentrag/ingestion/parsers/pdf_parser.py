@@ -10,20 +10,33 @@ Per page:
 """
 from __future__ import annotations
 
+import functools
 import io
 import logging
-import re
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from src.agentrag.common.pictures import picture_folder
 from src.agentrag.config import settings
 
 logger = logging.getLogger(__name__)
 
-_SAFE_DIRNAME_RE = re.compile(r"[^\w\-]")
-
 PAGE_MARKER_PREFIX = "\x00P"
 PAGE_MARKER_SUFFIX = "\x00"
+
+_PYMUPDF = threading.Lock()
+
+
+def _one_at_a_time(read: Callable[..., Any]) -> Callable[..., Any]:
+    """Files are read in threads, and PyMuPDF must not run in two of them at once."""
+    @functools.wraps(read)
+    def _read(*args: Any, **kwargs: Any) -> Any:
+        with _PYMUPDF:
+            return read(*args, **kwargs)
+
+    return _read
 
 
 def make_page_marker(page_num: int) -> str:
@@ -91,6 +104,15 @@ def _append_table_markdown(page, text: str) -> str:
 class PDFParser:
     """Page-aware PDF parser with hybrid Tesseract + Vision LLM OCR fallback."""
 
+    def __init__(self) -> None:
+        self._stopped = threading.Event()
+
+    def stop(self) -> None:
+        """Nobody waits for the result any more: end after the present page. Otherwise the next
+        PDF would have to wait until this one is read."""
+        self._stopped.set()
+
+    @_one_at_a_time
     def parse(self, file_path: str) -> dict[str, Any]:
         """Per-page text extraction with OCR fallback.
 
@@ -122,6 +144,8 @@ class PDFParser:
         page_data: list[dict[str, Any]] = []
 
         for page_num, page in enumerate(doc, start=1):
+            if self._stopped.is_set():
+                break
             source = "text"
             text = page.get_text("text", sort=True)
             stripped = text.strip()
@@ -194,10 +218,11 @@ class PDFParser:
             "page_data": page_data,
         }
 
+    @_one_at_a_time
     def extract_images(
         self,
         file_path: str,
-        document_title: str,
+        source_id: str,
     ) -> list[dict[str, Any]]:
         """Extract raster images from a PDF.
 
@@ -212,8 +237,8 @@ class PDFParser:
             raise ImportError("PyMuPDF required") from exc
 
         path = Path(file_path)
-        safe_dir = _SAFE_DIRNAME_RE.sub("_", document_title)[:80]
-        out_dir = Path(settings.IMAGE_STORAGE_DIR) / safe_dir
+        folder = picture_folder(source_id)
+        out_dir = Path(settings.IMAGE_STORAGE_DIR) / folder
         out_dir.mkdir(parents=True, exist_ok=True)
 
         doc = fitz.open(str(path))
@@ -228,6 +253,8 @@ class PDFParser:
         seen_byte_hashes: set[str] = set()
 
         for page_num, page in enumerate(doc, start=1):
+            if self._stopped.is_set():
+                break
             for img_idx, img_info in enumerate(page.get_images(full=True)):
                 xref = img_info[0]
                 if xref in seen_xrefs:
@@ -251,7 +278,7 @@ class PDFParser:
                     filename = f"p{page_num}_{img_idx}.jpg"
                     save_path = out_dir / filename
                     save_path.write_bytes(img_bytes)
-                    url = f"/images/{safe_dir}/{filename}"
+                    url = f"/images/{folder}/{filename}"
                     images.append({
                         "page": page_num,
                         "path": str(save_path),
@@ -298,8 +325,10 @@ def _ocr_via_vision_llm(image_bytes: bytes) -> str:
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            text = ex.submit(_runner).result(timeout=120)
-        return (text or "").strip()
+            text = (ex.submit(_runner).result(timeout=120) or "").strip()
+        # "[image — vision LLM unavailable]" says that there is no answer. As the text of
+        # a page it became a passage of the document.
+        return "" if text.startswith("[image") else text
     except Exception as exc:
         logger.warning("Vision OCR fallback failed: %s", exc)
         return ""

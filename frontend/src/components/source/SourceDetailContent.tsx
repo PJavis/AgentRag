@@ -4,14 +4,13 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import { QUERY_KEYS } from '@/lib/api/query-client'
 import { sourcesApi } from '@/lib/api/sources'
 import { insightsApi, SourceInsightResponse } from '@/lib/api/insights'
 import { transformationsApi } from '@/lib/api/transformations'
-import { embeddingApi } from '@/lib/api/embedding'
 import { SourceDetailResponse } from '@/lib/types/api'
 import { Transformation } from '@/lib/types/transformations'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -20,7 +19,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   DropdownMenu,
@@ -61,11 +59,12 @@ import {
   Plus,
   Lightbulb,
   Database,
-  AlertCircle,
   MessageSquare,
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { getDateLocale } from '@/lib/utils/date-locale'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
+import { gfm } from '@/lib/utils/markdown'
 import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
@@ -108,7 +107,6 @@ export function SourceDetailContent({
   const [creatingInsight, setCreatingInsight] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const [isEmbedding, setIsEmbedding] = useState(false)
   const [isDownloadingFile, setIsDownloadingFile] = useState(false)
   const [fileAvailable, setFileAvailable] = useState<boolean | null>(null)
   const [selectedInsight, setSelectedInsight] = useState<SourceInsightResponse | null>(null)
@@ -164,6 +162,27 @@ export function SourceDetailContent({
     }
   }, [fetchInsights, fetchSource, fetchTransformations, sourceId])
 
+  // While the document is being read: again three seconds after every answer.
+  useEffect(() => {
+    if (source?.status !== 'processing') return
+    let left = false
+    const timer = setTimeout(async () => {
+      try {
+        const data = await sourcesApi.get(sourceId)
+        // Not the new list of notebooks: it would undo the ticks that are not saved yet.
+        if (!left) setSource({ ...data, notebooks: source.notebooks })
+      } catch (err) {
+        if (left) return
+        if (isAxiosError(err) && err.response?.status === 404) setSource(null)
+        else setSource({ ...source })
+      }
+    }, 3000)
+    return () => {
+      left = true
+      clearTimeout(timer)
+    }
+  }, [source, sourceId])
+
   const createInsight = async () => {
     if (!selectedTransformation) {
       toast.error(t('sources.selectTransformation'))
@@ -172,39 +191,16 @@ export function SourceDetailContent({
 
     try {
       setCreatingInsight(true)
-      const response = await insightsApi.create(sourceId, {
-        transformation_id: selectedTransformation
-      })
-      // Show toast for async operation
-      toast.success(t('sources.insightGenerationStarted'))
+      // Answers with the finished insight.
+      await insightsApi.create(sourceId, { transformation_id: selectedTransformation })
+      toast.success(t('common.success'))
       setSelectedTransformation('')
-
-      // Poll for command completion if we have a command_id
-      if (response.command_id) {
-        // Poll in background (don't block UI)
-        insightsApi.waitForCommand(response.command_id, {
-          maxAttempts: 120, // Up to 4 minutes (120 * 2s)
-          intervalMs: 2000
-        }).then(success => {
-          if (success) {
-            void fetchInsights()
-            // Invalidate sources queries so notebook page refreshes with updated insights_count
-            queryClient.invalidateQueries({ queryKey: ['sources'] })
-          }
-        }).catch(err => {
-          console.error('Error waiting for insight command:', err)
-        })
-      } else {
-        // Fallback: refresh after delay if no command_id
-        setTimeout(() => {
-          void fetchInsights()
-          // Also invalidate sources queries
-          queryClient.invalidateQueries({ queryKey: ['sources'] })
-        }, 5000)
-      }
+      await fetchInsights()
+      // The source lists show how many insights there are.
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
     } catch (err) {
       console.error('Failed to create insight:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
     } finally {
       setCreatingInsight(false)
     }
@@ -220,9 +216,10 @@ export function SourceDetailContent({
       toast.success(t('common.success'))
       setInsightToDelete(null)
       await fetchInsights()
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
     } catch (err) {
       console.error('Failed to delete insight:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
     } finally {
       setDeletingInsight(false)
     }
@@ -233,28 +230,13 @@ export function SourceDetailContent({
 
     try {
       await sourcesApi.update(sourceId, { title })
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
       toast.success(t('common.success'))
       setSource({ ...source, title })
     } catch (err) {
       console.error('Failed to update source title:', err)
-      toast.error(t('common.error'))
+      toast.error(getApiErrorMessage(err, t))
       await fetchSource()
-    }
-  }
-
-  const handleEmbedContent = async () => {
-    if (!source) return
-
-    try {
-      setIsEmbedding(true)
-      const response = await embeddingApi.embedContent(sourceId, 'source')
-      toast.success(response.message || t('common.success'))
-      await fetchSource()
-    } catch (err) {
-      console.error('Failed to embed content:', err)
-      toast.error(t('common.error'))
-    } finally {
-      setIsEmbedding(false)
     }
   }
 
@@ -285,10 +267,12 @@ export function SourceDetailContent({
   const handleOpenOriginal = async () => {
     if (!source?.asset?.file_path) return
     try {
-      const response = await sourcesApi.downloadFile(source.id)
-      const blobUrl = window.URL.createObjectURL(response.data)
-      const w = window.open(blobUrl, '_blank', 'noopener,noreferrer')
-      if (!w) toast.error(t('common.error'))
+      const { data } = await sourcesApi.downloadFile(source.id)
+      // The browser drops the charset of a download and would guess it in the new tab.
+      const file = data.type.startsWith('text/') ? new Blob([data], { type: `${data.type};charset=utf-8` }) : data
+      const blobUrl = window.URL.createObjectURL(file)
+      // With noopener this returns null whether or not the tab opened.
+      window.open(blobUrl, '_blank', 'noopener,noreferrer')
       // Revoke after a delay so the new tab has time to load.
       setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000)
     } catch (err) {
@@ -400,7 +384,10 @@ export function SourceDetailContent({
         onClose?.()
       } catch (error) {
         console.error('Failed to delete source:', error)
-        toast.error(t('common.error'))
+        toast.error(getApiErrorMessage(error, t, 'sources.failedToDeleteSource'))
+      } finally {
+        queryClient.invalidateQueries({ queryKey: ['sources'] })
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       }
     }
   }
@@ -477,14 +464,6 @@ export function SourceDetailContent({
                   </>
                 )}
                 <DropdownMenuItem
-                  onClick={handleEmbedContent}
-                  disabled={isEmbedding || source.embedded}
-                >
-                  <Database className="mr-2 h-4 w-4" />
-                  {isEmbedding ? t('sources.embedding') : source.embedded ? t('sources.alreadyEmbedded') : t('sources.embedContent')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
                   className="text-destructive"
                   onClick={handleDelete}
                 >
@@ -496,6 +475,18 @@ export function SourceDetailContent({
           </div>
         </div>
       </div>
+
+      {source.status === 'processing' && (
+        <p role="status" className="mx-2 mb-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
+          <LoadingSpinner size="sm" />
+          {t('sources.processingSource')}
+        </p>
+      )}
+      {source.status === 'failed' && (
+        <p role="alert" className="mx-2 mb-4 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive wrap-anywhere">
+          {t('sources.statusFailed')}{source.message && `: ${source.message}`}
+        </p>
+      )}
 
       {/* Tabs Content */}
       <div className="flex-1 overflow-y-auto px-2">
@@ -524,7 +515,7 @@ export function SourceDetailContent({
                       className="gap-1"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      {t('sources.openOriginal') || 'Open original'}
+                      {t('sources.openOriginal')}
                     </Button>
                   )}
                 </div>
@@ -586,7 +577,7 @@ export function SourceDetailContent({
                   const parsedNode = (
                 <div className="prose prose-base prose-neutral dark:prose-invert max-w-none prose-headings:font-semibold prose-a:text-blue-600 prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-p:mb-4 prose-p:leading-7 prose-li:mb-2 prose-img:rounded-md prose-img:border prose-img:border-border">
                   <ReactMarkdown
-                    remarkPlugins={[remarkGfm, remarkMath]}
+                    remarkPlugins={[gfm, remarkMath]}
                     rehypePlugins={[[rehypeKatex, { strict: 'ignore', throwOnError: false }]]}
                     components={{
                       p: ({ children }) => <p className="mb-4">{children}</p>,
@@ -786,29 +777,6 @@ export function SourceDetailContent({
                 <CardTitle>{t('sources.details')}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-6">
-                {/* Embedding Alert */}
-                {!source.embedded && (
-                  <Alert>
-                    <AlertCircle className="h-4 w-4" />
-                    <AlertTitle>
-                      {t('sources.notEmbeddedAlert')}
-                    </AlertTitle>
-                    <AlertDescription>
-                      {t('sources.notEmbeddedDesc')}
-                      <div className="mt-3">
-                        <Button
-                          onClick={handleEmbedContent}
-                          disabled={isEmbedding}
-                          size="sm"
-                        >
-                          <Database className="mr-2 h-4 w-4" />
-                          {isEmbedding ? t('sources.embedding') : t('sources.embedContent')}
-                        </Button>
-                      </div>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
                 {/* Source Information */}
                 <div className="space-y-4">
                   {source.asset?.url && (
@@ -960,7 +928,7 @@ export function SourceDetailContent({
             await fetchInsights()
           } catch (err) {
             console.error('Failed to delete insight:', err)
-            toast.error(t('common.error'))
+            toast.error(getApiErrorMessage(err, t))
           }
         }}
       />

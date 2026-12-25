@@ -7,10 +7,14 @@ export const queryClient = new QueryClient({
       gcTime: 10 * 60 * 1000, // 10 minutes
       retry: 2,
       refetchOnWindowFocus: false,
+      // The server may run on this very computer or in the same building: whether
+      // there is internet says nothing about it. By default a request waits for the
+      // internet, and meanwhile a list looks empty.
+      networkMode: 'always',
+      refetchOnReconnect: true,
     },
-    mutations: {
-      retry: 1,
-    },
+    // A delete that waited was carried out when nobody expected it any more.
+    mutations: { networkMode: 'always' },
   },
 })
 
@@ -23,13 +27,7 @@ export const QUERY_KEYS = {
   sourcesInfinite: (notebookId: string) => ['sources', 'infinite', notebookId] as const,
   source: (id: string) => ['sources', id] as const,
   settings: ['settings'] as const,
-  sourceChatSessions: (sourceId: string) => ['source-chat', sourceId, 'sessions'] as const,
-  sourceChatSession: (sourceId: string, sessionId: string) => ['source-chat', sourceId, 'sessions', sessionId] as const,
-  notebookChatSessions: (notebookId: string) => ['notebook-chat', notebookId, 'sessions'] as const,
-  notebookChatSession: (sessionId: string) => ['notebook-chat', 'sessions', sessionId] as const,
-  podcastEpisodes: ['podcasts', 'episodes'] as const,
-  podcastEpisode: (episodeId: string) => ['podcasts', 'episodes', episodeId] as const,
-  episodeProfiles: ['podcasts', 'episode-profiles'] as const,
-  speakerProfiles: ['podcasts', 'speaker-profiles'] as const,
-  languages: ['languages'] as const,
+  // `scope`: 'notebook:<id>' or 'source:<id>'
+  chatSessions: (scope: string) => ['chat', scope, 'sessions'] as const,
+  chatSession: (scope: string, sessionId: string) => ['chat', scope, 'session', sessionId] as const,
 }

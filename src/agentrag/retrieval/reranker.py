@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,12 +15,51 @@ from src.agentrag.config import settings
 logger = logging.getLogger(__name__)
 
 
+_LOADING = threading.Lock()
+_CROSS_ENCODERS: dict[str, Any] = {}
+
+
+def _load_cross_encoder(model: str) -> Any:
+    """One copy per process: search routes build a reranker per request, and the
+    model is about 2 GB."""
+    with _LOADING:
+        if model not in _CROSS_ENCODERS:
+            from sentence_transformers import CrossEncoder
+
+            _CROSS_ENCODERS[model] = CrossEncoder(model, trust_remote_code=True)
+        return _CROSS_ENCODERS[model]
+
+
+def load_in_background() -> threading.Thread | None:
+    """The API calls this when it starts. The first start downloads about 2 GB: inside a
+    question that takes longer than an answer may."""
+    if not settings.RETRIEVAL_RERANK_ENABLED or settings.RETRIEVAL_RERANK_BACKEND != "local_cross_encoder":
+        return None
+    model = LLMReranker().model
+
+    def load() -> None:
+        logger.info("Loading the reranker %s; the first time it is downloaded (about 2 GB)", model)
+        try:
+            _load_cross_encoder(model)
+            logger.info("Reranker %s is ready", model)
+        except Exception as exc:
+            logger.warning("Reranker %s could not be loaded, the next question tries again: %s", model, exc)
+
+    # Not asyncio.to_thread: the API could not stop before the download is through.
+    thread = threading.Thread(target=load, name="load-reranker", daemon=True)
+    thread.start()
+    return thread
+
+
+#: TEI refuses requests with more texts than --max-client-batch-size (default 32).
+_TEI_BATCH = 32
+
+
 class LLMReranker:
     def __init__(self):
         self.enabled = settings.RETRIEVAL_RERANK_ENABLED
         self.top_n = settings.RETRIEVAL_RERANK_TOP_N
         self.backend = settings.RETRIEVAL_RERANK_BACKEND
-        self._local_cross_encoder: Any | None = None
         self.temperature = settings.RETRIEVAL_RERANK_TEMPERATURE
 
         if self.backend == "local_cross_encoder":
@@ -49,20 +89,33 @@ class LLMReranker:
             return requested_top_k
         return max(requested_top_k, self.top_n)
 
+    def _not_scored(self, candidates: list[dict[str, Any]], reason: str) -> tuple[list[dict[str, Any]], bool, str]:
+        """Without scores the answer still comes, but nothing checks that its
+        passages have to do with the question."""
+        logger.warning("Reranker %s gave no scores (%s): search order kept, relevance not checked", self.backend, reason)
+        return candidates, False, reason
+
     async def maybe_rerank(
         self,
         query: str,
         candidates: list[dict[str, Any]],
         top_k: int,
         force: bool = False,
+        depth: int | None = None,
     ) -> tuple[list[dict[str, Any]], bool, str]:
+        """`depth`: how many candidates a cross-encoder scores, instead of
+        RETRIEVAL_RERANK_TOP_N. Backends that put all candidates into one prompt
+        ignore it."""
         if not self.enabled and not force:
             return candidates[:top_k], False, "disabled_by_config"
         if self.model is None:
             return candidates[:top_k], False, "reranker_model_not_initialized"
-        if self.backend not in ("local_cross_encoder", "tei") and self.client is None:
+        scores_pairs = self.backend in ("local_cross_encoder", "tei")
+        if not scores_pairs and self.client is None:
             return candidates[:top_k], False, "reranker_client_not_initialized"
-        if len(candidates) <= 1:
+        # A model that gives an order has nothing to do for one passage. A score
+        # says whether it has to do with the question at all.
+        if len(candidates) < (1 if scores_pairs else 2):
             return candidates[:top_k], False, "not_enough_candidates"
 
         # Backfill a stable id from content_hash so candidates that carry only
@@ -74,7 +127,7 @@ class LLMReranker:
             if item.get("id") is None and item.get("content_hash") is not None:
                 item["id"] = item["content_hash"]
 
-        scoped = candidates[: self.top_n]
+        scoped = candidates[: depth if depth and scores_pairs else self.top_n]
         payload = {
             "query": query,
             "candidates": [
@@ -102,7 +155,7 @@ class LLMReranker:
                     True,
                     "ok_local_cross_encoder",
                 )
-            return candidates[:top_k], False, local_reason
+            return self._not_scored(candidates[:top_k], local_reason)
 
         if self.backend == "tei":
             ordered_ids, tei_reason = await self._try_tei_rerank(query=query, scoped=scoped)
@@ -112,7 +165,7 @@ class LLMReranker:
                     True,
                     "ok_tei",
                 )
-            return candidates[:top_k], False, tei_reason
+            return self._not_scored(candidates[:top_k], tei_reason)
 
         native_reason = ""
         if self.provider == "ollama":
@@ -175,7 +228,7 @@ class LLMReranker:
                 continue
             reranked.append(item)
 
-        final = reranked + candidates[self.top_n :]
+        final = reranked + candidates[len(scoped) :]
         for rank, item in enumerate(final, start=1):
             item["rerank_rank"] = rank
         return final[:top_k]
@@ -228,14 +281,7 @@ class LLMReranker:
         return ordered_ids, "ok"
 
     def _get_local_cross_encoder(self):
-        if self._local_cross_encoder is None:
-            from sentence_transformers import CrossEncoder
-
-            self._local_cross_encoder = CrossEncoder(
-                self.model,
-                trust_remote_code=True,
-            )
-        return self._local_cross_encoder
+        return _load_cross_encoder(self.model)
 
     async def _try_local_cross_encoder_rerank(
         self,
@@ -271,25 +317,34 @@ class LLMReranker:
         # Same inputs as the local cross-encoder path. raw_scores=False makes TEI
         # return sigmoid(logit) — the probability CrossEncoder.predict returns — so
         # both backends give the same rerank_score.
-        payload = {
-            "query": query,
-            "texts": [(item.get("content") or "")[:1600] for item in scoped],
-            "raw_scores": False,
-            "truncate": True,
-        }
+        texts = [(item.get("content") or "")[:1600] for item in scoped]
+        starts = range(0, len(texts), _TEI_BATCH)
         try:
-            data = await self._tei_post(f"{self.base_url}/rerank", payload)
+            replies = await asyncio.gather(
+                *(
+                    self._tei_post(
+                        f"{self.base_url}/rerank",
+                        {
+                            "query": query,
+                            "texts": texts[start : start + _TEI_BATCH],
+                            "raw_scores": False,
+                            "truncate": True,
+                        },
+                    )
+                    for start in starts
+                )
+            )
         except Exception as exc:
             return [], f"tei_exception:{type(exc).__name__}"
 
         scores: dict[int, float] = {}
-        if isinstance(data, list):
-            for entry in data:
+        for start, data in zip(starts, replies):
+            for entry in data if isinstance(data, list) else []:
                 if not isinstance(entry, dict):
                     continue
                 idx, score = entry.get("index"), entry.get("score")
                 if isinstance(idx, int) and isinstance(score, (int, float)):
-                    scores[idx] = float(score)
+                    scores[start + idx] = float(score)
         return self._order_by_scores(scoped, list(scores.items()), "tei")
 
     @staticmethod

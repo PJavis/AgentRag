@@ -3,10 +3,11 @@
 Chat scope and delete now match segments by Postgres Document.id. Segments
 indexed earlier carry only `document_title`, so a scoped turn cannot see them
 until they are stamped. No LLM calls, no re-embedding: one update_by_query per
-document, matched by title.
+title. A document is matched by the title it has and by the one it was ingested
+under: before 2026-12-23 a rename did not reach Elasticsearch.
 
-A title carried by more than one document cannot be attributed this way; those
-documents are listed and left alone (re-ingest them to get ids).
+A title that more than one document has or had cannot be attributed this way;
+those documents are listed and left alone (re-ingest them to get ids).
 
     uv run python scripts/ops/backfill_document_ids.py            # dry run
     uv run python scripts/ops/backfill_document_ids.py --apply
@@ -16,7 +17,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,11 +34,9 @@ def _missing_id_query(title: str) -> dict:
 
 
 async def backfill(apply: bool) -> dict:
-    from sqlalchemy import select
-
     from src.agentrag.database import AsyncSessionLocal
-    from src.agentrag.database.models import Document
     from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+    from src.agentrag.services.document_service import owners_of_titles
 
     store = ElasticsearchStore()
     index = store.index_name
@@ -49,14 +47,11 @@ async def backfill(apply: bool) -> dict:
         await store._ensure_segment_fields()
 
     async with AsyncSessionLocal() as session:
-        rows = (await session.execute(select(Document.id, Document.title))).all()
-    by_title: dict[str, list[str]] = defaultdict(list)
-    for doc_id, title in rows:
-        if title:
-            by_title[title].append(str(doc_id))
+        by_title = await owners_of_titles(session)
 
     report = {"index": index, "applied": apply, "stamped": 0, "documents": 0,
               "ambiguous_titles": {}, "unstamped_left": None}
+    matched: set[str] = set()
     for title, ids in sorted(by_title.items()):
         pending = (await store.client.count(index=index, query=_missing_id_query(title)))["count"]
         if not pending:
@@ -64,7 +59,8 @@ async def backfill(apply: bool) -> dict:
         if len(ids) > 1:
             report["ambiguous_titles"][title] = {"document_ids": ids, "segments": pending}
             continue
-        report["documents"] += 1
+        matched.add(ids[0])
+        report["documents"] = len(matched)
         if not apply:
             report["stamped"] += pending
             continue

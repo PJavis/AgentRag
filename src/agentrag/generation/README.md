@@ -7,18 +7,11 @@ hoặc map-reduce toàn văn). Cả hai service đều tự retrieve chunks từ
 qua `LLMGateway` — không đi qua agent loop, không có retrieval router, không có decision branching
 trên prompt. Đây là các "one-shot generators" cho UI (notebook summary, mindmap view, chat tóm tắt).
 
-## Plane
-**Hybrid (chủ yếu Execution).** Hai service là IO worker stateless: ES read + LLM call + (mindmap)
-cache. Chúng KHÔNG nằm trong `ServiceContainer` và KHÔNG được type qua `services/protocols.py` —
-chúng tự instantiate `ElasticsearchStore()` + `LLMGateway()` trực tiếp (giống `AgentTools` instantiate
-retriever trực tiếp, một boundary leak đã biết). Phần "reasoning" duy nhất nằm trong các system prompt
-hard-coded (template y khoa, hướng dẫn văn phong) — không có classify/route động ở runtime.
-
 ## Key files
 | File | Responsibility |
 |---|---|
 | `summary_service.py` | `SummaryService` — 3 đường sinh tóm tắt: per-section template (`generate`), quick-review 1-call (`_quick_review`), và map-reduce toàn văn (`generate_full` / `iter_sections`). |
-| `mindmap_service.py` | `MindmapService` — sinh Mermaid mindmap + concept list, cache Valkey/Redis TTL 24h, có `invalidate()`. |
+| `mindmap_service.py` | `MindmapService` — sinh Mermaid mindmap + concept list, cache Valkey/Redis TTL 24h. |
 | `__init__.py` | Rỗng (không re-export — caller import trực tiếp module path). |
 
 ## Public interface
@@ -55,7 +48,6 @@ nào khác biệt theo style trừ `quick_review`.
 ```python
 async def generate(document_title: str, focus_topic: str | None = None,
                    max_depth: int = 3) -> dict   # {mermaid, concepts[], cached}
-async def invalidate(document_title: str) -> None  # xóa mọi cache key của document
 ```
 
 ### REST endpoints (`main.py`, không phải router trong `adapter/routers/`)
@@ -64,18 +56,18 @@ async def invalidate(document_title: str) -> None  # xóa mọi cache key của 
 | `POST /generate/mindmap` | `MindmapService().generate(document_title, focus_topic, max_depth)` |
 | `POST /generate/summary` | `SummaryService().generate(document_title, style)` — `style` validate ∈ {study_note, clinical, quick_review} |
 
-`POST /metrics` cũng ở `main.py` (LLM cost) nhưng không thuộc module này.
+`GET /metrics` cũng ở `main.py` (LLM cost) nhưng không thuộc module này.
 
 ## Data flow
 
 **Mindmap** (`main.py /generate/mindmap` → `MindmapService.generate`):
 ```
 generate(title, focus_topic, max_depth)
-  → cache_get (Valkey, key=sha256("title|focus|depth"))  ── hit → return {...,"cached":true}
+  → cache_get (Valkey, key=sha256("corpus version|title|focus|depth"))  ── hit → return {...,"cached":true}
   → ElasticsearchStore.sparse_search(query=focus_topic|title, top_k=30, document_title=title)
   → _build_context: 30 chunks, content cắt 600 ký tự, kèm section_path
   → LLMGateway.json_response(task="mindmap")  → {mermaid, concepts}
-  → cache_set (key + thêm vào doc-index set để invalidate)  → return
+  → cache_set  → return
 ```
 Document rỗng (không chunk) → trả mermaid stub `mindmap\n  root((Title))\n    Không tìm thấy nội dung`.
 
@@ -94,15 +86,16 @@ generate(title, style)  ── style=="quick_review" → _quick_review (1 LLM ca
 **Summary — map-reduce toàn văn** (`generate_full` / `iter_sections`, đường ĐANG DÙNG cho chat):
 ```
 fetch_all_segments(title)  ── ES search_after, vượt cửa sổ 10k, sort page→position, loại image
-  → _batch_chunks: gom theo page order thành span ~char_budget; nếu doc khổng lồ thì
-    nới budget để batch ≤ max_batches (chặn số LLM call/chi phí)
+  → _batch_chunks: gom theo page order thành span ~char_budget; doc dài thì nới budget để
+    batch ≤ max_batches, tới tối đa 24.000 ký tự. Dài hơn nữa thì nhiều batch hơn; batch nào cũng gửi trọn
   → mỗi span: _summarize_batch → LLM(task="answer")  ← CỐ Ý dùng model FAST (flash),
     không phải task="summary"/pro: nhiều call song song, chỉ condense text given
-  → yield/return sections theo PAGE ORDER, batch nào lỗi thì skip
+  → yield/return sections theo PAGE ORDER. Batch lỗi: {page_start, page_end, failed: true}
+    (`iter_sections`: ("failed", part)), chat nêu tên các trang đó
 ```
 
 **Upstream callers:** `main.py` (2 REST endpoint) và `adapter/routers/chat.py`. Chat router gọi
-map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1 document:
+map-reduce path khi resolve được đúng 1 document và `_is_summary_request(message, title)`:
 `execute_chat_stream` dùng `iter_sections` (stream từng section qua SSE), `regenerate` dùng
 `generate_full`. Chat router render kết quả qua các helper `_summary_section_to_markdown` /
 `_summary_full_to_markdown` của chính nó, gắn `reasoning_path="summary_mapreduce"`.
@@ -120,12 +113,9 @@ map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1
 | `LLM_ROUTING_ENABLED` + `LLM_TASK_MODEL_MAP` | Quyết định model cho task `"mindmap"` / `"summary"` / `"answer"` qua `LLMGateway._resolve_client(task)`. Map riêng cho từng task nếu muốn (vd batch dùng flash). |
 
 ## Gotchas
-- **Mindmap cache giờ là Valkey/Redis, không còn in-process dict** (README cũ sai). Survive restart,
-  share giữa worker. Cache key = `sha256("title|focus|max_depth")`; mỗi document có thêm một
-  Redis SET index (`_doc_index_key`) gom mọi cache key của nó để `invalidate()` xóa sạch.
-  **Phải gọi `MindmapService().invalidate(title)` sau khi re-ingest** nếu không UI thấy mindmap cũ tới 24h.
-- **Redis lỗi → tự disable cache, không crash**: `RedisError` set `_valkey_disabled=True` (class-level)
-  và mọi call sau đó bỏ qua cache cho tới khi process restart.
+- **Mindmap cache nằm trong Valkey/Redis**, dùng chung giữa các process. Key có corpus version
+  (`common/corpus_version.py`), nên sau khi tài liệu được thêm, xoá hay đọc lại thì không cần gọi gì.
+- **Redis lỗi → bỏ qua cache cho lần gọi đó**, ghi một dòng warning; lần sau thử lại.
 - **`task="answer"` trong `_summarize_batch` là cố ý, không phải bug.** Map-reduce phát hàng chục call
   song song nên dùng model nhanh; nếu route batch sang pro model sẽ chậm/đắt. Overview + per-section
   vẫn dùng `task="summary"`.
@@ -136,6 +126,7 @@ map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1
   thay vào đó bold inline; `_summarize_section` vẫn `result.get("important_terms", [])` nhưng thường rỗng.
 - **`iter_sections` yield theo page order, không theo thứ tự hoàn thành**: tất cả batch chạy song song
   (`create_task`) nhưng `await` lần lượt theo index → section đầu phải xong trước khi stream section sau.
+  Đóng generator giữa chừng (người đọc rời đi) thì các batch còn lại bị huỷ.
 - **Không có Protocol / container override**: test phải patch `ElasticsearchStore` / `LLMGateway`
   ở module path của service, không inject qua `container.override(...)`.
 - **LLM trả JSON, không markdown fence**: mọi system prompt kết thúc bằng "Return ONLY JSON, no markdown

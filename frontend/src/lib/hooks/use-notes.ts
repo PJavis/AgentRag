@@ -3,7 +3,7 @@ import { notesApi } from '@/lib/api/notes'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { getApiErrorKey } from '@/lib/utils/error-handler'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { CreateNoteRequest, UpdateNoteRequest } from '@/lib/types/api'
 
 export function useNotes(notebookId?: string) {
@@ -20,6 +20,9 @@ export function useNote(id?: string, options?: { enabled?: boolean }) {
     queryKey: QUERY_KEYS.note(noteId),
     queryFn: () => notesApi.get(noteId),
     enabled: !!noteId && (options?.enabled ?? true),
+    // For the editor: asked for at every opening, and not again while somebody writes in it.
+    gcTime: 0,
+    staleTime: Infinity,
   })
 }
 
@@ -34,6 +37,8 @@ export function useCreateNote() {
       queryClient.invalidateQueries({ 
         queryKey: QUERY_KEYS.notes(variables.notebook_id) 
       })
+      // The cards of the notebooks show how many there are.
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       toast({
         title: t('common.success'),
         description: t('notebooks.noteCreatedSuccess'),
@@ -42,7 +47,7 @@ export function useCreateNote() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorKey(error, t('notebooks.failedToCreateNote')),
+        description: getApiErrorMessage(error, (key) => t(key), 'notebooks.failedToCreateNote'),
         variant: 'destructive',
       })
     },
@@ -57,9 +62,9 @@ export function useUpdateNote() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateNoteRequest }) =>
       notesApi.update(id, data),
-    onSuccess: (_, { id }) => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notes() })
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.note(id) })
+    onSuccess: () => {
+      // The note, and the list of its notebook, which the search page does not know
+      queryClient.invalidateQueries({ queryKey: ['notes'] })
       toast({
         title: t('common.success'),
         description: t('notebooks.noteUpdatedSuccess'),
@@ -68,7 +73,7 @@ export function useUpdateNote() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorKey(error, t('notebooks.failedToUpdateNote')),
+        description: getApiErrorMessage(error, (key) => t(key), 'notebooks.failedToUpdateNote'),
         variant: 'destructive',
       })
     },
@@ -85,6 +90,7 @@ export function useDeleteNote() {
     onSuccess: () => {
       // Invalidate all notes queries (with and without notebook IDs)
       queryClient.invalidateQueries({ queryKey: ['notes'] })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       toast({
         title: t('common.success'),
         description: t('notebooks.noteDeletedSuccess'),
@@ -93,7 +99,7 @@ export function useDeleteNote() {
     onError: (error: unknown) => {
       toast({
         title: t('common.error'),
-        description: getApiErrorKey(error, t('notebooks.failedToDeleteNote')),
+        description: getApiErrorMessage(error, (key) => t(key), 'notebooks.failedToDeleteNote'),
         variant: 'destructive',
       })
     },

@@ -13,8 +13,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from src.agentrag.adapter.db import AdapterTransformation
+from src.agentrag.adapter.db import AdapterSourceInsight, AdapterTransformation
+from src.agentrag.adapter.models import OptionalId
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import STAYS
+from src.agentrag.database.models import Document
 from src.agentrag.services.llm_gateway import LLMGateway
 
 router = APIRouter(prefix="/transformations")
@@ -115,11 +118,10 @@ class TransformationUpdate(BaseModel):
 
 
 class TransformationExecuteRequest(BaseModel):
-    transformation_id: str | None = None
+    transformation_id: OptionalId = None
     name: str | None = None
     input_text: str | None = None
     source_id: str | None = None         # auto-fetch full text from Document segments
-    model_id: str | None = None
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -135,21 +137,6 @@ async def list_transformations():
             )
         ).scalars().all()
         return [_fmt(t) for t in rows]
-
-
-@router.get("/default-prompt")
-async def get_default_prompt():
-    return {
-        "transformation_instructions": (
-            "Dùng tiếng Việt nếu nội dung là tiếng Việt; giữ thuật ngữ y khoa nguyên gốc; "
-            "trả lời ngắn gọn, có cấu trúc rõ ràng."
-        )
-    }
-
-
-@router.put("/default-prompt")
-async def update_default_prompt(body: dict):
-    return {"transformation_instructions": body.get("transformation_instructions", "")}
 
 
 async def _load_source_text(source_id: str) -> str:
@@ -192,11 +179,7 @@ async def execute_transformation(body: TransformationExecuteRequest):
     transformation: AdapterTransformation | None = None
     async with AsyncSessionLocal() as session:
         if body.transformation_id:
-            try:
-                tid = uuid.UUID(body.transformation_id)
-            except (ValueError, TypeError):
-                raise HTTPException(400, "Invalid transformation_id")
-            transformation = await session.get(AdapterTransformation, tid)
+            transformation = await session.get(AdapterTransformation, body.transformation_id)
         elif body.name:
             row = await session.execute(
                 select(AdapterTransformation).where(AdapterTransformation.name == body.name)
@@ -224,24 +207,23 @@ async def execute_transformation(body: TransformationExecuteRequest):
 
     # Optionally persist as a SourceInsight if source-derived
     if body.source_id:
-        from src.agentrag.adapter.db import AdapterSourceInsight
-        raw = body.source_id.removeprefix("source:")
         try:
-            sid = uuid.UUID(raw)
-            async with AsyncSessionLocal() as session:
+            sid = uuid.UUID(body.source_id.removeprefix("source:"))
+        except ValueError:
+            sid = None
+        async with AsyncSessionLocal() as session:
+            # Not when it was deleted while the model was writing.
+            if sid and await session.get(Document, sid, with_for_update=STAYS):
                 session.add(AdapterSourceInsight(
                     source_id=sid,
                     insight_type=transformation.name,
                     content=text,
                 ))
                 await session.commit()
-        except (ValueError, TypeError):
-            pass
 
     return {
         "output": text,
         "transformation_id": str(transformation.id),
-        "model_id": body.model_id,
     }
 
 
@@ -264,11 +246,7 @@ async def create_transformation(body: TransformationCreate):
 @router.get("/{transformation_id}")
 async def get_transformation(transformation_id: str):
     async with AsyncSessionLocal() as session:
-        try:
-            tid = uuid.UUID(transformation_id)
-        except (ValueError, TypeError):
-            raise HTTPException(400, "Invalid id")
-        t = await session.get(AdapterTransformation, tid)
+        t = await session.get(AdapterTransformation, uuid.UUID(transformation_id))
         if not t:
             raise HTTPException(404, "Transformation not found")
         return _fmt(t)

@@ -27,6 +27,13 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+// jsdom has no layout, so nothing ever changes its size
+window.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 // Mock @/lib/hooks/use-translation with standard t() function
 vi.mock('../lib/hooks/use-translation', () => {
   return {
@@ -60,6 +67,5 @@ vi.mock('@/lib/hooks/use-create-dialogs', () => ({
   useCreateDialogs: vi.fn(() => ({
     openSourceDialog: vi.fn(),
     openNotebookDialog: vi.fn(),
-    openPodcastDialog: vi.fn(),
   })),
 }))

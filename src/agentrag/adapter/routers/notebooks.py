@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import delete, func, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import delete, func, select
 
 from src.agentrag.adapter.db import AdapterNotebook, AdapterNote, adapter_notebook_sources
 from src.agentrag.adapter.models import NotebookCreate, NotebookResponse, NotebookUpdate
 from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.locks import CHANGES, STAYS
 from src.agentrag.database.models import Document
+from src.agentrag.ingestion.upload_jobs import link_to_notebooks
 
 router = APIRouter(prefix="/notebooks")
 
@@ -87,7 +87,7 @@ async def get_notebook(notebook_id: str):
 @router.put("/{notebook_id}")
 async def update_notebook(notebook_id: str, body: NotebookUpdate):
     async with AsyncSessionLocal() as session:
-        nb = await session.get(AdapterNotebook, uuid.UUID(notebook_id))
+        nb = await session.get(AdapterNotebook, uuid.UUID(notebook_id), with_for_update=CHANGES)
         if not nb:
             raise HTTPException(404, "Notebook not found")
         if body.name is not None:
@@ -96,59 +96,82 @@ async def update_notebook(notebook_id: str, body: NotebookUpdate):
             nb.description = body.description
         if body.archived is not None:
             nb.archived = body.archived
-        await session.commit()
+        await session.flush()
         await session.refresh(nb)
+        await session.commit()
         return _fmt(nb)
+
+
+async def notebook_stays(session, notebook_id: uuid.UUID) -> None:
+    """404 when it is gone, for example deleted in another tab."""
+    if not await session.get(AdapterNotebook, notebook_id, with_for_update=STAYS):
+        raise HTTPException(404, "Notebook not found")
+
+
+async def _linked_documents(session, notebook_id: uuid.UUID) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """Document ids linked to the notebook: (only here, also in another one)."""
+    links = adapter_notebook_sources
+    other = links.alias()
+    shared = (
+        select(other.c.document_id)
+        .where(other.c.document_id == links.c.document_id, other.c.notebook_id != notebook_id)
+        .exists()
+    )
+    rows = (
+        await session.execute(
+            select(links.c.document_id, shared).where(links.c.notebook_id == notebook_id)
+        )
+    ).all()
+    return [d for d, s in rows if not s], [d for d, s in rows if s]
 
 
 @router.get("/{notebook_id}/delete-preview")
 async def delete_preview(notebook_id: str):
+    nb_uuid = uuid.UUID(notebook_id)
     async with AsyncSessionLocal() as session:
-        sc = (
-            await session.execute(
-                select(func.count()).select_from(adapter_notebook_sources).where(
-                    adapter_notebook_sources.c.notebook_id == uuid.UUID(notebook_id)
-                )
-            )
-        ).scalar() or 0
-        return {"source_count": sc, "exclusive_source_count": sc}
+        exclusive, shared = await _linked_documents(session, nb_uuid)
+        notes = await session.scalar(select(func.count()).where(AdapterNote.notebook_id == nb_uuid))
+        return {
+            "source_count": len(exclusive) + len(shared),
+            "exclusive_source_count": len(exclusive),
+            "shared_source_count": len(shared),
+            "note_count": notes,
+        }
 
 
 @router.delete("/{notebook_id}")
 async def delete_notebook(notebook_id: str, delete_exclusive_sources: bool = False):
     from src.agentrag.services import document_service
 
-    purge_refs: list = []
-    async with AsyncSessionLocal() as session:
-        nb_uuid = uuid.UUID(notebook_id)
-        if delete_exclusive_sources:
-            doc_ids = (
-                await session.execute(
-                    select(adapter_notebook_sources.c.document_id).where(
-                        adapter_notebook_sources.c.notebook_id == nb_uuid
-                    )
-                )
-            ).scalars().all()
-            docs = [d for d in [await session.get(Document, i) for i in doc_ids] if d]
-            purge_refs = await document_service.delete_documents_in_session(session, docs)
-        await session.execute(
-            delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
-        )
-        await session.commit()
-    if purge_refs:
-        await document_service.purge_document_artifacts(purge_refs)
+    nb_uuid = uuid.UUID(notebook_id)
+    # Its documents are only unlinked by this (the link rows cascade).
+    delete_it = delete(AdapterNotebook).where(AdapterNotebook.id == nb_uuid)
+    if not delete_exclusive_sources:
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete_it)
+            await session.commit()
+        return {"message": "Notebook deleted"}
+    try:
+        async with document_service.deleting() as session:
+            # Before its documents, as an upload into it does. None is linked from here on.
+            await session.get(AdapterNotebook, nb_uuid, with_for_update=True)
+            only_here, _shared = await _linked_documents(session, nb_uuid)
+            refs = await document_service.delete_documents_in_session(session, only_here)
+            await session.execute(delete_it)
+            await document_service.commit_delete(session, refs)
+    except document_service.SearchIndexDown:
+        raise HTTPException(503, document_service.SEARCH_INDEX_DOWN) from None
     return {"message": "Notebook deleted"}
 
 
 @router.post("/{notebook_id}/sources/{source_id}")
 async def add_source_to_notebook(notebook_id: str, source_id: str):
     async with AsyncSessionLocal() as session:
-        await session.execute(
-            insert(adapter_notebook_sources).values(
-                notebook_id=uuid.UUID(notebook_id),
-                document_id=uuid.UUID(source_id),
-            ).on_conflict_do_nothing()
-        )
+        await notebook_stays(session, uuid.UUID(notebook_id))
+        doc = await session.get(Document, uuid.UUID(source_id.removeprefix("source:")), with_for_update=STAYS)
+        if not doc:
+            raise HTTPException(404, "Source not found")
+        await link_to_notebooks(session, doc.id, [notebook_id])
         await session.commit()
         return {"message": "Source added to notebook"}
 
@@ -159,17 +182,9 @@ async def remove_source_from_notebook(notebook_id: str, source_id: str):
         await session.execute(
             delete(adapter_notebook_sources).where(
                 adapter_notebook_sources.c.notebook_id == uuid.UUID(notebook_id),
-                adapter_notebook_sources.c.document_id == uuid.UUID(source_id),
+                adapter_notebook_sources.c.document_id == uuid.UUID(source_id.removeprefix("source:")),
             )
         )
         await session.commit()
         return {"message": "Source removed from notebook"}
 
-
-@router.post("/{notebook_id}/context")
-async def get_notebook_context(notebook_id: str, body: dict = {}):
-    return {
-        "context": "",
-        "source_count": 0,
-        "token_count": 0,
-    }

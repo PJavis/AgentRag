@@ -15,8 +15,29 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from collections import Counter
+from datetime import datetime, time
+from itertools import takewhile
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+from .text_file import read_text
+
+
+def _shown(value: Any, number_format: str | None = "") -> str:
+    """A value the way Excel shows it: 7% and not 0.07, a day without 00:00:00."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime) and value.time() == time():
+        return str(value.date())
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # A % in quotes, or after a backslash, is only written behind the number.
+        if "%" in re.sub(r'"[^"]*"|\\.', "", number_format or ""):
+            return f"{value * 100:.10g}%"
+        if float(value).is_integer():
+            return str(int(value))
+    return str(value)
 
 
 def _xlsx_to_sheets(file_path: str) -> list[tuple[str, list[list[str]]]]:
@@ -29,18 +50,14 @@ def _xlsx_to_sheets(file_path: str) -> list[tuple[str, list[list[str]]]]:
         ) from exc
 
     wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
-    sheets: list[tuple[str, list[list[str]]]] = []
-    for sheet_name in wb.sheetnames:
-        ws = wb[sheet_name]
-        rows = [
-            [str(cell.value) if cell.value is not None else "" for cell in row]
-            for row in ws.iter_rows()
-        ]
-        # Bỏ trailing empty rows
-        while rows and all(cell == "" for cell in rows[-1]):
-            rows.pop()
-        if rows:
-            sheets.append((sheet_name, rows))
+
+    def shown(cell) -> str:
+        try:
+            return _shown(cell.value, cell.number_format)
+        except IndexError:  # the program that wrote the file named a format and left it out
+            return _shown(cell.value)
+
+    sheets = [(name, [[shown(cell) for cell in row] for row in wb[name].iter_rows()]) for name in wb.sheetnames]
     wb.close()
     return sheets
 
@@ -53,56 +70,86 @@ def _xls_to_sheets(file_path: str) -> list[tuple[str, list[list[str]]]]:
             "xlrd is required for .xls parsing. Run: uv add xlrd"
         ) from exc
 
-    wb = xlrd.open_workbook(file_path)
-    sheets: list[tuple[str, list[list[str]]]] = []
-    for sheet in wb.sheets():
-        rows = [
-            [str(sheet.cell_value(r, c)) for c in range(sheet.ncols)]
-            for r in range(sheet.nrows)
-        ]
-        if rows:
-            sheets.append((sheet.name, rows))
-    return sheets
+    wb = xlrd.open_workbook(file_path, formatting_info=True)
+
+    def shown(cell) -> str:
+        if cell.ctype == xlrd.XL_CELL_ERROR:  # a number, 42 for #N/A
+            return xlrd.error_text_from_code[cell.value]
+        if cell.ctype == xlrd.XL_CELL_DATE and cell.value >= 0:
+            try:
+                moment = xlrd.xldate_as_datetime(cell.value, wb.datemode)
+                return _shown(moment if cell.value >= 1 else moment.time())
+            except OverflowError:  # after the year 9999: 20260102 was typed, and Excel shows ####
+                pass
+        return _shown(cell.value, wb.format_map[wb.xf_list[cell.xf_index].format_key].format_str)
+
+    return [(sheet.name, [[shown(cell) for cell in row] for row in sheet.get_rows()]) for sheet in wb.sheets()]
+
+
+def _regular(rows: list[list[str]]) -> tuple[int, int]:
+    """How many lines have the same number of cells, and how many cells that is."""
+    widths = Counter(len(row) for row in rows if len(row) > 1)
+    return max(((lines, width) for width, lines in widths.items()), default=(0, 0))
 
 
 def _csv_to_sheets(file_path: str) -> list[tuple[str, list[list[str]]]]:
-    path = Path(file_path)
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.reader(f))
-    return [(path.stem, rows)] if rows else []
+    """Excel separates with ";" where the comma is the decimal sign, as in Vietnam. The
+    right sign cuts the most lines into the same number of cells; when two are equal, the
+    comma loses, because it would cut "1,5 g" in two."""
+    text = read_text(file_path)
+    # What stands in quotes is one cell, whatever signs and line breaks are in it.
+    lines = re.sub(r'(^|[;\t,])"[^"]*(?:""[^"]*)*"', r"\1", text, flags=re.M).split("\n")
+    sign = max(";\t,", key=lambda sign: _regular([line.split(sign) for line in lines]))
+    return [(Path(file_path).stem, list(csv.reader(io.StringIO(text), delimiter=sign)))]
+
+
+def _rectangle(rows: list[list[str]]) -> list[list[str]]:
+    """Every line as long as the longest, without empty lines around and empty columns to the right."""
+    width = max((n for row in rows for n, cell in enumerate(row, 1) if cell.strip()), default=0)
+    rows = [[*row, *[""] * (width - len(row))][:width] for row in rows]
+    filled = [n for n, row in enumerate(rows) if any(cell.strip() for cell in row)]
+    return rows[filled[0] : filled[-1] + 1] if filled else []
+
+
+def _one_line(cell: str) -> str:
+    return "; ".join(filter(None, map(str.strip, cell.split("\n")))).replace("|", "\\|")
+
+
+def _kind(row: list[str]) -> list[str] | None:
+    """Of a line with a name and a number: 10-15 mg/kg and 5 mg/kg are of one kind, 1-5 tuổi is of another."""
+    return re.findall(r"[^\W\d]+", row[1]) if row[0] and re.search(r"\d", row[1]) else None
 
 
 def _rows_to_markdown(rows: list[list[str]], rows_per_batch: int = 8) -> str:
     """Chuyển rows thành markdown table(s).
 
-    Row đầu tiên là header. Nếu bảng lớn, chia thành nhiều sub-table,
-    mỗi sub-table đều có header riêng để khi chunker cắt, header vẫn
-    nằm cùng chunk với data rows.
+    Nếu bảng lớn, chia thành nhiều sub-table, mỗi sub-table đều có header riêng để khi
+    chunker cắt, header vẫn nằm cùng chunk với data rows.
+
+    The header is the first line with more than one cell: many tables have a title or a
+    note above them, which goes in front as text.
+
+    In two columns that text can be the only name of a column, beside an empty corner, and
+    say for whom the doses are and in which unit. So it goes with the parts below as well, as
+    long as every line is a name with a number of the same kind. After any other line it can be
+    another table, and a wrong age group is worse than none.
     """
-    if not rows:
-        return ""
-    header = rows[0]
-    sep = ["-" * max(len(h), 3) for h in header]
-    header_lines = [
-        "| " + " | ".join(header) + " |",
-        "| " + " | ".join(sep) + " |",
-    ]
+    rows = [[_one_line(cell) for cell in row] for row in rows]
+    top = next((n for n, row in enumerate(rows) if sum(map(bool, row)) > 1), 0)
+    above = [" ".join(filter(None, row)) for row in rows[:top] if any(row)]
+    header, *data = rows[top:]
 
-    data_rows = rows[1:]
-    if not data_rows:
-        return "\n".join(header_lines)
-
-    # Split data into batches, each prefixed with the header
-    batches: list[str] = []
-    for start in range(0, len(data_rows), rows_per_batch):
-        batch = data_rows[start : start + rows_per_batch]
-        lines = list(header_lines)
-        for row in batch:
-            padded = row + [""] * (len(header) - len(row))
-            lines.append("| " + " | ".join(padded[: len(header)]) + " |")
-        batches.append("\n".join(lines))
-
-    return "\n\n".join(batches)
+    lines = ["| " + " | ".join(row) + " |" for row in (header, ["-" * max(len(h), 3) for h in header], *data)]
+    batches = [lines[:2] + lines[n : n + rows_per_batch] for n in range(2, len(lines), rows_per_batch)]
+    front = [f"**{line}**" for line in above]
+    kind = _kind(header) if len(header) == 2 else None
+    if kind is not None and sum(map(len, front)) <= 200:
+        alike = sum(1 for _ in takewhile(lambda row: _kind(row) == kind, data))
+        for n, part in enumerate(batches):
+            # A part has to fit into a passage of 512 tokens, and 600 characters do so even in capitals.
+            if 0 < n * rows_per_batch < alike and len("\n".join(front + part)) <= 600:
+                part[:0] = front
+    return "\n\n".join([*above, *map("\n".join, batches or [lines])])
 
 
 def _rows_to_csv_text(sheet_name: str, rows: list[list[str]]) -> str:
@@ -141,12 +188,11 @@ class ExcelParser:
         else:
             raise ValueError(f"ExcelParser does not support extension: {ext}")
 
+        sheets = [(name, rows) for name, cells in sheets if (rows := _rectangle(cells))]
         sections: list[str] = []
         total_rows = 0
 
         for sheet_name, rows in sheets:
-            if not rows:
-                continue
             total_rows += len(rows) - 1  # trừ header
 
             if mode == "markdown":

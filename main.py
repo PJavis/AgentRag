@@ -1,21 +1,24 @@
 # main.py
+import asyncio
 import os
 import shutil
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
+from typing import Any, Literal
 
-from fastapi import FastAPI, Body, HTTPException, UploadFile, File
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from openai import RateLimitError
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.agentrag.chat.history import ConversationStore
-from src.agentrag.chat.turns import load_history, record_turn_memory
+from src.agentrag.chat.turns import load_history, record_turn_memory, save_question, save_streamed_turn
 from src.agentrag.services import document_service
 from src.agentrag.common.langfuse_client import init_langfuse, langfuse_flush
 from src.agentrag.common.phoenix_client import init_phoenix
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.mcp.app import mcp
 from src.agentrag.config_validation import validate_settings
@@ -24,14 +27,18 @@ from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.database.models import Document
 from src.agentrag.health.providers import collect_provider_health
 from src.agentrag.ingestion.pipeline import ingest_folder
+from src.agentrag.ingestion.upload_jobs import watch_uploads
 from src.agentrag.worker.pool import init_pool, close_pool, get_pool
 from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
+from src.agentrag.retrieval.reranker import load_in_background
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.services.llm_gateway import LLMGateway
 from src.agentrag.adapter.db import create_adapter_tables
 from src.agentrag.adapter.app import adapter
 from src.agentrag.adapter import admin as adapter_admin
 from src.agentrag.adapter.auth import RootAuthMiddleware
+from src.agentrag.adapter.auth_service import jwt_secret
+from src.agentrag.adapter.models import Limit, OptionalId, OptionalTitle, PassageLimit, Question
 from src.agentrag.common.build_info import log_build_banner
 
 
@@ -42,16 +49,21 @@ async def lifespan(app: FastAPI):
     # error, so provenance has to be visible without anyone opening a doc.
     log_build_banner("api")
     validate_settings(settings)
+    if settings.AUTH_ENABLED:
+        jwt_secret()  # refuse to start without a usable signing secret
     await check_embedding_dims_at_startup(settings)
     init_langfuse()
     init_phoenix()
     await init_pool(settings.REDIS_URL or "redis://127.0.0.1:6379/0")
     await create_adapter_tables()
+    load_in_background()
+    watching = asyncio.create_task(watch_uploads())
     # A mounted app's lifespan never runs, so FastMCP's session manager has to be
     # started here — without it every /mcp/mcp call failed with
     # "Task group is not initialized".
     async with mcp.session_manager.run():
         yield
+    watching.cancel()
     langfuse_flush()
     await close_pool()
     # Close shared aiohttp-backed clients to silence "Unclosed connector".
@@ -103,22 +115,20 @@ async def config_validate():
 
 @app.get("/health/providers")
 async def provider_health():
-    report = collect_provider_health(settings)
+    report = await asyncio.to_thread(collect_provider_health, settings)
     if not report["ok"]:
         raise HTTPException(status_code=400, detail=report)
     return report
 
 
+class FolderToIngest(BaseModel):
+    folder_path: str = Field(min_length=1)
+    graph_ingest_mode: Literal["sync", "async"] | None = None
+
+
 @app.post("/ingest/folder")
-async def ingest(payload: dict = Body(...)):
-    folder_path = payload.get("folder_path")
-    if not folder_path:
-        raise HTTPException(status_code=400, detail="folder_path is required")
-    mode = payload.get("graph_ingest_mode")
-    if mode is not None and mode not in ("sync", "async"):
-        raise HTTPException(status_code=400, detail="graph_ingest_mode must be 'sync' or 'async'")
-    result = await ingest_folder(folder_path, graph_ingest_mode=mode)
-    return result
+async def ingest(body: FolderToIngest):
+    return await ingest_folder(body.folder_path, graph_ingest_mode=body.graph_ingest_mode)
 
 
 @app.post("/ingest/upload")
@@ -133,6 +143,11 @@ async def ingest_upload(file: UploadFile = File(...)):
         result = await ingest_folder(tmp_dir)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+    # A folder reports each file. For a single one, 200 would say that it was ingested.
+    if not result["documents"]:
+        raise HTTPException(415, f"Files of this type cannot be ingested: {os.path.basename(dest)}")
+    if result["documents"][0]["status"] == "failed":
+        raise HTTPException(503 if result["stopped_by"] else 422, result["documents"][0]["skip_reason"])
     return result
 
 
@@ -172,7 +187,7 @@ _STATUS_ORDER = {"processing": 0, "queued": 1, "pending": 2, "failed": 3, "done"
 
 
 @app.get("/documents")
-async def list_documents(limit: int = 50):
+async def list_documents(limit: Limit = 50):
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(Document).limit(limit)
@@ -207,32 +222,27 @@ async def list_documents(limit: int = 50):
 @app.delete("/documents/{document_id}")
 async def delete_document(document_id: str):
     _require_uuid(document_id, "document")
-    result = await document_service.delete_document(uuid.UUID(document_id))
+    try:
+        result = await document_service.delete_document(uuid.UUID(document_id))
+    except document_service.SearchIndexDown:
+        raise HTTPException(status_code=503, detail=document_service.SEARCH_INDEX_DOWN) from None
     if result is None:
         raise HTTPException(status_code=404, detail="document not found")
     return {"ok": True, **result}
 
 
+class SearchQuery(BaseModel):
+    query: Question
+    mode: str = "hybrid_kg"
+    top_k: PassageLimit | None = None
+    document_title: OptionalTitle = None
+    rerank: bool | None = None
+
+
 @app.post("/search")
-async def search(payload: dict = Body(...)):
-    query = payload.get("query")
-    if not query:
-        raise HTTPException(status_code=400, detail="query is required")
-
-    mode = payload.get("mode", "hybrid_kg")
-    top_k = payload.get("top_k")
-    document_title = payload.get("document_title")
-    rerank = payload.get("rerank")
-
+async def search(body: SearchQuery):
     try:
-        retriever = ElasticsearchRetriever()
-        result = await retriever.search(
-            query=query,
-            mode=mode,
-            top_k=top_k,
-            document_title=document_title,
-            rerank=rerank,
-        )
+        result = await ElasticsearchRetriever().search(**body.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
@@ -268,37 +278,40 @@ async def graph_status(document_id: str):
     }
 
 
-@app.post("/chat")
-async def chat(payload: dict = Body(...)):
-    question = payload.get("question")
-    if not question:
-        raise HTTPException(status_code=400, detail="question is required")
-    document_title = payload.get("document_title")
-    conversation_id = payload.get("conversation_id")
-    conversation_title = payload.get("conversation_title")
-    store = ConversationStore()
-    conversation = await store.get_or_create_conversation(
-        conversation_id=conversation_id,
-        title=conversation_title,
+class ChatQuestion(BaseModel):
+    question: Question
+    document_title: OptionalTitle = None
+    conversation_id: OptionalId = None  # none, or an unknown one: a new conversation
+    conversation_title: str | None = None
+
+
+async def _conversation_of(store: ConversationStore, body: ChatQuestion) -> dict[str, Any]:
+    return await store.get_or_create_conversation(
+        conversation_id=str(body.conversation_id) if body.conversation_id else None,
+        title=body.conversation_title,
     )
+
+
+@app.post("/chat")
+async def chat(body: ChatQuestion):
+    question, document_title = body.question, body.document_title
+    store = ConversationStore()
+    conversation = await _conversation_of(store, body)
     history = await load_history(store, conversation["conversation_id"])
     agent = get_agent_service()
     try:
-        await store.append_message(
-            conversation_id=conversation["conversation_id"],
-            role="user",
-            content=question,
-            extra_metadata={"document_title": document_title},
-        )
         cid = conversation["conversation_id"]
+        await save_question(store, cid, question, history, {"document_title": document_title})
         result = await agent.chat(
             question=question,
             document_title=document_title,
             chat_history=history,
             conversation_id=cid,
         )
+        if result.get("reasoning_path") == "timeout":
+            raise RuntimeError(result["answer"])
         assistant_content = result.get("answer", "")
-        await store.append_message(
+        stored = await store.append_message(
             conversation_id=cid,
             role="assistant",
             content=assistant_content,
@@ -307,43 +320,38 @@ async def chat(payload: dict = Body(...)):
             timings_ms=result.get("timings_ms", {}),
             extra_metadata={"document_title": document_title},
         )
-        await record_turn_memory(cid, question, assistant_content)
+        await record_turn_memory(cid, question, assistant_content, stored)
         result["conversation_id"] = cid
         return result
     except RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except RuntimeError as exc:  # no answer from the model, or not in time
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+class MindmapRequest(BaseModel):
+    document_title: str = Field(min_length=1)
+    focus_topic: str | None = None
+    max_depth: int = 3
 
 
 @app.post("/generate/mindmap")
-async def generate_mindmap(payload: dict = Body(...)):
+async def generate_mindmap(body: MindmapRequest):
     """Generate a Mermaid mindmap for a document."""
-    document_title = payload.get("document_title")
-    if not document_title:
-        raise HTTPException(status_code=400, detail="document_title is required")
     from src.agentrag.generation.mindmap_service import MindmapService
-    service = MindmapService()
-    return await service.generate(
-        document_title=document_title,
-        focus_topic=payload.get("focus_topic"),
-        max_depth=int(payload.get("max_depth", 3)),
-    )
+    return await MindmapService().generate(**body.model_dump())
+
+
+class SummaryRequest(BaseModel):
+    document_title: str = Field(min_length=1)
+    style: Literal["study_note", "clinical", "quick_review"] = "study_note"
 
 
 @app.post("/generate/summary")
-async def generate_summary(payload: dict = Body(...)):
+async def generate_summary(body: SummaryRequest):
     """Generate a structured medical summary for a document."""
-    document_title = payload.get("document_title")
-    if not document_title:
-        raise HTTPException(status_code=400, detail="document_title is required")
-    style = payload.get("style", "study_note")
-    if style not in ("study_note", "clinical", "quick_review"):
-        raise HTTPException(
-            status_code=400,
-            detail="style must be one of: study_note, clinical, quick_review",
-        )
     from src.agentrag.generation.summary_service import SummaryService
-    service = SummaryService()
-    return await service.generate(document_title=document_title, style=style)
+    return await SummaryService().generate(**body.model_dump())
 
 
 @app.get("/metrics")
@@ -353,24 +361,24 @@ async def metrics():
     return gateway.cost_summary()
 
 
+class NewConversation(BaseModel):
+    title: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
 @app.post("/conversations")
-async def create_conversation(payload: dict = Body(default={})):
-    store = ConversationStore()
-    conversation = await store.create_conversation(
-        title=payload.get("title"),
-        extra_metadata=payload.get("metadata"),
-    )
-    return conversation
+async def create_conversation(body: NewConversation = NewConversation()):
+    return await ConversationStore().create_conversation(title=body.title, extra_metadata=body.metadata)
 
 
 @app.get("/conversations")
-async def list_conversations(limit: int = 20):
+async def list_conversations(limit: Limit = 20):
     store = ConversationStore()
     return {"conversations": await store.list_conversations(limit=limit)}
 
 
 @app.get("/conversations/{conversation_id}/messages")
-async def list_conversation_messages(conversation_id: str, limit: int = 20):
+async def list_conversation_messages(conversation_id: str, limit: Limit = 20):
     _require_uuid(conversation_id, "conversation")
     store = ConversationStore()
     conversation = await store.get_conversation(conversation_id)
@@ -394,74 +402,26 @@ async def delete_conversation(conversation_id: str):
 
 
 @app.post("/chat/stream")
-async def chat_stream(payload: dict = Body(...)):
+async def chat_stream(body: ChatQuestion):
     """SSE streaming chat. Returns Server-Sent Events with event types: status, token, done, error."""
-    question = payload.get("question")
-    if not question:
-        raise HTTPException(status_code=400, detail="question is required")
-    document_title = payload.get("document_title")
-    conversation_id = payload.get("conversation_id")
-    conversation_title = payload.get("conversation_title")
-
+    question, document_title = body.question, body.document_title
     store = ConversationStore()
-    conversation = await store.get_or_create_conversation(
-        conversation_id=conversation_id,
-        title=conversation_title,
-    )
+    conversation = await _conversation_of(store, body)
     history = await load_history(store, conversation["conversation_id"])
-    await store.append_message(
-        conversation_id=conversation["conversation_id"],
-        role="user",
-        content=question,
-        extra_metadata={"document_title": document_title},
-    )
+    stream_cid = conversation["conversation_id"]
+    await save_question(store, stream_cid, question, history, {"document_title": document_title})
 
     agent = get_agent_service()
+    frames = agent.chat_stream(
+        question=question,
+        document_title=document_title,
+        chat_history=history,
+        conversation_id=stream_cid,
+    )
 
-    stream_cid = conversation["conversation_id"]
-
-    async def event_generator():
-        collected_tokens: list[str] = []
-        stream_done = False
-        stream_error = False
-        async for chunk in agent.chat_stream(
-            question=question,
-            document_title=document_title,
-            chat_history=history,
-            conversation_id=stream_cid,
-        ):
-            if chunk.startswith("event: error"):
-                stream_error = True
-            elif chunk.startswith("event: done"):
-                stream_done = True
-            if chunk.startswith("event: token"):
-                import json as _json
-                data_line = chunk.split("data: ", 1)[-1].strip()
-                try:
-                    token = _json.loads(data_line).get("text", "")
-                    collected_tokens.append(token)
-                except Exception:
-                    pass
-            yield chunk
-
-        full_answer = "".join(collected_tokens)
-        if full_answer:
-            await store.append_message(
-                conversation_id=stream_cid,
-                role="assistant",
-                content=full_answer,
-                extra_metadata={"document_title": document_title},
-            )
-            await record_turn_memory(
-                stream_cid, question, full_answer, failed=stream_error or not stream_done
-            )
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "X-Conversation-Id": stream_cid,
-        },
+    return stream_response(
+        save_streamed_turn(
+            frames, store, stream_cid, question, metadata={"document_title": document_title}
+        ),
+        headers={"X-Conversation-Id": stream_cid},
     )

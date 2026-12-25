@@ -4,7 +4,7 @@
 #   make install            docker up + uv sync + npm install + alembic migrate
 #   make seed-ontology      seed medical taxonomy + backfill ES tags  (S5)
 #   make dev                api + worker + frontend  (foreground, Ctrl+C all)
-#   make health             curl /config/validate + /on/api/auth/status
+#   make health             what the running API can reach (needs a token)
 #
 # RUN A SINGLE COMPONENT
 #   make api                FastAPI dev server   (reload)
@@ -20,7 +20,7 @@
 #   make stop               kill background servers
 #
 # S1 — COST & TOKEN DASHBOARD
-#   make cost-reset         clear in-memory LLM cost ledger
+#   make cost-reset         clear the LLM cost ledger
 #   make dashboard-open     open http://localhost:3000/cost in browser
 #
 # S5 — ONTOLOGY / DOMAIN PARTITION
@@ -36,7 +36,6 @@
 #
 # TESTS
 #   make test               full pytest suite (needs Postgres + ES up)
-#   make test-fast          unit-ish suite — skips infra-dependent tests
 #
 # All commands assume this repo's root as cwd.
 
@@ -55,6 +54,10 @@ UVICORN_HOST ?= 0.0.0.0
 UVICORN_RELOAD ?= --reload
 UVICORN_WORKERS ?= 1
 
+# The code is imported as src.agentrag, from the repo root. Without this, scripts
+# started by a target (mine-pairs, mine-sft, …) do not find it.
+export PYTHONPATH := .
+
 # ── Help ──────────────────────────────────────────────────────────────────────
 
 .PHONY: help
@@ -63,8 +66,9 @@ help:
 
 # ── Install ───────────────────────────────────────────────────────────────────
 
+# env comes first: Docker reads the database password from .env.
 .PHONY: install
-install: docker-up env uv-sync frontend-install migrate
+install: env docker-up uv-sync frontend-install migrate
 	@echo
 	@echo "✅ Install complete. Run \`make dev\` to start everything."
 
@@ -94,18 +98,16 @@ use-preset:
 	@if [ ! -f presets/tier-$(TIER).env ]; then \
 	  echo "❌ presets/tier-$(TIER).env not found"; exit 1; \
 	fi
-	@if [ -f .env ]; then \
-	  ts=$$(date +%Y%m%d-%H%M%S); \
-	  cp .env .env.bak-$$ts && \
-	  echo "💾 Backed up existing .env → .env.bak-$$ts"; \
-	fi
-	cp presets/tier-$(TIER).env .env
-	@echo "✅ Applied tier-$(TIER) preset → .env"
-	@echo "   Add secrets (OPENAI_API_KEY, GEMINI_API_KEY, …) if needed."
+	@[ -f .env ] || cp .env.example .env
+	@backup=.env.bak-$$(date +%Y%m%d-%H%M%S); \
+	cp .env $$backup && echo "💾 Backed up .env → $$backup" && \
+	keys=$$(grep -oE '^[A-Z][A-Z0-9_]*=' presets/tier-$(TIER).env | paste -sd'|' -) && \
+	{ grep -vE "^($$keys)" $$backup; echo; cat presets/tier-$(TIER).env; } > .env
+	@echo "✅ Applied tier-$(TIER) preset to .env. Your other settings and keys stay."
 
 .PHONY: uv-sync
 uv-sync:
-	uv sync
+	uv sync --extra dev
 
 .PHONY: frontend-install
 frontend-install:
@@ -114,27 +116,30 @@ frontend-install:
 
 # ── Infra ─────────────────────────────────────────────────────────────────────
 
+# tei-rerank needs an NVIDIA GPU, so it starts only when .env uses it.
+TEI_RERANK = $(if $(shell grep -s '^RETRIEVAL_RERANK_BACKEND=tei' .env),--profile tei-rerank)
+INFRA = postgres elasticsearch valkey $(if $(TEI_RERANK),tei-rerank)
 .PHONY: docker-up
 docker-up:
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 
 .PHONY: docker-down
 docker-down:
-	docker compose down
+	docker compose --profile tei-rerank down
 
 # Bring up the full app stack (api + worker + frontend) inside docker
 .PHONY: docker-up-app
 docker-up-app:
-	docker compose --profile app up -d --build
+	docker compose --profile app $(TEI_RERANK) up -d --build
 
 # Bring up the edge layer (nginx) — front of api+frontend, listens on :80
 .PHONY: docker-up-edge
 docker-up-edge:
-	docker compose --profile app --profile edge up -d --build
+	docker compose --profile app --profile edge $(TEI_RERANK) up -d --build
 
 .PHONY: docker-down-app
 docker-down-app:
-	docker compose --profile app --profile edge down
+	docker compose --profile app --profile edge --profile tei-rerank down
 
 # Deploy from prebuilt DockerHub images — pull-only, never builds on the box.
 # Uses docker-compose.deploy.yml (pull_policy: always) so a clean box runs the
@@ -143,8 +148,8 @@ docker-down-app:
 DEPLOY_COMPOSE = -f docker-compose.yml -f docker-compose.deploy.yml
 .PHONY: docker-deploy
 docker-deploy:
-	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge pull
-	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge up -d --wait
+	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge $(TEI_RERANK) pull
+	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge $(TEI_RERANK) up -d --wait
 
 # Bring up Ollama container, then pull every model your .env references.
 # Provider/model pairs scanned: EMBEDDING, EXTRACTION, AGENT, RETRIEVAL_RERANK, VISION.
@@ -189,7 +194,7 @@ migrate:
 # Idempotent. Safe to re-run; upserts by (canonical_norm, source).
 .PHONY: seed-ontology
 seed-ontology: backfill-tags-prepare
-	PYTHONPATH=. uv run python scripts/seed_ontology.py \
+	uv run python scripts/seed_ontology.py \
 	  --yaml data/ontology/custom_terms.yaml \
 	  $$([ -f data/ontology/icd10_vn.csv ] && echo "--icd10 data/ontology/icd10_vn.csv")
 	$(MAKE) -s backfill-tags
@@ -200,21 +205,21 @@ backfill-tags-prepare:
 
 .PHONY: backfill-tags
 backfill-tags:
-	PYTHONPATH=. uv run python scripts/backfill_tags.py
+	uv run python scripts/backfill_tags.py
 
 .PHONY: backfill-tags-dry
 backfill-tags-dry:
-	PYTHONPATH=. uv run python scripts/backfill_tags.py --dry-run
+	uv run python scripts/backfill_tags.py --dry-run
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 
 .PHONY: api
 api:
-	uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD)
+	uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) --timeout-keep-alive 75
 
 .PHONY: api-prod
 api-prod:
-	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app
+	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app --timeout 600 --keep-alive 75
 
 .PHONY: frontend
 frontend:
@@ -251,7 +256,7 @@ $(LOG_DIR):
 
 .PHONY: api-bg
 api-bg: $(LOG_DIR)
-	@nohup uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) \
+	@nohup uv run uvicorn main:app --host $(UVICORN_HOST) --port $(API_PORT) $(UVICORN_RELOAD) --timeout-keep-alive 75 \
 	  > $(LOG_DIR)/api.log 2>&1 & echo $$! > $(LOG_DIR)/api.pid
 	@echo "🟢 api → $(LOG_DIR)/api.log (pid $$(cat $(LOG_DIR)/api.pid))"
 
@@ -313,7 +318,7 @@ reset:
 	$(MAKE) -s stop || true
 	docker compose --profile app --profile edge down -v --remove-orphans
 	rm -rf .cache/agentrag
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 	$(MAKE) -s migrate
 	@echo "✅ Reset complete. Run \`make dev\` to start."
 
@@ -325,7 +330,7 @@ reset-data:
 	rm -rf .cache/agentrag
 	rm -rf data/images/*
 	rm -rf $(LOG_DIR)
-	docker compose up -d --wait
+	docker compose up -d --wait $(INFRA)
 	$(MAKE) -s migrate
 	@echo "✅ Data wiped. Infra back up. Run \`make dev\`."
 
@@ -359,27 +364,28 @@ deepclean: clean
 
 # ── Tests / health ────────────────────────────────────────────────────────────
 
+# Exit code 0 only when the API answers and reaches everything it needs. It asks with
+# AGENTRAG_API_TOKEN (environment or .env), else with OPEN_NOTEBOOK_PASSWORD.
 .PHONY: health
 health:
-	@# Root routes need a bearer token: AGENTRAG_API_TOKEN, else OPEN_NOTEBOOK_PASSWORD from .env.
-	@TOKEN="$${AGENTRAG_API_TOKEN:-$$(.venv/bin/python -c 'from src.agentrag.config import settings; print(settings.OPEN_NOTEBOOK_PASSWORD or "")' 2>/dev/null | tail -n 1)}"; \
-	curl -fsS -H "Authorization: Bearer $$TOKEN" http://127.0.0.1:$(API_PORT)/config/validate || (echo "API not reachable on :$(API_PORT), or token rejected"; exit 1)
-	@curl -fsS http://127.0.0.1:$(API_PORT)/on/api/auth/status
+	@uv run python scripts/ops/stack_monitor.py --api-only --api-url http://127.0.0.1:$(API_PORT)
 
 .PHONY: test
 test:
 	uv run pytest -q
 
-# Skips ontology/* + ingestion/* (need Postgres). Use after `make install`
-# but before docker stack is fully wired.
-.PHONY: test-fast
-test-fast:
-	uv run pytest -q --ignore=tests/ontology --ignore=tests/ingestion
-	# tests/ingestion is skipped wholesale above because a few of its tests need
-	# ontology data. These have no infra dependency and gate the table-probe
-	# arm-B safety check, so they run as their own invocation — an --ignore'd
-	# directory cannot be re-included within the same pytest command.
-	uv run pytest -q tests/ingestion/test_table_quality.py
+# Give an existing account admin rights: make admin EMAIL=you@example.com
+# In docker: docker compose exec api python cli.py users make-admin <email>
+.PHONY: admin
+admin:
+	uv run python cli.py users make-admin "$(EMAIL)"
+
+# Separate database for tests that write rows; tests/conftest.py never uses the
+# app's own. Needs the postgres container up.
+.PHONY: test-db
+test-db:
+	docker compose exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '"'"'$${POSTGRES_DB}_test'"'"'" | grep -q 1 || createdb -U "$$POSTGRES_USER" "$${POSTGRES_DB}_test"'
+	POSTGRES_DB="$$(docker compose exec -T postgres printenv POSTGRES_DB | tr -d '\r')_test" uv run alembic upgrade head
 
 # ── S1: Cost dashboard helpers ────────────────────────────────────────────────
 .PHONY: cost-reset
@@ -393,10 +399,6 @@ dashboard-open:
 	@command -v xdg-open >/dev/null && xdg-open http://localhost:$(FRONTEND_PORT)/cost \
 	  || command -v open >/dev/null && open http://localhost:$(FRONTEND_PORT)/cost \
 	  || echo "Open http://localhost:$(FRONTEND_PORT)/cost"
-
-.PHONY: bench-ingest
-bench-ingest:
-	uv run python scripts/benchmark_ingest.py data/test_docs/SYSTEM_DESIGN.md
 
 # ── Finetune loop (16 GB GPU box) ─────────────────────────────────────────────
 # See docs/FINETUNE_STRATEGY.md for the full plan.

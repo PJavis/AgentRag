@@ -84,21 +84,24 @@ class HybridChunker:
         Markers (\x00P{N}\x00) are injected by PDFParser. For non-PDF content
         (no markers) this is a no-op — page_start and page_end stay None.
         """
-        last_page: int | None = None
+        seen: list[int] = []
         for chunk in chunks:
             content = chunk["content"]
-            page_nums = [int(m) for m in _PAGE_MARKER_RE.findall(content)]
+            markers = list(_PAGE_MARKER_RE.finditer(content))
+            page_nums = [int(m[1]) for m in markers]
             if page_nums:
-                chunk["page_start"] = page_nums[0]
+                start = page_nums[0]
+                # Text before the first marker is the end of the page before it;
+                # the section heading that `chunk` repeats there is not.
+                lead = content[: markers[0].start()].removeprefix(chunk.get("section_path") or "")
+                if lead.strip():
+                    start = next((page for page in reversed(seen) if page < start), start)
+                chunk["page_start"] = start
                 chunk["page_end"] = page_nums[-1]
-                last_page = page_nums[-1]
-            elif last_page is not None:
-                # Chunk is entirely within the page containing the last marker
-                chunk["page_start"] = last_page
-                chunk["page_end"] = last_page
+                seen += page_nums
             else:
-                chunk["page_start"] = None
-                chunk["page_end"] = None
+                # Entirely within the page of the last marker, if there was one.
+                chunk["page_start"] = chunk["page_end"] = seen[-1] if seen else None
 
             # Strip markers from content and recompute hash
             if page_nums:

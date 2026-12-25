@@ -4,19 +4,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
-import time
+import unicodedata
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from pathlib import Path
 
 from cachetools import TTLCache
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from src.agentrag.adapter.auth import get_identity, is_admin
 from src.agentrag.observability.activity import record_event
 from src.agentrag.adapter.db import AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.adapter.models import (
+    ChatFeedback,
     ChatMessage,
     ChatSessionResponse,
     ChatSessionWithMessagesResponse,
@@ -29,12 +33,25 @@ from src.agentrag.adapter.models import (
     SendMessageRequest,
     UpdateSessionRequest,
 )
+from src.agentrag.adapter.routers.models import offered_pick
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.chat.history import ConversationStore
-from src.agentrag.chat.turns import attach_follow_ups, load_history, record_turn_memory
+from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of, question_in_full
+from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
+from src.agentrag.chat.turns import (
+    attach_follow_ups,
+    forget_turns_since,
+    load_history,
+    record_turn_memory,
+    save_question,
+    save_streamed_turn,
+)
+from src.agentrag.common.corpus_version import get_corpus_version
+from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
-from src.agentrag.database.models import Conversation, Document, Segment
+from src.agentrag.database.models import Document, Segment
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -49,11 +66,28 @@ def _conv_to_session(conv: dict, message_count: int = 0) -> dict:
         id=conv["conversation_id"],
         notebook_id=meta.get("notebook_id", ""),
         title=conv.get("title"),
-        model_override=meta.get("model_override"),
+        model_override=offered_pick(meta.get("model_override")),
         message_count=message_count,
         created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
     ).model_dump()
+
+
+def _picked_model(model_id: str | None) -> str | None:
+    """The picker sends `prefix::provider::model`. Keep the bare model name
+    (e.g. deepseek-v4-pro) so AgentLLM's prefix routing applies. None, which is the
+    default model, for one that is not offered: a question to it could only fail."""
+    pick = offered_pick(model_id)
+    return pick.split("::")[-1] if pick else None
+
+
+async def _save_session_changes(store: ConversationStore, session_id: str, body: UpdateSessionRequest) -> dict:
+    """Persist a rename or a model pick. An explicit null resets the model."""
+    picked = {"model_override": body.model_override} if "model_override" in body.model_fields_set else None
+    conv = await store.update_conversation(session_id, title=body.title, metadata=picked)
+    if not conv:
+        raise HTTPException(404, "Session not found")
+    return conv
 
 
 _ROLE_TO_TYPE = {"user": "human", "assistant": "ai", "human": "human", "ai": "ai"}
@@ -80,6 +114,7 @@ def _msg_to_chat(msg: dict) -> dict:
         plan_subqueries=extra.get("plan_subqueries"),
         sql_query=extra.get("sql_query"),
         follow_ups=extra.get("follow_ups"),
+        source_ids=extra.get("source_ids"),
         timestamp=msg.get("created_at"),
     ).model_dump()
 
@@ -90,17 +125,24 @@ async def _get_document_title(source_id: str) -> str | None:
         return doc.title if doc else None
 
 
-# Patterns the user might type to refer to a document by short name:
-#   "lec10", "Lec 10", "LEC 10", "lec.10"
-#   "bài 12", "Bài12"
-#   "chương 3", "chuong 3", "Chuong3"
-#   "file <foo>"
-_FILENAME_HINT_RE = re.compile(
-    # No trailing `\b` so 'Lec10' is captured as ('lec', '10').
-    # Word-style kinds (chương/bài/file) still get the leading boundary.
-    r"\b(?P<kind>chương|chuong|chapter|bài|bai|file|lec)\.?\s*(?P<num>\d{1,3})?",
-    re.IGNORECASE | re.UNICODE,
+# How a question or a title names a document: "lec10", "Lec. 10", "Bài12",
+# "chuong_03", "bài số 3". The number is required: "bài", "chương" and "file" alone
+# are ordinary words ("theo bài này"). `more` is a second number ("bài 1 và 2",
+# "bài 1 tới 3") or a part of the first ("bài 2.3").
+_DOCUMENT_NAME_RE = re.compile(
+    r"(?<![^\W_])(?P<kind>chương|chuong|chapter|bài|bai|file|lecture|lec)[\s._-]*(?:số\s*)?(?P<num>\d{1,3})(?!\d)"
+    r"(?P<more>\s*(?:[,;&+/.–-]|và|với|đến|tới|hoặc|hay|cùng|and|or|to)?\s*(?:số\s*)?\d)?",
+    re.IGNORECASE,
 )
+_SAME_KIND = {"chuong": "chương", "chapter": "chương", "bai": "bài", "lecture": "lec"}
+
+
+def _names_in(text: str) -> set[tuple[str, int]]:
+    """{("chương", 3), ...}: file names from a Mac spell "ư" as two characters."""
+    return {
+        (_SAME_KIND.get(kind := m["kind"].lower(), kind), int(m["num"]))
+        for m in _DOCUMENT_NAME_RE.finditer(unicodedata.normalize("NFC", text))
+    }
 
 
 async def _list_notebook_documents(notebook_id: str | None) -> list[tuple[str, str]]:
@@ -137,10 +179,13 @@ async def _resolve_turn_scope(
     notebook_id: str | None,
     document_title: str | None,
     source_ids: list[str] | None = None,
+    excluded_source_ids: list[str] | None = None,
 ) -> list[str] | None:
     """The document ids one chat turn may retrieve from. Fails CLOSED.
 
     - ticked sources → exactly those that still exist (none → [], never "all");
+    - un-ticked sources → the rest of the notebook. The web app sends these: it
+      loads the list in pages and does not know the sources further down;
     - a resolved filename hint → the notebook's documents with that title;
     - otherwise the whole notebook ([] for an empty notebook);
     - a lookup error → [] (search nothing) rather than None (search everything).
@@ -175,6 +220,8 @@ async def _resolve_turn_scope(
     except Exception:
         log.exception("notebook scope lookup failed; searching nothing")
         return []
+    if excluded_source_ids is not None:
+        return [d for d, _ in docs if d not in excluded_source_ids]
     if document_title:
         return [d for d, t in docs if t == document_title]
     return [d for d, _ in docs]
@@ -191,92 +238,42 @@ async def _single_scope_title(scope: list[str] | None) -> str | None:
 
 
 async def _resolve_document_hint(question: str, notebook_id: str | None) -> str | None:
-    """Scan the user message for filename hints ('lec10', 'chương 3', etc.)
-    and return the best-matching Document.title from the notebook.
+    """Title of the one document the question names ("lec10", "chương 3"), from
+    the notebook, or from all documents outside a notebook (admin routes).
 
-    Cheap ILIKE pass; no embeddings. Returns None when nothing convincing
-    matches so the agent can still answer cross-document.
+    None when it names several, or when none or several match: the turn then
+    reads everything it may, which costs less than reading the wrong document.
+    A notebook chat never picks another notebook's document.
     """
-    hits = list(_FILENAME_HINT_RE.finditer(question))
-    if not hits:
+    question = unicodedata.normalize("NFC", question)
+    named = _names_in(question)
+    if not named or any(m["more"] for m in _DOCUMENT_NAME_RE.finditer(question)):
         return None
-    # Build LIKE patterns. Require a number for kinds that are also common
-    # English/Vietnamese words ('lec', 'file'); otherwise too many false
-    # positives ('lecture', 'file Canxi').
-    patterns: list[str] = []
-    _REQUIRES_NUM = {"lec", "file"}
-    for m in hits:
-        kind = (m.group("kind") or "").lower()
-        num = (m.group("num") or "").strip()
-        if not num and kind in _REQUIRES_NUM:
-            continue
-        if num:
-            patterns.append(f"%{kind}%{num}%")
-            patterns.append(f"%{kind}{num}%")
-        else:
-            patterns.append(f"%{kind}%")
-    if not patterns:
-        return None
-
-    async with AsyncSessionLocal() as session:
-        if notebook_id:
-            try:
-                nb_uuid = uuid.UUID(notebook_id)
-            except (TypeError, ValueError):
-                nb_uuid = None
-            if nb_uuid is not None:
-                # Restrict to documents linked to the current notebook.
-                q = (
-                    select(Document.title)
-                    .join(
-                        adapter_notebook_sources,
-                        adapter_notebook_sources.c.document_id == Document.id,
-                    )
-                    .where(adapter_notebook_sources.c.notebook_id == nb_uuid)
-                )
-                ors = [func.lower(Document.title).like(p.lower()) for p in patterns]
-                from sqlalchemy import or_
-                q = q.where(or_(*ors)).limit(5)
-                rows = (await session.execute(q)).all()
-                return rows[0][0] if rows else None
-            # A notebook chat must not pick another notebook's document: the
-            # global match narrowed the turn to a document outside its scope,
-            # so it searched nothing (and before that, leaked the document).
-            return None
-        # Outside a notebook (admin routes): search globally.
-        from sqlalchemy import or_
-        q2 = select(Document.title).where(
-            or_(*[func.lower(Document.title).like(p.lower()) for p in patterns])
-        ).limit(5)
-        rows = (await session.execute(q2)).all()
-        return rows[0][0] if rows else None
+    if notebook_id:
+        titles = [title for _, title in await _list_notebook_documents(notebook_id)]
+    else:
+        async with AsyncSessionLocal() as session:
+            titles = [row[0] for row in (await session.execute(select(Document.title))).all()]
+    matches = [title for title in titles if named <= _names_in(title)]
+    return matches[0] if len(matches) == 1 else None
 
 
-def _summary_to_markdown(summary: dict) -> str:
-    """Render a SummaryService.generate() result into a Markdown chat answer."""
-    title = summary.get("title") or "Tóm tắt"
-    parts: list[str] = [f"## Tóm tắt: {title}\n"]
-    overview = summary.get("overview")
-    if isinstance(overview, str) and overview.strip():
-        parts.append(overview.strip() + "\n")
-    sections = summary.get("sections") or []
-    for sec in sections:
-        heading = sec.get("heading") or ""
-        if heading:
-            parts.append(f"\n### {heading}\n")
-        body_text = sec.get("summary")
-        if isinstance(body_text, str) and body_text.strip():
-            parts.append(body_text.strip())
-        key_points = sec.get("key_points") or []
-        if isinstance(key_points, list) and key_points:
-            parts.append("")
-            for kp in key_points:
-                if isinstance(kp, str) and kp.strip():
-                    clean = kp.strip().lstrip("-•* ").strip()
-                    parts.append(f"- {clean}")
-        # Note: important_terms intentionally NOT rendered as a separate block.
-        # Terms are highlighted inline via **bold** within summary/key_points.
-    return "\n".join(parts).strip() or "Không trích xuất được tóm tắt từ tài liệu."
+async def _turn_documents(
+    notebook_id: str | None,
+    question: str,
+    source_ids: list[str] | None,
+    excluded_source_ids: list[str] | None,
+) -> tuple[str | None, list[str] | None]:
+    """What one notebook turn reads: (title of the document the question names,
+    ids of the documents it may search). With an explicit choice of sources a name
+    in the question narrows nothing: the document could be one that was left out."""
+    title: str | None = None
+    if not source_ids and excluded_source_ids is None:
+        try:
+            title = await _resolve_document_hint(question, notebook_id)
+        except Exception:
+            logger.exception("looking up the document named in the question failed")
+    return title, await _resolve_turn_scope(notebook_id, title, source_ids, excluded_source_ids)
 
 
 _SUMMARY_REQUEST_TOKENS = (
@@ -286,19 +283,60 @@ _SUMMARY_REQUEST_TOKENS = (
 )
 
 
-def _is_summary_request(message: str) -> bool:
-    """Whole-document summary intent (route to map-reduce), distinct from a
-    generic 'explain X' detailed question."""
-    return any(tok in (message or "").lower() for tok in _SUMMARY_REQUEST_TOKENS)
+def _without_accents(text: str) -> str:
+    letters = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(c for c in letters if not unicodedata.combining(c))
+
+
+# What stands next to a summary word when the whole document is meant. The words that belong
+# together are kept together: "chi" is a limb, and "bài tiết" is excretion.
+_ABOUT_THE_DOCUMENT = (
+    *_SUMMARY_REQUEST_TOKENS,
+    "tài liệu", "bài giảng", "bài học", "bài viết", "văn bản", "giáo trình", "nội dung", "kiến thức",
+    "chi tiết", "đầy đủ", "toàn bộ", "toàn văn", "tất cả", "ngắn gọn", "súc tích", "dễ hiểu",
+    "quan trọng", "trọng tâm", "dưới dạng", "gạch đầu dòng", "tiếng việt", "vui lòng", "làm ơn", "có thể",
+    *"""
+    file tệp bài chương sách cuốn slide slides ý điểm mục phần chính các những cả hết trong của về từ từng theo
+    này đây đó là gì có được không một cách lại và bằng giúp hộ giùm dùm cho xin hãy với đi nhé nha ạ mình tôi em
+    anh chị bạn
+    a an the this that of in it to for me my i you can could please give write make detail detailed full whole
+    entire all short brief briefly quick main key points content contents document paper book text chapter
+    lecture english vietnamese
+    """.split(),
+)
+_ABOUT_THE_DOCUMENT_RE = _any_of(_ABOUT_THE_DOCUMENT)
+_ABOUT_THE_DOCUMENT_PLAIN_RE = _any_of(map(_without_accents, _ABOUT_THE_DOCUMENT))
+
+
+def _is_summary_request(message: str, title: str) -> bool:
+    """A summary of the whole document with this title is asked for (route to map-reduce).
+    A message that names anything besides the document is a question about what is in it."""
+    message = unicodedata.normalize("NFC", message or "").lower()
+    if not any(tok in message for tok in _SUMMARY_REQUEST_TOKENS):
+        return False
+    # "Chapter 3" is a name of Y4_Chuong03_Tim.pdf, as in _resolve_document_hint.
+    names = _names_in(title)
+    rest = _DOCUMENT_NAME_RE.sub(lambda m: m[0] if m["more"] or not _names_in(m[0]) <= names else " ", message)
+    typed_without_accents = _without_accents(rest) == rest
+    rest = (_ABOUT_THE_DOCUMENT_PLAIN_RE if typed_without_accents else _ABOUT_THE_DOCUMENT_RE).sub(" ", rest)
+    return _words_of(rest) <= _words_of(title)
+
+
+def _words_of(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", _without_accents(text)))
 
 
 def _summary_section_to_markdown(sec: dict) -> str:
-    """Render one map-reduce span (heading + page range + summary + key points)."""
-    heading = (sec.get("heading") or "Phần").strip()
+    """Render one map-reduce span (heading + page range + summary + key points), or
+    say which pages are missing."""
     ps, pe = sec.get("page_start"), sec.get("page_end")
     tag = ""
     if ps is not None:
         tag = f" (trang {ps}–{pe})" if pe and pe != ps else f" (trang {ps})"
+    if sec.get("failed"):
+        return (f"\n\n**{'Phần' if tag else 'Phần này của tài liệu'}{tag}:** chưa tóm tắt được, "
+                'hãy bấm "Sinh lại câu trả lời" để thử lại.\n')
+    heading = (sec.get("heading") or "Phần").strip()
     out = [f"\n## {heading}{tag}\n"]
     body_text = sec.get("summary")
     if isinstance(body_text, str) and body_text.strip():
@@ -309,28 +347,62 @@ def _summary_section_to_markdown(sec: dict) -> str:
     return "\n".join(out)
 
 
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def _summary_stream(document_title: str) -> AsyncGenerator[str, None]:
+    """A summary of the whole document, section by section, in the frames of an
+    agent's chat_stream. The title waits for the first section: when there is none
+    this raises, and nothing has been said that the agent's answer would follow."""
+    from src.agentrag.generation.summary_service import SummaryService
+
+    total = done = 0
+    missing = ""  # what failed before the first section
+    yield _sse("status", {"step": "summary", "message": "Đang tóm tắt toàn văn tài liệu…"})
+    try:
+        async with aclosing(SummaryService().iter_sections(document_title)) as sections:
+            async for kind, payload in sections:
+                if kind == "meta":
+                    total = payload.get("total", 0)
+                    yield _sse("status", {"step": "summary", "total": total, "done": 0,
+                                          "message": f"Tóm tắt {total} phần…"})
+                    continue
+                md = _summary_section_to_markdown(payload)
+                if kind == "failed" and not done:
+                    missing += md
+                    continue
+                if not done:
+                    md = f"# Tóm tắt chi tiết: {document_title}\n{missing}{md}"
+                done += kind == "section"
+                for i in range(0, len(md), 400):
+                    yield _sse("token", {"text": md[i:i + 400]})
+                yield _sse("status", {"step": "summary", "total": total, "done": done,
+                                      "message": f"Đã tóm tắt {done}/{total} phần"})
+        if not done:
+            raise RuntimeError("no part of the document could be summarized")
+    except Exception as exc:
+        if not done:
+            raise
+        logger.exception("the summary broke off after %d of %d parts", done, total)
+        yield _sse("error", {"message": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        return
+    yield _sse("done", {
+        "reasoning_path": "summary_mapreduce", "citations": [], "metadata": {"batches": total},
+    })
+
+
 def _summary_full_to_markdown(full: dict) -> str:
     """Render a SummaryService.generate_full() result — per-span sections with
     page ranges — into a long, structured Markdown summary."""
-    title = full.get("title") or "Tài liệu"
-    sections = full.get("sections") or []
-    parts: list[str] = [f"# Tóm tắt chi tiết: {title}\n"]
-    if sections:
-        parts.append(f"*Tóm tắt toàn văn — {len(sections)} phần, theo trình tự trang.*\n")
-    for sec in sections:
-        heading = (sec.get("heading") or "").strip()
-        ps, pe = sec.get("page_start"), sec.get("page_end")
-        page_tag = ""
-        if ps is not None:
-            page_tag = f" (trang {ps}–{pe})" if pe and pe != ps else f" (trang {ps})"
-        parts.append(f"\n## {heading or 'Phần'}{page_tag}\n")
-        body_text = sec.get("summary")
-        if isinstance(body_text, str) and body_text.strip():
-            parts.append(body_text.strip())
-        for kp in (sec.get("key_points") or []):
-            if isinstance(kp, str) and kp.strip():
-                parts.append(f"- {kp.strip().lstrip('-•* ').strip()}")
-    return "\n".join(parts).strip() or "Không trích xuất được tóm tắt từ tài liệu."
+    sections = full["sections"]
+    done = sum(not sec.get("failed") for sec in sections)
+    count = f"{done}/{len(sections)}" if done < len(sections) else done
+    return "\n".join([
+        f"# Tóm tắt chi tiết: {full['title']}\n",
+        f"*Tóm tắt toàn văn — {count} phần, theo trình tự trang.*\n",
+        *map(_summary_section_to_markdown, sections),
+    ]).strip()
 
 
 # ── Notebook chat sessions ─────────────────────────────────────────────────────
@@ -340,15 +412,8 @@ notebook_router = APIRouter(prefix="/chat")
 
 @notebook_router.get("/sessions")
 async def list_sessions(notebook_id: str):
-    store = ConversationStore()
-    all_convs = await store.list_conversations(limit=200)
-    result = []
-    for c in all_convs:
-        meta = (c.get("extra_metadata") or {})
-        if meta.get("notebook_id") == notebook_id:
-            msgs = await store.list_messages(c["conversation_id"], limit=1000)
-            result.append(_conv_to_session(c, len(msgs)))
-    return result
+    chats = await ConversationStore().list_conversations_of("notebook_id", notebook_id)
+    return [_conv_to_session(chat, messages) for chat, messages in chats]
 
 
 @notebook_router.post("/sessions")
@@ -383,12 +448,7 @@ async def get_session(session_id: str):
 @notebook_router.put("/sessions/{session_id}")
 async def update_session(session_id: str, body: UpdateSessionRequest):
     store = ConversationStore()
-    conv = await store.get_conversation(session_id)
-    if not conv:
-        raise HTTPException(404, "Session not found")
-    meta = conv.get("extra_metadata") or {}
-    if body.model_override is not None:
-        meta["model_override"] = body.model_override
+    conv = await _save_session_changes(store, session_id, body)
     msgs = await store.list_messages(session_id, limit=1000)
     return _conv_to_session(conv, len(msgs))
 
@@ -400,6 +460,73 @@ async def delete_session(session_id: str):
     return {"message": "Session deleted"}
 
 
+async def _turn_domain_filter(picked: dict | None, question: str) -> dict | None:
+    """The medical field a turn searches in: the one picked in the UI, else, with
+    DOMAIN_FILTER_ENABLED, the router's guess.
+
+    The guess is a hard filter. When the router is unsure it names several
+    systems and all of them are searched; taking only the first hid the answer
+    whenever that one was wrong. The pipeline flow does not guess: every search
+    it makes is scored against the question anyway."""
+    from src.agentrag.config import settings as _settings
+
+    if picked:
+        return picked
+    if not _settings.DOMAIN_FILTER_ENABLED or _settings.AGENT_BACKEND == "pipeline":
+        return None
+    from src.agentrag.services.container import get_container
+
+    try:
+        route = await get_container().domain_router.classify(question)
+    except Exception:
+        logger.exception("domain_router.classify failed")
+        return None
+    guess = {"systems": route.systems, "specialties": route.specialties}
+    return {field: values for field, values in guess.items() if values} or None
+
+
+async def _save_question(store: ConversationStore, body: ExecuteChatRequest, history: list[dict]) -> None:
+    """With the sources picked for it, if any: Regenerate reads the same ones."""
+    await save_question(store, body.session_id, body.message, history,
+                        {"source_ids": body.source_ids} if body.source_ids else None)
+
+
+async def _record_chat_turn(request: Request, body: ExecuteChatRequest, result: dict, stored: dict | None) -> None:
+    """S6 — record chat_turn event for the activity feed (best-effort)"""
+    try:
+        identity = get_identity(request)
+        timings = result.get("timings_ms") or {}
+        await record_event(
+            user_id=identity.user_id if identity else None,
+            event_type="chat_turn",
+            target_kind="conversation",
+            target_id=body.session_id,
+            payload={
+                "message": body.message[:200],
+                "message_id": stored.get("message_id") if isinstance(stored, dict) else None,
+                "tokens_in": timings.get("tokens_in"),
+                "tokens_out": timings.get("tokens_out"),
+                "latency_ms": timings.get("total"),
+                "reasoning_path": result.get("reasoning_path"),
+            },
+        )
+    except Exception:
+        logger.exception("recording the chat turn failed")
+
+
+async def agent_answer(**turn) -> dict:
+    """agent.chat(), where a turn without an answer is a 503: nothing is stored that the
+    reader would take for one, and the question can be asked again."""
+    try:
+        result = await get_agent_service().chat(**turn)
+    except Exception as exc:
+        logger.exception("agent.chat failed")
+        raise HTTPException(503, str(exc)[:300] or type(exc).__name__) from None
+    if result.get("reasoning_path") in ("error", "timeout") or not (result.get("answer") or "").strip():
+        raise HTTPException(503, result.get("answer") or NO_ANSWER_MESSAGE)
+    return result
+
+
 @notebook_router.post("/execute")
 async def execute_chat(body: ExecuteChatRequest, request: Request):
     import logging
@@ -409,55 +536,22 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     if not conv:
         raise HTTPException(404, "Session not found")
 
-    # Find document_title from notebook sources (search all docs in notebook).
-    # Try to resolve filename hints in the user message ('lec10', 'chương 3'…)
-    # to a concrete title from the linked notebook docs.
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    try:
-        document_title = await _resolve_document_hint(body.message, notebook_id)
-        if document_title:
-            _log.info("execute_chat: resolved document hint → %r", document_title)
-    except Exception:
-        _log.exception("execute_chat: _resolve_document_hint failed")
-
-    # Summary intent: do NOT auto-pin here — the SummaryService routing block
-    # below handles single-doc (when filename hint resolved) vs multi-doc
-    # (iterate all notebook sources) on its own. For non-summary chat we want
-    # cross-document retrieval, so leave document_title=None unless explicitly
-    # hinted.
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, body.message, body.source_ids, body.excluded_source_ids)
 
     history: list[dict] = []
-    user_appended_ok = False
     try:
         history = await load_history(store, body.session_id)
     except Exception:
         _log.exception("execute_chat: list_messages(history) failed")
 
     try:
-        await store.append_message(body.session_id, role="user", content=body.message)
-        user_appended_ok = True
+        await _save_question(store, body, history)
     except Exception:
         _log.exception("execute_chat: append_message(user) failed")
 
-    # S5: auto domain detection when caller didn't pick a domain manually.
-    # Reasoning plane drives routing — call DomainRouter then forward picks
-    # to the retriever via domain_filter. UI override still wins.
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(body.message)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("execute_chat: domain_router.classify failed")
-                effective_domain_filter = None
+    effective_domain_filter = await _turn_domain_filter(body.domain_filter, body.message)
 
     # Detailed / summary intent ("tóm tắt chi tiết", "explain", "tổng quan", …)
     # → force the agent's DETAILED answer path. It returns multi-section markdown
@@ -477,32 +571,17 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
     # to leave the scope unset, i.e. search the whole corpus.
     from src.agentrag.retrieval.context import set_document_scope
 
-    set_document_scope(await _resolve_turn_scope(notebook_id, document_title, body.source_ids))
+    set_document_scope(turn_scope)
 
-    result: dict
-    agent_failed = False
-    agent = get_agent_service()
-    try:
-        result = await agent.chat(
-            question=body.message,
-            document_title=document_title,
-            chat_history=history,
-            conversation_id=body.session_id,
-            domain_filter=effective_domain_filter,
-            verbosity=forced_verbosity,
-        )
-    except Exception as exc:
-        _log.exception("execute_chat: agent.chat failed")
-        agent_failed = True
-        result = {
-            "answer": f"⚠️ Agent failed: {type(exc).__name__}: {str(exc)[:300]}",
-            "citations": [],
-            "tool_trace": [],
-            "timings_ms": {},
-            "reasoning_path": "error",
-            "plan_subqueries": [],
-            "sql_query": None,
-        }
+    result = await agent_answer(
+        question=body.message,
+        document_title=document_title,
+        chat_history=history,
+        conversation_id=body.session_id,
+        domain_filter=effective_domain_filter,
+        verbosity=forced_verbosity,
+        model_override=_picked_model(body.model_override),
+    )
 
     appended: dict | None = None
     try:
@@ -522,10 +601,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         )
     except Exception:
         _log.exception("execute_chat: append_message(assistant) failed")
-    await record_turn_memory(
-        body.session_id, body.message, result.get("answer", ""),
-        failed=agent_failed or result.get("reasoning_path") == "error",
-    )
+    await record_turn_memory(body.session_id, body.message, result.get("answer", ""), appended)
 
     # B2 — Follow-up suggestions. Best-effort: log + ignore on failure.
     follow_ups: list[str] = []
@@ -540,28 +616,9 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         )
     except Exception:
         _log.exception("execute_chat: generate_followups failed")
-    await attach_follow_ups(store, body.session_id, appended, follow_ups)
+    await attach_follow_ups(body.session_id, appended, follow_ups)
 
-    # S6 — record chat_turn event for the activity feed (best-effort)
-    try:
-        identity = get_identity(request)
-        timings = result.get("timings_ms") or {}
-        await record_event(
-            user_id=identity.user_id if identity else None,
-            event_type="chat_turn",
-            target_kind="conversation",
-            target_id=body.session_id,
-            payload={
-                "message": body.message[:200],
-                "message_id": appended.get("message_id") if isinstance(appended, dict) else None,
-                "tokens_in": timings.get("tokens_in"),
-                "tokens_out": timings.get("tokens_out"),
-                "latency_ms": timings.get("total"),
-                "reasoning_path": result.get("reasoning_path"),
-            },
-        )
-    except Exception:
-        _log.exception("execute_chat: record_event failed")
+    await _record_chat_turn(request, body, result, appended)
 
     # Final response — try fresh list_messages, fall back to a hand-rolled
     # message pair if DB read fails so the UI still shows both turns.
@@ -573,12 +630,10 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         ).model_dump()
     except Exception:
         _log.exception("execute_chat: final list_messages failed")
-        fallback: list[dict] = []
-        if user_appended_ok or True:
-            fallback.append(_msg_to_chat({
-                "role": "user", "content": body.message,
-                "message_id": f"local-user-{body.session_id}",
-            }))
+        fallback = [_msg_to_chat({
+            "role": "user", "content": body.message,
+            "message_id": f"local-user-{body.session_id}",
+        })]
         fallback.append(_msg_to_chat({
             "role": "assistant", "content": result.get("answer", ""),
             "citations": result.get("citations", []),
@@ -599,10 +654,9 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
 
 @notebook_router.post("/regenerate")
 async def regenerate_chat(body: RegenerateChatRequest, request: Request):
-    """Re-run the agent for the user message that produced the given assistant
-    turn. Deletes the stale assistant message, runs `agent.chat()` again with
-    the same question + truncated history, appends the fresh assistant turn,
-    returns full message list."""
+    """Answer the user message behind an assistant turn again. The new answer
+    replaces that turn and all later ones, which were built on it. Until there is
+    a new answer nothing is deleted; without one the reply is a 503."""
     import logging
     _log = logging.getLogger(__name__)
     store = ConversationStore()
@@ -631,40 +685,13 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # same as a fresh turn — previously this sent the whole conversation.
     history = msgs[:user_idx][-settings.CHAT_HISTORY_WINDOW:] if settings.CHAT_HISTORY_WINDOW > 0 else []
 
-    # Drop the stale assistant turn + ALL subsequent turns (user + assistant).
-    # Regenerating from an old turn invalidates the downstream conversation
-    # branch — keeping orphaned follow-ups produces broken history on the next
-    # turn (agent thinks user already asked X when they did not).
-    for stale in msgs[target_idx:]:
-        try:
-            await store.delete_message(body.session_id, stale["message_id"])
-        except Exception:
-            _log.exception("regenerate: delete_message failed for %s", stale.get("message_id"))
-
-    # Resolve document hint + domain filter (same as execute_chat)
+    # The sources picked for the question itself are still what it is about.
+    asked_about = (msgs[user_idx].get("extra_metadata") or {}).get("source_ids")
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    try:
-        document_title = await _resolve_document_hint(user_question, notebook_id)
-    except Exception:
-        _log.exception("regenerate: _resolve_document_hint failed")
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, user_question, body.source_ids or asked_about, body.excluded_source_ids)
 
     # (Summary-intent multi-doc routing is handled in the SummaryService block below.)
-
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(user_question)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("regenerate: domain_router.classify failed")
 
     # Detailed / summary intent → force the agent's DETAILED answer path (same as
     # execute_chat). Returns multi-section markdown with [n] citations + follow-ups,
@@ -680,19 +707,23 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # Same isolation as a fresh turn (see execute_chat).
     from src.agentrag.retrieval.context import set_document_scope
 
-    turn_scope = await _resolve_turn_scope(notebook_id, document_title)
     set_document_scope(turn_scope)
 
     result: dict | None = None
+    picture = (msgs[user_idx].get("extra_metadata") or {}).get("attached_image_url")
+    if picture:
+        result = await _look_again(body.session_id, msgs[user_idx])
 
     # Whole-doc summary → map-reduce over the ENTIRE doc (covers 100% of pages,
     # not top-K), same routing as execute_chat_stream. Single-doc only.
     _summary_doc = document_title or await _single_scope_title(turn_scope)
-    if _is_summary_request(user_question) and _summary_doc:
+    if result is None and _summary_doc and _is_summary_request(user_question, _summary_doc):
         try:
             from src.agentrag.generation.summary_service import SummaryService
 
             _full = await SummaryService().generate_full(_summary_doc)
+            if not _full["sections"]:
+                raise RuntimeError("no part of the document could be summarized")
             result = {
                 "answer": _summary_full_to_markdown(_full),
                 "citations": [],
@@ -706,47 +737,38 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             _log.exception("regenerate: map-reduce summary failed; falling back to agent")
 
     if result is None:
-      agent = get_agent_service()
-      try:
-        result = await agent.chat(
+        effective_domain_filter = await _turn_domain_filter(body.domain_filter, user_question)
+        result = await agent_answer(
             question=user_question,
             document_title=document_title,
             chat_history=history,
             conversation_id=body.session_id,
             domain_filter=effective_domain_filter,
             verbosity=forced_verbosity,
+            model_override=_picked_model(body.model_override),
         )
-      except Exception as exc:
-        _log.exception("regenerate: agent.chat failed")
-        result = {
-            "answer": f"⚠️ Agent failed: {type(exc).__name__}: {str(exc)[:300]}",
-            "citations": [],
-            "tool_trace": [],
-            "timings_ms": {},
-            "reasoning_path": "error",
-            "plan_subqueries": [],
-            "sql_query": None,
-        }
 
-    appended: dict | None = None
-    try:
-        appended = await store.append_message(
-            body.session_id,
-            role="assistant",
-            content=result.get("answer", ""),
-            citations=result.get("citations", []),
-            tool_trace=result.get("tool_trace", []),
-            timings_ms=result.get("timings_ms", {}),
-            extra_metadata={
-                "reasoning_path": result.get("reasoning_path"),
-                "plan_subqueries": result.get("plan_subqueries") or [],
-                "sql_query": result.get("sql_query"),
-                "regenerated": True,
-                "langfuse_trace_id": result.get("langfuse_trace_id"),
-            },
-        )
-    except Exception:
-        _log.exception("regenerate: append_message failed")
+    appended = await store.append_message(
+        body.session_id,
+        role="assistant",
+        content=result["answer"],
+        citations=result.get("citations", []),
+        tool_trace=result.get("tool_trace", []),
+        timings_ms=result.get("timings_ms", {}),
+        extra_metadata={
+            "reasoning_path": result.get("reasoning_path"),
+            "plan_subqueries": result.get("plan_subqueries") or [],
+            "sql_query": result.get("sql_query"),
+            **({"attached_image_url": picture} if picture else {}),
+            "regenerated": True,
+            "langfuse_trace_id": result.get("langfuse_trace_id"),
+        },
+    )
+    for stale in msgs[target_idx:]:
+        await store.delete_message(body.session_id, stale["message_id"])
+    await forget_turns_since(body.session_id, msgs[user_idx])
+    if result.get("reasoning_path") not in ("summary_mapreduce", "vision_chat"):  # as when they were asked
+        await record_turn_memory(body.session_id, user_question, result["answer"], appended)
 
     # Follow-ups (best-effort, mirrors execute_chat)
     follow_ups: list[str] = []
@@ -761,7 +783,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
         )
     except Exception:
         _log.exception("regenerate: generate_followups failed")
-    await attach_follow_ups(store, body.session_id, appended, follow_ups)
+    await attach_follow_ups(body.session_id, appended, follow_ups)
 
     try:
         msgs = await store.list_messages(body.session_id, limit=1000)
@@ -774,18 +796,12 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
         raise HTTPException(500, "Regenerate succeeded but final read failed")
 
 
-@notebook_router.post("/context")
-async def build_context(body: dict):
-    return {"context": "", "source_count": 0, "token_count": 0, "char_count": 0}
-
-
 @notebook_router.post("/execute-stream")
 async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
-    """SSE variant of /chat/execute. Emits `event: token` chunks for the
-    semantic answer path; falls back to a single `event: done` for the summary
-    path (which is already fast and produces one structured block)."""
+    """SSE variant of /chat/execute: `status` and `token` events, then `done` or
+    `error`. A summary of a single document is written from all of it, section by
+    section; everything else is answered by the agent."""
     import logging
-    import json as _json
     _log = logging.getLogger(__name__)
 
     store = ConversationStore()
@@ -794,17 +810,8 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
         raise HTTPException(404, "Session not found")
 
     notebook_id = (conv.get("extra_metadata") or {}).get("notebook_id")
-    document_title: str | None = None
-    if not body.source_ids:
-        # No explicit selection → the single-doc filename hint may narrow the
-        # turn to one notebook document.
-        try:
-            document_title = await _resolve_document_hint(body.message, notebook_id)
-        except Exception:
-            _log.exception("execute_chat_stream: _resolve_document_hint failed")
-    # Ticked sources / filename hint / whole notebook, by document id. Fails
-    # closed: ticked-but-deleted sources or a lookup error search nothing.
-    turn_scope = await _resolve_turn_scope(notebook_id, document_title, body.source_ids)
+    document_title, turn_scope = await _turn_documents(
+        notebook_id, body.message, body.source_ids, body.excluded_source_ids)
     _summary_title = document_title or await _single_scope_title(turn_scope)
 
     history: list[dict] = []
@@ -813,24 +820,11 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: list_messages(history) failed")
     try:
-        await store.append_message(body.session_id, role="user", content=body.message)
+        await _save_question(store, body, history)
     except Exception:
         pass
 
-    effective_domain_filter = body.domain_filter
-    if not effective_domain_filter:
-        from src.agentrag.config import settings as _settings
-        if _settings.DOMAIN_FILTER_ENABLED:
-            try:
-                from src.agentrag.services.container import get_container
-                route = await get_container().domain_router.classify(body.message)
-                if route.systems or route.specialties:
-                    effective_domain_filter = {
-                        **({"system": route.systems[0]} if route.systems else {}),
-                        **({"specialties": route.specialties} if route.specialties else {}),
-                    }
-            except Exception:
-                _log.exception("execute_chat_stream: domain_router.classify failed")
+    effective_domain_filter = await _turn_domain_filter(body.domain_filter, body.message)
 
     # Detailed / summary intent → force the agent's detailed streaming answer
     # (multi-section markdown + [n] citations + follow-ups). Previously this
@@ -844,8 +838,8 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: verbosity intent detection failed")
 
-    def _sse(event: str, data: dict) -> str:
-        return f"event: {event}\ndata: {_json.dumps(data, ensure_ascii=False)}\n\n"
+    async def count(answer: dict, stored: dict) -> None:
+        await _record_chat_turn(request, body, answer, stored)
 
     async def event_generator():
         try:
@@ -856,44 +850,14 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # store applies the turn's id scope to that read.
             from src.agentrag.retrieval.context import set_document_scope as _set_scope
             _set_scope(turn_scope)
-            _summary_doc = _summary_title
-            if _is_summary_request(body.message) and _summary_doc:
+            if _summary_title and _is_summary_request(body.message, _summary_title):
                 try:
-                    from src.agentrag.generation.summary_service import SummaryService
-
-                    svc = SummaryService()
-                    header = f"# Tóm tắt chi tiết: {_summary_doc}\n"
-                    collected: list[str] = [header]
-                    yield _sse("status", {"step": "summary", "message": "Đang tóm tắt toàn văn tài liệu…"})
-                    yield _sse("token", {"text": header})
-                    total = 0
-                    done = 0
-                    async for kind, payload in svc.iter_sections(_summary_doc):
-                        if kind == "meta":
-                            total = payload.get("total", 0)
-                            yield _sse("status", {"step": "summary", "total": total, "done": 0,
-                                                  "message": f"Tóm tắt {total} phần…"})
-                            continue
-                        done += 1
-                        md = _summary_section_to_markdown(payload)
-                        collected.append(md)
-                        for i in range(0, len(md), 400):
-                            yield _sse("token", {"text": md[i:i + 400]})
-                        yield _sse("status", {"step": "summary", "total": total, "done": done,
-                                              "message": f"Đã tóm tắt {done}/{total} phần"})
-                    full_md = "\n".join(collected).strip()
-                    try:
-                        await store.append_message(
-                            body.session_id, role="assistant", content=full_md,
-                            extra_metadata={"reasoning_path": "summary_mapreduce", "batches": total},
-                        )
-                    except Exception:
-                        _log.exception("execute_chat_stream: append map-reduce summary failed")
-                    yield _sse("done", {
-                        "reasoning_path": "summary_mapreduce",
-                        "citations": [],
-                        "answer_length": len(full_md),
-                    })
+                    async with aclosing(save_streamed_turn(
+                        _summary_stream(_summary_title), store, body.session_id, body.message, remember=False,
+                        on_saved=count,
+                    )) as turn:
+                        async for frame in turn:
+                            yield frame
                     return
                 except Exception:
                     _log.exception("execute_chat_stream: map-reduce summary failed; falling back to agent")
@@ -905,98 +869,24 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # notebook) means nothing, not everything.
             set_document_scope(turn_scope)
             agent = get_agent_service()
-            # The picker sends a `prefix::provider::model` id — take the bare
-            # model name (e.g. deepseek-v4-pro) so AgentLLM prefix-routing applies.
-            _ov = body.model_override
-            _ov = _ov.split("::")[-1] if _ov and "::" in _ov else _ov
-            collected: list[str] = []
-            stream_done = False
-            stream_error = False
-            stream_citations: list[dict] = []
-            stream_tool_trace: list[dict] = []
-            stream_timings: dict = {}
-            async for chunk in agent.chat_stream(
+            frames = agent.chat_stream(
                 question=body.message,
                 document_title=document_title,
                 chat_history=history,
                 conversation_id=body.session_id,
-                model_override=_ov,
+                model_override=_picked_model(body.model_override),
                 verbosity=forced_verbosity,
-            ):
-                if "event: token" in chunk:
-                    try:
-                        data_line = chunk.split("data: ", 1)[-1].strip()
-                        token = _json.loads(data_line).get("text", "")
-                        if token:
-                            collected.append(token)
-                    except Exception:
-                        pass
-                elif "event: error" in chunk:
-                    # agent.chat_stream reports failures as an error frame
-                    # instead of raising: what was collected is a partial answer.
-                    stream_error = True
-                elif "event: done" in chunk:
-                    stream_done = True
-                    # Capture citations from the terminal done frame so we can
-                    # persist them on the message (the UI reads citations +
-                    # follow-ups from the refetched session, not the SSE stream).
-                    try:
-                        data_line = chunk.split("data: ", 1)[-1].strip()
-                        _done = _json.loads(data_line)
-                        if isinstance(_done.get("citations"), list):
-                            stream_citations = _done["citations"]
-                        if isinstance(_done.get("tool_trace"), list):
-                            stream_tool_trace = _done["tool_trace"]
-                        if isinstance(_done.get("timings_ms"), dict):
-                            stream_timings = _done["timings_ms"]
-                    except Exception:
-                        pass
-                yield chunk
-            full_answer = "".join(collected)
-            if full_answer:
-                # Follow-up suggestions (best-effort) so the chips survive the
-                # post-stream refetch, matching the non-streaming execute path.
-                follow_ups: list[str] = []
-                try:
-                    from src.agentrag.agent.followups import generate_followups
-                    from src.agentrag.services.container import get_container
-                    follow_ups = await generate_followups(
-                        question=body.message,
-                        answer=full_answer,
-                        citations=stream_citations,
-                        llm_gateway=get_container().llm,
-                    )
-                except Exception:
-                    _log.exception("execute_chat_stream: generate_followups failed")
-                try:
-                    await store.append_message(
-                        body.session_id, role="assistant", content=full_answer,
-                        citations=stream_citations,
-                        tool_trace=stream_tool_trace,
-                        timings_ms=stream_timings,
-                        extra_metadata={
-                            "reasoning_path": "semantic",
-                            "follow_ups": follow_ups,
-                        },
-                    )
-                except Exception:
-                    _log.exception("execute_chat_stream: append assistant failed")
-                await record_turn_memory(
-                    body.session_id, body.message, full_answer,
-                    failed=stream_error or not stream_done,
-                )
+            )
+            async with aclosing(save_streamed_turn(
+                frames, store, body.session_id, body.message, suggest=True, on_saved=count
+            )) as turn:
+                async for frame in turn:
+                    yield frame
         except Exception as exc:
             _log.exception("execute_chat_stream: error")
             yield _sse("error", {"detail": f"{type(exc).__name__}: {str(exc)[:200]}"})
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return stream_response(event_generator())
 
 
 # ── Source-based chat (streaming) ─────────────────────────────────────────────
@@ -1004,17 +894,27 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
 source_router = APIRouter()
 
 
+async def _source_document(source_id: str) -> Document:
+    """The document a chat is about. Its id may come as `source:<uuid>`;
+    conversations are stored and found under the plain one."""
+    async with AsyncSessionLocal() as session:
+        doc = await session.get(Document, _parse_source_uuid(source_id))
+    if doc is None:
+        raise HTTPException(404, "Source not found")
+    return doc
+
+
 @source_router.post("/sources/{source_id}/chat/sessions")
 async def create_source_session(source_id: str, body: CreateSourceChatSessionRequest, request: Request):
     store = ConversationStore()
-    doc_title = await _get_document_title(source_id)
+    doc = await _source_document(source_id)
     identity = get_identity(request)
     conv = await store.create_conversation(
-        title=body.title or doc_title,
+        title=body.title or doc.title,
         user_id=identity.user_id if identity else None,
         extra_metadata={
-            "source_id": source_id,
-            "document_title": doc_title,
+            "source_id": str(doc.id),
+            "document_title": doc.title,
             "model_override": body.model_override,
             _SESSION_META_KEY: True,
         },
@@ -1032,27 +932,14 @@ async def create_source_session(source_id: str, body: CreateSourceChatSessionReq
 
 @source_router.get("/sources/{source_id}/chat/sessions")
 async def list_source_sessions(source_id: str):
-    store = ConversationStore()
-    all_convs = await store.list_conversations(limit=200)
-    result = []
-    for c in all_convs:
-        if (c.get("extra_metadata") or {}).get("source_id") == source_id:
-            msgs = await store.list_messages(c["conversation_id"], limit=1000)
-            result.append(
-                ChatSessionResponse(
-                    id=c["conversation_id"],
-                    notebook_id="",
-                    title=c.get("title"),
-                    message_count=len(msgs),
-                    created=c.get("created_at", ""),
-                    updated=c.get("updated_at", ""),
-                ).model_dump()
-            )
-    return result
+    doc = await _source_document(source_id)
+    chats = await ConversationStore().list_conversations_of("source_id", str(doc.id))
+    return [_conv_to_session(chat, messages) for chat, messages in chats]
 
 
 @source_router.get("/sources/{source_id}/chat/sessions/{session_id}")
 async def get_source_session(source_id: str, session_id: str):
+    await _source_document(source_id)
     store = ConversationStore()
     conv = await store.get_conversation(session_id)
     if not conv:
@@ -1062,6 +949,7 @@ async def get_source_session(source_id: str, session_id: str):
         id=session_id,
         notebook_id="",
         title=conv.get("title"),
+        model_override=offered_pick((conv.get("extra_metadata") or {}).get("model_override")),
         message_count=len(msgs),
         created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
@@ -1072,12 +960,11 @@ async def get_source_session(source_id: str, session_id: str):
 @source_router.put("/sources/{source_id}/chat/sessions/{session_id}")
 async def update_source_session(source_id: str, session_id: str, body: UpdateSessionRequest):
     store = ConversationStore()
-    conv = await store.get_conversation(session_id)
-    if not conv:
-        raise HTTPException(404, "Session not found")
+    conv = await _save_session_changes(store, session_id, body)
     msgs = await store.list_messages(session_id, limit=1000)
     return ChatSessionResponse(
         id=session_id, notebook_id="", title=conv.get("title"),
+        model_override=offered_pick((conv.get("extra_metadata") or {}).get("model_override")),
         message_count=len(msgs), created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
     ).model_dump()
@@ -1098,22 +985,21 @@ async def send_message(
     request: Request,
 ):
     """SSE streaming chat using direct RAG — strictly filtered to the source document."""
+    doc = await _source_document(source_id)
     store = ConversationStore()
     conv = await store.get_conversation(session_id)
     if not conv:
         raise HTTPException(404, "Session not found")
 
     meta = conv.get("extra_metadata") or {}
-    document_title = meta.get("document_title")
 
     history = await load_history(store, session_id)
-    await store.append_message(session_id, role="user", content=body.message)
+    await save_question(store, session_id, body.message, history)
 
     admin = is_admin(request)
 
-    # The document this session chats with, by id: `document_title` alone also
-    # matched other users' documents with the same filename.
-    scope_doc = meta.get("source_id") or source_id
+    # The document this session chats with, by id: titles are not unique and change.
+    scope_doc = meta.get("source_id") or doc.id
 
     async def event_stream():
         from src.agentrag.retrieval.context import set_document_scope
@@ -1125,13 +1011,32 @@ async def send_message(
         yield json.dumps({"type": "user", "content": body.message}) + "\n"
         try:
             answer, citations, highlights, tool_trace = await _direct_rag(
-                question=body.message,
-                document_title=document_title,
+                question=question_in_full(body.message, history),
                 history=history,
+                model=_picked_model(body.model_override),
+                verbosity=body.verbosity,
             )
         except Exception as exc:
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
             return
+
+        # _direct_rag bypasses the graph's ground node, which is where
+        # citations get their source_id; without it [n] could not open anything.
+        from src.agentrag.agent.service import _attach_source_ids
+
+        await _attach_source_ids(citations)
+        # Saved before it is shown: a reader who leaves meanwhile finds it later.
+        appended = None
+        try:
+            appended = await store.append_message(
+                session_id,
+                role="assistant",
+                content=answer,
+                citations=citations,
+                tool_trace=tool_trace,
+            )
+        except Exception:  # for example: the chat was deleted in another tab
+            logger.exception("source chat: saving the answer failed for %s", session_id)
 
         # Stream answer word-by-word so the UI sees streaming
         words = answer.split(" ")
@@ -1140,18 +1045,6 @@ async def send_message(
             yield json.dumps({"type": "ai", "content": chunk}) + "\n"
             await asyncio.sleep(0)  # yield control
 
-        # _direct_rag bypasses the graph's ground node, which is where
-        # citations get their source_id; without it [n] could not open anything.
-        from src.agentrag.agent.service import _attach_source_ids
-
-        await _attach_source_ids(citations)
-        appended = await store.append_message(
-            session_id,
-            role="assistant",
-            content=answer,
-            citations=citations,
-            tool_trace=tool_trace,
-        )
         # S6 — activity event for source chat turn
         identity_src = get_identity(request)
         await record_event(
@@ -1162,7 +1055,7 @@ async def send_message(
             payload={
                 "message": body.message[:200],
                 "message_id": appended.get("message_id") if isinstance(appended, dict) else None,
-                "source_id": source_id,
+                "source_id": str(doc.id),
             },
         )
 
@@ -1181,8 +1074,8 @@ async def send_message(
         except Exception:
             pass
         # Persist follow_ups on the assistant turn so they survive a reload.
-        await attach_follow_ups(store, session_id, appended, follow_ups)
-        await record_turn_memory(session_id, body.message, answer)
+        await attach_follow_ups(session_id, appended, follow_ups)
+        await record_turn_memory(session_id, body.message, answer, appended)
 
         on_sources = [
             {
@@ -1209,11 +1102,7 @@ async def send_message(
 
         yield json.dumps({"type": "complete"}) + "\n"
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/plain",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return stream_response(event_stream(), media_type="text/plain")
 
 
 # Cache identical (question, document) answers for 5 minutes — page reloads
@@ -1221,17 +1110,21 @@ async def send_message(
 _DIRECT_RAG_CACHE: TTLCache[str, tuple] = TTLCache(maxsize=512, ttl=300)
 
 
-def _direct_rag_cache_key(question: str, document_title: str | None, history: list[dict]) -> str:
-    h = hashlib.sha256()
+def _direct_rag_cache_key(
+    question: str, history: list[dict], model: str | None = None, verbosity: str | None = None
+) -> str | None:
+    """None: not to be kept, because nobody could tell when it is out of date."""
+    version = get_corpus_version()
+    if version is None:
+        return None
+    h = hashlib.sha256(f"{version}|".encode("utf-8"))
     h.update((question or "").strip().lower().encode("utf-8"))
     h.update(b"|")
-    h.update((document_title or "").encode("utf-8"))
-    h.update(b"|")
-    # The turn's document ids: titles collide across users, and a title-only
-    # key served one user's cached answer to another's same-named document.
     from src.agentrag.retrieval.context import get_document_scope
 
     h.update(json.dumps(get_document_scope()).encode("utf-8"))
+    h.update(b"|")
+    h.update(f"{model or ''}|{verbosity or ''}".encode("utf-8"))
     h.update(b"|")
     # Include last 2 turns so multi-turn refinements still work
     for m in (history or [])[-2:]:
@@ -1242,28 +1135,58 @@ def _direct_rag_cache_key(question: str, document_title: str | None, history: li
 
 async def _direct_rag(
     question: str,
-    document_title: str | None,
     history: list[dict],
+    model: str | None = None,
+    verbosity: str | None = None,
 ) -> tuple[str, list[dict], list[str], list[dict]]:
-    """Retrieve filtered chunks then answer with a single LLM call.
+    """Answer from the turn's document scope: (answer, citations, highlights, tool_trace).
 
-    Uses `hybrid_kg` retrieval (so StructMem entries enrich the context) but
-    strictly client-filters to `document_title` — preserves the per-source
-    isolation the UI promises while still benefiting from richer signals.
-    """
-    from src.agentrag.config import settings
+    Cached for identical questions until a document changes, and bounded by
+    AGENT_TOTAL_TIMEOUT_S, like notebook chat. Raises with a message for the user when there is no answer;
+    a failure is never cached."""
+    from src.agentrag.agent.service import BUSY_MESSAGE
+
+    cache_key = _direct_rag_cache_key(question, history, model, verbosity)
+    cached = _DIRECT_RAG_CACHE.get(cache_key) if cache_key else None
+    if cached is not None:
+        return cached
+    try:
+        async with asyncio.timeout(settings.AGENT_TOTAL_TIMEOUT_S):
+            payload = await _answer_from_document(question, history, model, verbosity)
+    except TimeoutError:
+        raise TimeoutError(BUSY_MESSAGE) from None
+    if not payload[0].strip():
+        raise RuntimeError(NO_ANSWER_MESSAGE)
+    if cache_key:
+        _DIRECT_RAG_CACHE[cache_key] = payload
+    return payload
+
+
+async def _answer_from_document(
+    question: str,
+    history: list[dict],
+    model: str | None,
+    verbosity: str | None = None,
+) -> tuple[str, list[dict], list[str], list[dict]]:
+    """Retrieve, then answer with a single LLM call. `hybrid_kg` retrieval lets
+    StructMem entries enrich the context."""
+    from src.agentrag.agent.service import (
+        ANTI_INJECTION_RULE,
+        LOW_RELEVANCE_RULE,
+        _empty_context_refusal,
+        _find_answer_field,
+        _low_relevance,
+        _should_drop_abstention_citations,
+        _strip_citation_markers,
+    )
     from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
     from src.agentrag.services.llm_gateway import LLMGateway
 
-    cache_key = _direct_rag_cache_key(question, document_title, history)
-    cached = _DIRECT_RAG_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
     # Summary / "detailed" intent → pull a wider slice of the document and ask
-    # for a thorough multi-section answer instead of a terse reply.
+    # for a thorough multi-section answer instead of a terse reply. A length
+    # picked in the UI wins over the words of the question.
     q_low = (question or "").lower()
-    detailed = any(
+    detailed = verbosity == "detailed" if verbosity else any(
         k in q_low
         for k in (
             "tóm tắt", "summary", "summarize", "chi tiết", "tổng quan",
@@ -1278,14 +1201,9 @@ async def _direct_rag(
         query=question,
         mode=retrieval_mode,
         top_k=30 if detailed else 12,  # detailed asks need broad coverage
-        document_title=document_title,
         rerank=settings.RETRIEVAL_RERANK_ENABLED,
     )
     hits = result.get("results", [])
-
-    if document_title:
-        filtered = [h for h in hits if h.get("document_title") == document_title]
-        hits = filtered if filtered else hits  # fall back if filter empties list
 
     # Trim to keep the LLM context tight. Detailed/summary asks get a larger cap
     # so the answer can cover the whole document, not just the top few chunks.
@@ -1296,6 +1214,20 @@ async def _direct_rag(
     # line up 1:1 with citations[n-1] in the frontend hover-cards. Prefer hits
     # with a content_hash (real, clickable sources); fall back to all hits.
     source_hits = [h for h in hits if h.get("content_hash")] or hits
+    tool_trace = [
+        {
+            "tool_name": retrieval_mode + "_search",
+            "tool_input": {"query": question},
+            "result_count": len(hits),
+            "rerank_reason": result.get("rerank_reason"),
+        }
+    ]
+    # Same rule as notebook chat: with nothing to ground on, the model would
+    # answer from memory, so it is not called.
+    refusal = _empty_context_refusal(question, source_hits)
+    if refusal is not None:
+        return refusal["answer"], [], [], tool_trace
+    floor = settings.RETRIEVAL_RELEVANCE_MIN_PROB
 
     context_parts = []
     for i, h in enumerate(source_hits, start=1):
@@ -1322,6 +1254,8 @@ async def _direct_rag(
     )
     system_prompt = (
         "You are a helpful study assistant. Answer ONLY from the provided context. "
+        + ANTI_INJECTION_RULE
+        + (LOW_RELEVANCE_RULE if _low_relevance(source_hits, floor) else "") +
         "Use the same language as the question (Vietnamese if question is Vietnamese). "
         "Use **bold** for key terms. The context blocks are numbered like [1], [2]. "
         "Cite the supporting block inline with its bracketed number right after the "
@@ -1345,10 +1279,11 @@ async def _direct_rag(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         task="answer",
+        model=model,
     )
 
-    answer = data.get("answer", "")
-    highlights = data.get("highlights", [])
+    answer = str(data.get("answer") or _find_answer_field(data) or "")
+    highlights = data.get("highlights") or []
 
     citations = [
         {
@@ -1363,20 +1298,48 @@ async def _direct_rag(
         }
         for i, h in enumerate(source_hits, start=1)
     ]
-    tool_trace = [
-        {
-            "tool_name": retrieval_mode + "_search",
-            "tool_input": {"query": question, "document_title": document_title},
-            "result_count": len(hits),
-            "rerank_reason": result.get("rerank_reason"),
-        }
-    ]
-    payload = (answer, citations, highlights, tool_trace)
-    _DIRECT_RAG_CACHE[cache_key] = payload
-    return payload
+    if _should_drop_abstention_citations(answer, source_hits, floor):
+        # "No information" with a list of sources under it reads as sourced.
+        answer, citations = _strip_citation_markers(answer), []
+    return answer, citations, highlights, tool_trace
 
 
 # ── Chat with attached image (ad-hoc vision Q&A) ─────────────────────────────
+
+
+async def _answer_about_image(question: str, image: bytes, mime_type: str) -> str:
+    from src.agentrag.services.container import get_container
+
+    system_prompt = (
+        "Bạn là trợ lý y khoa. Trả lời câu hỏi của người dùng dựa vào hình "
+        "ảnh được đính kèm. Sử dụng **bold** cho thuật ngữ y khoa, "
+        "$...$ cho công thức nếu cần."
+    )
+    text, _lat = await get_container().llm.vision_response(
+        system_prompt=system_prompt,
+        text_prompt=question,
+        image_bytes=image,
+        mime_type=mime_type,
+        task="answer",
+    )
+    return (text or "").strip()
+
+
+async def _look_again(session_id: str, question: dict) -> dict:
+    """A new answer to a stored question that had a picture attached, or a 503."""
+    meta = question["extra_metadata"]
+    try:
+        image = (chat_upload_dir(session_id) / Path(meta["attached_image_url"]).name).read_bytes()
+    except OSError:
+        raise HTTPException(503, "Không còn ảnh của câu hỏi này, hãy đính kèm lại ảnh để hỏi.") from None
+    try:
+        answer = await _answer_about_image(question["content"], image, meta.get("attached_image_mime") or "image/jpeg")
+    except Exception as exc:
+        logger.exception("regenerate: vision call failed")
+        raise HTTPException(503, str(exc)[:300] or type(exc).__name__) from None
+    if not answer:
+        raise HTTPException(503, NO_ANSWER_MESSAGE)
+    return {"answer": answer, "reasoning_path": "vision_chat"}
 
 
 @notebook_router.post("/with-image")
@@ -1390,8 +1353,7 @@ async def chat_with_image(
     a question about it. Image is saved under data/images/chat-uploads/,
     then VisionService describes it AND the answer LLM receives the actual
     bytes (via multimodal). Result persists to the conversation."""
-    import logging, os as _os, time as _time, uuid as _uuid
-    from pathlib import Path as _Path
+    import logging, uuid as _uuid
     _log = logging.getLogger(__name__)
 
     if not image.content_type or not image.content_type.startswith("image/"):
@@ -1409,16 +1371,11 @@ async def chat_with_image(
     if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
         ext = "jpg"
     fname = f"{_uuid.uuid4().hex}.{ext}"
-    upload_dir = _Path(settings.IMAGE_STORAGE_DIR) / "chat-uploads" / session_id
+    upload_dir = chat_upload_dir(session_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
     save_path = upload_dir / fname
     save_path.write_bytes(raw)
-    rel_url = f"/images/chat-uploads/{session_id}/{fname}"
-    public_url = (
-        settings.PUBLIC_BASE_URL.rstrip("/") + rel_url
-        if getattr(settings, "PUBLIC_BASE_URL", None)
-        else rel_url
-    )
+    rel_url = f"/images/{CHAT_UPLOADS}/{session_id}/{fname}"
 
     # Persist user turn with image marker so UI can render thumbnail.
     user_content = message.strip() or "[Hỏi về hình đã đính kèm]"
@@ -1433,21 +1390,7 @@ async def chat_with_image(
     # Call vision-capable LLM directly (no retrieval — ad-hoc Q&A on image).
     answer_text: str
     try:
-        from src.agentrag.services.container import get_container
-        gateway = get_container().llm
-        system_prompt = (
-            "Bạn là trợ lý y khoa. Trả lời câu hỏi của người dùng dựa vào hình "
-            "ảnh được đính kèm. Sử dụng **bold** cho thuật ngữ y khoa, "
-            "$...$ cho công thức nếu cần."
-        )
-        desc, _lat = await gateway.vision_response(
-            system_prompt=system_prompt,
-            text_prompt=user_content,
-            image_bytes=raw,
-            mime_type=image.content_type,
-            task="answer",
-        )
-        answer_text = (desc or "").strip()
+        answer_text = await _answer_about_image(user_content, raw, image.content_type)
         if not answer_text:
             answer_text = "Không tạo được mô tả từ hình ảnh."
     except Exception as exc:
@@ -1489,20 +1432,11 @@ async def chat_with_image(
 
 
 @notebook_router.post("/feedback")
-async def submit_chat_feedback(body: dict, request: Request):
+async def submit_chat_feedback(body: ChatFeedback, request: Request):
     """Upsert thumbs-up/down on an assistant turn. Used later for prompt
-    tuning / preference-pair datasets.
-
-    Body: { turn_id, rating: +1|-1, session_id?, comment?, question?, answer?, reasoning_path? }
-    """
+    tuning / preference-pair datasets."""
     from src.agentrag.adapter.auth import get_identity
     from src.agentrag.adapter.db import AdapterChatFeedback
-
-    turn_id = (body or {}).get("turn_id")
-    rating = (body or {}).get("rating")
-    if not turn_id or rating not in (1, -1, "1", "-1"):
-        raise HTTPException(400, "turn_id + rating (+1 or -1) required")
-    rating_int = int(rating)
 
     identity = get_identity(request)
     user_id = identity.user_id if identity else "anonymous"
@@ -1513,24 +1447,24 @@ async def submit_chat_feedback(body: dict, request: Request):
             await session.execute(
                 select(AdapterChatFeedback).where(
                     AdapterChatFeedback.user_id == user_id,
-                    AdapterChatFeedback.turn_id == str(turn_id),
+                    AdapterChatFeedback.turn_id == body.turn_id,
                 )
             )
         ).scalar_one_or_none()
         if existing:
-            existing.rating = rating_int
-            if "comment" in body:
-                existing.comment = body.get("comment") or None
+            existing.rating = body.rating
+            if "comment" in body.model_fields_set:
+                existing.comment = body.comment or None
         else:
             session.add(AdapterChatFeedback(
                 user_id=user_id,
-                conversation_id=body.get("session_id"),
-                turn_id=str(turn_id),
-                rating=rating_int,
-                comment=body.get("comment") or None,
-                question=body.get("question"),
-                answer=body.get("answer"),
-                reasoning_path=body.get("reasoning_path"),
+                conversation_id=body.session_id,
+                turn_id=body.turn_id,
+                rating=body.rating,
+                comment=body.comment or None,
+                question=body.question,
+                answer=body.answer,
+                reasoning_path=body.reasoning_path,
             ))
         await session.commit()
     # Mirror the rating to Langfuse as a score on the turn's trace (best-effort).
@@ -1541,17 +1475,14 @@ async def submit_chat_feedback(body: dict, request: Request):
             import uuid as _uuid
 
             from src.agentrag.common.langfuse_client import score_trace
+            from src.agentrag.database.models import ChatMessage as _MessageRow
 
             async with AsyncSessionLocal() as s2:
-                msg = (
-                    await s2.execute(
-                        select(ChatMessage).where(ChatMessage.id == _uuid.UUID(str(turn_id)))
-                    )
-                ).scalar_one_or_none()
+                msg = await s2.get(_MessageRow, _uuid.UUID(body.turn_id))
             trace_id = (msg.extra_metadata or {}).get("langfuse_trace_id") if msg else None
-            score_trace(trace_id, name="user_feedback", value=float(rating_int), comment=body.get("comment"))
+            score_trace(trace_id, name="user_feedback", value=float(body.rating), comment=body.comment)
     except Exception:
-        pass
+        logger.warning("could not send the rating of turn %s to Langfuse", body.turn_id, exc_info=True)
     # Emit activity event so feedback shows up in user's activity feed.
     try:
         from src.agentrag.observability.activity import record_event
@@ -1559,16 +1490,16 @@ async def submit_chat_feedback(body: dict, request: Request):
             user_id=user_id if user_id != "anonymous" else None,
             event_type="chat_feedback",
             target_kind="chat_turn",
-            target_id=str(turn_id),
+            target_id=body.turn_id,
             payload={
-                "rating": rating_int,
-                "session_id": body.get("session_id"),
-                "reasoning_path": body.get("reasoning_path"),
+                "rating": body.rating,
+                "session_id": body.session_id,
+                "reasoning_path": body.reasoning_path,
             },
         )
     except Exception:
         pass
-    return {"ok": True, "rating": rating_int}
+    return {"ok": True, "rating": body.rating}
 
 
 @notebook_router.delete("/account")

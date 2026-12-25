@@ -16,13 +16,16 @@ COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
 
 WORKDIR /app
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --frozen --no-install-project || uv sync --no-install-project
+# observability: the Langfuse client. docker-compose.yml points the containers at its
+# server, and without the client LANGFUSE_ENABLED=true did nothing but log a warning.
+RUN uv sync --frozen --no-install-project --extra observability || uv sync --no-install-project --extra observability
 
 COPY . .
-RUN uv sync --frozen || uv sync
+RUN uv sync --frozen --extra observability || uv sync --extra observability
 
 FROM python:3.11-slim AS runtime
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+# PYTHONPATH: `python scripts/…` finds `src`, as it does through the Makefile.
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app \
     PATH="/app/.venv/bin:$PATH"
 
 # Runtime libs only: curl for compose healthchecks, libpq5 for psycopg,
@@ -43,6 +46,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 # venv first (stable ~8GB layer), source after (small, changes often)
 COPY --from=builder /app/.venv /app/.venv
+# The file that counts tokens (CHUNK_TOKENIZER_MODEL). tiktoken would download it at the first
+# upload, and fail where the network does not reach that host. Not under /app/.cache: a volume hides it.
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 COPY . .
 
 # --- Build provenance -------------------------------------------------------
@@ -78,5 +85,11 @@ EXPOSE 8000
 # 600 covers a large document; a whole-corpus ingest should still be run
 # out-of-band (see docs/eval/table_arm_b_rollout_2026-09-06.md) rather than
 # over HTTP.
-CMD ["gunicorn", "-k", "uvicorn.workers.UvicornWorker", \
-     "-w", "4", "-b", "0.0.0.0:8000", "main:app", "--timeout", "600"]
+#
+# --keep-alive 75: longer than nginx (60 s) and the web app (5 s) keep an idle
+# connection. With gunicorn's 2 s they sometimes sent a question over one that
+# was just being closed, and the user got a 500.
+#
+# The schema is brought up to date first, once, before the four workers start.
+# The worker container overrides this command and waits until the api is healthy.
+CMD ["sh", "-c", "alembic upgrade head && exec gunicorn -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8000 main:app --timeout 600 --keep-alive 75"]

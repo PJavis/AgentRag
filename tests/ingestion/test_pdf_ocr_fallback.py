@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 
 import pytest
 
@@ -14,6 +15,7 @@ def test_tesseract_ocr_helper_returns_empty_on_garbage_bytes():
     assert out == ""
 
 
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
 def test_tesseract_ocr_helper_reads_simple_png():
     """Render a tiny PIL image with text, OCR it, expect substring match."""
     from PIL import Image, ImageDraw, ImageFont
@@ -35,3 +37,23 @@ def test_vision_fallback_disabled_when_no_provider(monkeypatch):
     monkeypatch.setattr(settings, "VISION_PROVIDER", None)
     out = P._ocr_via_vision_llm(b"\x89PNG\r\n\x1a\n")
     assert out == ""
+
+
+@pytest.mark.parametrize("answer", [PermissionError("401 bad key"), ""])
+def test_a_page_the_vision_model_could_not_read_has_no_text(monkeypatch, answer):
+    """"[image — vision LLM unavailable]" stands for "no answer". It was taken for the text
+    of the page, and three such pages became a passage of the document."""
+    from src.agentrag.config import settings
+    from src.agentrag.services import container
+
+    class _Gateway:
+        async def vision_response(self, **_kw):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer, 1.0
+
+    monkeypatch.setattr(settings, "VISION_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "VISION_MODEL", "m")
+    monkeypatch.setattr(container, "_container", container.ServiceContainer())
+    monkeypatch.setattr(container.get_container(), "_llm", _Gateway())
+    assert P._ocr_via_vision_llm(b"\x89PNG\r\n\x1a\n") == ""

@@ -10,7 +10,8 @@ interface SidebarState {
 export const useSidebarStore = create<SidebarState>()(
   persist(
     (set) => ({
-      isCollapsed: false,
+      // Until the user chooses. Open, it leaves a phone no room for the chat.
+      isCollapsed: typeof window !== 'undefined' && window.innerWidth < 1024,
       toggleCollapse: () => set((state) => ({ isCollapsed: !state.isCollapsed })),
       setCollapsed: (collapsed) => set({ isCollapsed: collapsed }),
     }),

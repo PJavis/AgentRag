@@ -1,13 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { MessageSignals, deriveCritiqueState } from './MessageSignals'
-import type { NotebookChatMessage } from '@/lib/types/api'
+import type { ChatMessage } from '@/lib/types/api'
 
 vi.mock('@/lib/hooks/use-translation', () => ({
   useTranslation: () => ({ t: (k: string) => k }),
 }))
 
-function msg(over: Partial<NotebookChatMessage>): NotebookChatMessage {
+function msg(over: Partial<ChatMessage>): ChatMessage {
   return { id: '1', type: 'ai', content: 'a', ...over }
 }
 
@@ -27,10 +27,9 @@ describe('deriveCritiqueState', () => {
 })
 
 describe('MessageSignals', () => {
-  it('shows fast-path + cache chips', () => {
-    render(<MessageSignals message={msg({ reasoning_path: 'fast', semantic_cache_hit: true })} />)
+  it('shows the fast-path chip', () => {
+    render(<MessageSignals message={msg({ reasoning_path: 'fast' })} />)
     expect(screen.getByText('ragSignals.fastPath')).toBeInTheDocument()
-    expect(screen.getByText('ragSignals.instantCached')).toBeInTheDocument()
   })
   it('renders nothing when no signals present', () => {
     const { container } = render(<MessageSignals message={msg({})} />)

@@ -47,7 +47,7 @@ def test_upload_route_uses_the_ingest_key():
     src = inspect.getsource(sources)
     assert "content_hash = content_cache_key(raw, os.path.splitext(filename)[1])" in src
     # dedupe looks up the raw-bytes hash, owner-scoped
-    assert "find_existing_document(bytes_sha, owner_uuid)" in src
+    assert "find_existing_document(session, bytes_sha, owner_uuid)" in src
     assert "source_bytes_sha=bytes_sha" in src
 
 
@@ -57,7 +57,7 @@ def test_folder_ingest_skips_content_duplicates_before_parsing():
     skip = src.index('report["status"] = "duplicate"')
     # before any parse / progress write: a duplicate costs nothing
     assert skip < src.index("await _mark_ingest_progress(doc[\"source_id\"], 0, 0)")
-    assert skip < src.index("pdf_parser.parse(file_path)")
+    assert skip < src.index("pdf_parser.parse, file_path")
 
 
 def test_uploads_opt_out_of_folder_content_dedupe():
@@ -101,16 +101,16 @@ def _patch_session(monkeypatch, module, results):
     return sess
 
 
-def test_upload_dedupe_is_owner_scoped_and_needs_segments(monkeypatch):
+def test_upload_dedupe_is_owner_scoped_and_needs_segments():
     import asyncio
     import uuid as _uuid
 
     from src.agentrag.adapter import upload_dedupe
 
     owner = _uuid.uuid4()
-    sess = _patch_session(monkeypatch, upload_dedupe, [None, None])
-    asyncio.run(upload_dedupe.find_existing_document("abc", owner))
-    asyncio.run(upload_dedupe.find_existing_document("abc", None))
+    sess = _Session([None, None])
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", owner))
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", None))
     mine, anon = sess.sql
     assert "documents.source_bytes_sha = 'abc'" in mine
     assert f"documents.user_id = '{owner}'" in mine  # never another user's file
@@ -201,8 +201,8 @@ def test_dedupe_lookups_require_a_searchable_copy(monkeypatch):
 
     from src.agentrag.adapter import upload_dedupe
 
-    sess = _patch_session(monkeypatch, upload_dedupe, [None])
-    asyncio.run(upload_dedupe.find_existing_document("abc", None))
+    sess = _Session([None])
+    asyncio.run(upload_dedupe.find_existing_document(sess, "abc", None))
     sess2 = _patch_session(monkeypatch, pipeline, [None, None])
     asyncio.run(pipeline._indexed_duplicate_of("abc", "new.pdf"))
     for q in (sess.sql[0], sess2.sql[1]):
@@ -214,6 +214,7 @@ class _Doc:
     def __init__(self, status, content_hash, id_="d"):
         self.graph_status = status
         self.content_hash = content_hash
+        self.source_bytes_sha = "older bytes"
         self.id = id_
 
 
@@ -248,6 +249,9 @@ def test_skeleton_populated_despite_hash_drift_but_not_an_inflight_run(monkeypat
             async def execute(self, stmt):
                 return _R()
 
+            async def scalars(self, _notebooks):
+                return []
+
             async def flush(self):
                 pass
 
@@ -271,8 +275,10 @@ def test_skeleton_populated_despite_hash_drift_but_not_an_inflight_run(monkeypat
     assert skel.content_hash == "worker-key" and skel.source_bytes_sha == "b"
 
     inflight = _Doc("pending", "older-key", "RUN")
-    _doc_id, _status, decided = asyncio.run(run([inflight], has_segments=True))
-    assert decided.get("deleted") is inflight  # old replace behaviour, not hijacked
+    doc_id, status, decided = asyncio.run(run([inflight], has_segments=True))
+    # Changed content: updated in place, so its owner, links and insights stay.
+    assert (doc_id, status) == ("RUN", "replaced") and "deleted" not in decided
+    assert inflight.content_hash == "worker-key"
 
     # a "done" twin under the same source_id must not short-circuit the skeleton
     done = _Doc("done", "worker-key", "DONE")

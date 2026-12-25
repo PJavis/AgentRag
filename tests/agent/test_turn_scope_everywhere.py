@@ -154,6 +154,7 @@ async def test_turn_scope_fails_closed(monkeypatch):
     assert await chat._resolve_turn_scope("nb", None) == []          # lookup error → nothing
     assert await chat._resolve_turn_scope("nb", "lec10") == []       # ... even with a hint
     assert await chat._resolve_turn_scope("nb", None, [DOC_A]) == []  # ticked but deleted
+    assert await chat._resolve_turn_scope("nb", None, None, [DOC_A]) == []
     assert await chat._resolve_turn_scope(None, None) is None        # no notebook → unscoped
 
 
@@ -177,6 +178,10 @@ async def test_turn_scope_is_document_ids(monkeypatch):
     assert await chat._resolve_turn_scope("nb", "report") == [DOC_A]
     assert await chat._resolve_turn_scope("nb", None, [DOC_B, "not-a-uuid"]) == [DOC_B]
     assert await chat._resolve_turn_scope(None, "report") == [DOC_A, DOC_C]
+    # The page knows only the sources it has loaded, so it names the un-ticked ones.
+    assert await chat._resolve_turn_scope("nb", None, None, [DOC_A]) == [DOC_B]
+    assert await chat._resolve_turn_scope("nb", None, None, []) == [DOC_A, DOC_B]
+    assert await chat._resolve_turn_scope("nb", None, None, [DOC_A, DOC_B]) == []
 
 
 def test_answer_cache_key_includes_scope():

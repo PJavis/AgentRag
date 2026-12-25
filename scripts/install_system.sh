@@ -4,7 +4,7 @@
 # Installs everything that `make install` assumes is already present:
 #   - apt packages (build tools, libreoffice, tesseract, poppler, …)
 #   - uv (Python package manager, Astral)
-#   - Node.js 20.x (frontend)
+#   - Node.js 24.x (frontend)
 #   - Docker Engine + compose plugin (postgres/ES/redis containers)
 #   - Ollama (local LLM runtime)
 #
@@ -99,14 +99,14 @@ else
   ok "uv installed: $(uv --version)"
 fi
 
-# ── 3. Node.js 20.x ───────────────────────────────────────────────────────────
+# ── 3. Node.js 24.x ───────────────────────────────────────────────────────────
 if [[ "${SKIP_NODE:-0}" == "1" ]]; then
   warn "SKIP_NODE=1 — skipping Node.js install."
-elif command -v node >/dev/null 2>&1 && node -v | grep -qE '^v(2[0-9]|[3-9][0-9])\.'; then
+elif command -v node >/dev/null 2>&1 && node -v | grep -qE '^v(2[2-9]|[3-9][0-9])\.'; then
   ok "Node.js already installed: $(node -v)"
 else
-  log "Installing Node.js 20.x via NodeSource…"
-  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+  log "Installing Node.js 24.x via NodeSource…"
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
   sudo apt-get install -y nodejs
   ok "Node.js installed: $(node -v)"
 fi

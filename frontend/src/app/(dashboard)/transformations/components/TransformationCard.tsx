@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ChevronDown, ChevronRight, Trash2, Wand2, Edit } from 'lucide-react'
 import { Transformation } from '@/lib/types/transformations'
@@ -48,9 +47,6 @@ export function TransformationCard({ transformation, onPlayground, onEdit }: Tra
                       <span className="text-sm text-muted-foreground">{transformation.description}</span>
                     )}
                   </div>
-                  {transformation.apply_default && (
-                    <Badge variant="secondary">{t('common.default')}</Badge>
-                  )}
                 </div>
               </CollapsibleTrigger>
 

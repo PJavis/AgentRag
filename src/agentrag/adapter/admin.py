@@ -1,9 +1,8 @@
 """Admin reasoning panel — LangGraph-style agent trace viewer."""
 from __future__ import annotations
 
-import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from src.agentrag.adapter.auth import is_admin
@@ -11,7 +10,7 @@ from src.agentrag.chat.history import ConversationStore
 
 router = APIRouter(prefix="/admin")
 
-_ADMIN_HTML = """<!DOCTYPE html>
+_ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />

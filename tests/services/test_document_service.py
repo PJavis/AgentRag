@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.agentrag.database.models import Document
 from src.agentrag.services import document_service
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,14 +38,23 @@ class FakeSession:
     async def __aexit__(self, *exc):
         return False
 
-    async def get(self, _model, key):
-        return self.docs.get(key)
-
     async def execute(self, stmt):
         self.executed.append(stmt)
 
+    @property
+    def emptied(self) -> list[str]:
+        return [stmt.table.name for stmt in self.executed if stmt.is_delete]
+
+    async def scalars(self, stmt):
+        asked = getattr(stmt, "column_descriptions", [{}])[0].get("expr")
+        # Its older names, and who else has one of them: none.
+        return list(self.docs.values()) if asked is Document else []
+
     async def delete(self, obj):
         self.deleted.append(obj)
+
+    async def flush(self):
+        pass
 
     async def commit(self):
         self.commits += 1
@@ -55,9 +65,8 @@ def es_calls(monkeypatch):
     calls: list[dict] = []
 
     class FakeES:
-        async def delete_document(self, title, document_id=None, *, group_id=None, title_shared=False):
-            calls.append({"title": title, "document_id": document_id,
-                          "group_id": group_id, "title_shared": title_shared})
+        async def delete_document(self, titles, document_id=None, *, group_id=None, **_kw):
+            calls.append({"titles": titles, "document_id": document_id, "group_id": group_id})
             return {"segments": 3}
 
     import src.agentrag.ingestion.stores.elasticsearch_store as es_mod
@@ -75,16 +84,16 @@ def bumps(monkeypatch):
     return seen
 
 
-@pytest.fixture
-def title_free(monkeypatch):
-    async def _free(_titles):
-        return set()
-
-    monkeypatch.setattr(document_service, "_titles_still_used", _free)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
+@pytest.fixture(autouse=True)
+def no_other_documents(monkeypatch):
+    monkeypatch.setattr(document_service, "AsyncSessionLocal", lambda: FakeSession({}))
 
 
-async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es_calls, bumps, title_free):
+async def _all(_session, names):
+    return set(names)
+
+
+async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es_calls, bumps):
     doc_id = uuid.uuid4()
     doc = SimpleNamespace(id=doc_id, title="Lec 10", source_id=f"{doc_id}/Lec 10.pdf")
     session = FakeSession({doc_id: doc})
@@ -97,17 +106,16 @@ async def test_delete_purges_es_images_and_bumps_cache(monkeypatch, tmp_path, es
 
     assert result == {"document_id": str(doc_id), "title": "Lec 10", "purged": {"segments": 3}}
     assert session.deleted == [doc] and session.commits == 1
-    assert len(session.executed) == 1  # the Segment delete
+    assert session.emptied == ["segments"]
     assert es_calls == [{
-        "title": "Lec 10", "document_id": str(doc_id),
-        "group_id": document_service_group(f"{doc_id}/Lec 10.pdf"), "title_shared": False,
+        "titles": {"Lec 10"}, "document_id": str(doc_id),
+        "group_id": document_service_group(f"{doc_id}/Lec 10.pdf"),
     }]
     assert not img_dir.exists()
     assert bumps == [1]  # cached answers citing the doc are re-keyed
 
 
-async def test_delete_missing_returns_none_and_touches_nothing(monkeypatch, es_calls, bumps, title_free):
-    monkeypatch.setattr(document_service, "AsyncSessionLocal", lambda: FakeSession({}))
+async def test_delete_missing_returns_none_and_touches_nothing(es_calls, bumps):
     assert await document_service.delete_document(uuid.uuid4()) is None
     assert es_calls == [] and bumps == []
 
@@ -116,25 +124,18 @@ async def test_shared_title_purges_by_id_and_keeps_title_keyed_data(monkeypatch,
     # Another document carries the same title: its segments must survive. The
     # deleted one's segments go by document_id; title-keyed data (legacy
     # segments, entities, images) is kept.
-    async def _used(titles):
-        return set(titles)
-
-    async def _free(_ids):
-        return set()
-
-    monkeypatch.setattr(document_service, "_titles_still_used", _used)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _free)
+    monkeypatch.setattr(document_service, "titles_of_others", _all)
     monkeypatch.setattr(document_service.settings, "IMAGE_STORAGE_DIR", str(tmp_path))
     (tmp_path / "Shared").mkdir()
     ref = document_service.PurgeRef("d1", "Shared", "d1/Shared.pdf")
     await document_service.purge_document_artifacts([ref])
-    assert es_calls == [{"title": "Shared", "document_id": "d1",
-                         "group_id": document_service_group("d1/Shared.pdf"), "title_shared": True}]
+    assert es_calls == [{"titles": set(), "document_id": "d1",
+                         "group_id": document_service_group("d1/Shared.pdf")}]
     assert (tmp_path / "Shared").exists()
     assert bumps == [1]
 
 
-async def test_es_failure_is_reported_not_raised(monkeypatch, bumps, title_free):
+async def test_es_failure_is_reported_not_raised(monkeypatch, bumps):
     class BrokenES:
         async def delete_document(self, title, document_id=None, **kw):
             raise ConnectionError("es down")
@@ -149,12 +150,12 @@ async def test_es_failure_is_reported_not_raised(monkeypatch, bumps, title_free)
 async def test_in_session_delete_returns_refs_without_purging(es_calls):
     docs = [SimpleNamespace(id=uuid.uuid4(), title="A", source_id="a.pdf"),
             SimpleNamespace(id=uuid.uuid4(), title=None, source_id=None)]
-    session = FakeSession({})
-    refs = await document_service.delete_documents_in_session(session, docs)
+    session = FakeSession({d.id: d for d in docs})
+    refs = await document_service.delete_documents_in_session(session, list(session.docs))
     assert refs == [document_service.PurgeRef(str(docs[0].id), "A", "a.pdf"),
                     document_service.PurgeRef(str(docs[1].id), None, None)]
-    assert session.deleted == docs and len(session.executed) == 2
-    assert es_calls == []  # caller purges only after its commit
+    assert session.deleted == docs and session.emptied == ["segments"] * 2
+    assert es_calls == []  # that is the caller's part
 
 
 def _calls_in(func) -> set[str]:
@@ -172,7 +173,7 @@ def _calls_in(func) -> set[str]:
     [
         ("main", "delete_document", "delete_document"),
         ("src.agentrag.adapter.routers.sources", "delete_source", "delete_document"),
-        ("src.agentrag.adapter.routers.notebooks", "delete_notebook", "purge_document_artifacts"),
+        ("src.agentrag.adapter.routers.notebooks", "delete_notebook", "commit_delete"),
         ("src.agentrag.adapter.account_deletion", "delete_user_data", "purge_document_artifacts"),
     ],
 )
@@ -186,14 +187,7 @@ def test_every_delete_route_uses_the_service(module, func, expected):
 async def test_shared_structmem_group_is_not_purged(monkeypatch, es_calls, bumps):
     # Legacy uploads used the bare filename as source_id: two users' "report.pdf"
     # share one StructMem group. Deleting one must not wipe the other's memory.
-    async def _none(_t):
-        return set()
-
-    async def _shared(ids):
-        return set(ids)
-
-    monkeypatch.setattr(document_service, "_titles_still_used", _none)
-    monkeypatch.setattr(document_service, "_source_ids_still_used", _shared)
+    monkeypatch.setattr(document_service, "groups_of_others", _all)
     await document_service.purge_document_artifacts(
         [document_service.PurgeRef("d1", "report", "report.pdf")]
     )

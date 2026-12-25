@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import zip_longest
 from typing import Any
 
 from src.agentrag.config import settings
@@ -8,13 +9,15 @@ from src.agentrag.config import settings
 def apply_relevance_floor(items: list[dict[str, Any]], floor: float) -> list[dict[str, Any]]:
     """Drop candidates whose reranker relevance (rerank_score, sigmoid 0–1) is
     below floor. No-op when NO item carries a score (reranker off / non
-    cross-encoder backend) — never gate on a missing signal. Items lacking a
-    score while others have one are KEPT (conservative — don't drop on missing)."""
+    cross-encoder backend) — never gate on a missing signal. Once some items are
+    scored, an unscored one is a candidate past RETRIEVAL_RERANK_TOP_N: it ranked
+    below everything the reranker saw, so it is dropped too. Keeping them meant
+    an out-of-corpus question never reached the empty context that refuses."""
     if not any(it.get("rerank_score") is not None for it in items):
         return items
     return [
         it for it in items
-        if it.get("rerank_score") is None or float(it.get("rerank_score") or 0.0) >= floor
+        if it.get("rerank_score") is not None and float(it["rerank_score"]) >= floor
     ]
 
 
@@ -89,19 +92,7 @@ class ContextAssembler:
         if settings.RETRIEVAL_INCLUDE_RAW_QUERY:
             retrieved = await self._inject_raw_query_hits(question, retrieved)
         deduped = self._stage_dedupe(retrieved)
-        # Rerank the FULL deduped pool FIRST, then trim — so the cross-encoder,
-        # not the weak pre-rerank rrf heuristic, decides answer-context MEMBERSHIP.
-        # A wide recall pool surfaces gold that ranks deep on rrf (fusion rank
-        # 8–17); reranking before the trim lets that gold win a packed slot while
-        # high-rrf distractors are trimmed by their low rerank score. (2026-07-16
-        # agent-path dig: rrf-keyed trim + wide pool crowded gold out of the pack.)
-        reranked = await self._stage_global_rerank(question, deduped)
-        ranked = self._stage_rank_trim(question, reranked)
-        # Relevance-floor gate (default OFF): drop distractors below the rerank
-        # floor BEFORE the answer node sees them. No-op unless a cross-encoder
-        # rerank_score is present, so it only bites with local_cross_encoder on.
-        if settings.RETRIEVAL_RELEVANCE_GATE_ENABLED:
-            ranked = apply_relevance_floor(ranked, settings.RETRIEVAL_RELEVANCE_MIN_PROB)
+        ranked = await self._rank(question, deduped)
         packed = self._stage_citation_pack(ranked)
         return {
             "retrieved": retrieved,
@@ -110,14 +101,46 @@ class ContextAssembler:
             "packed_context": packed,
         }
 
-    async def _stage_global_rerank(
-        self, question: str, items: list[dict[str, Any]]
+    async def select(self, question: str, lists: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Packed context from the result lists of several searches.
+
+        One scoring pass over the merged pool, with the first
+        RETRIEVAL_RERANK_TOP_N hits of every list in it: as deep as when each
+        search was reranked on its own, without scoring a passage twice."""
+        by_rank = list(zip_longest(*lists))
+        depth = settings.RETRIEVAL_RERANK_TOP_N
+        top = [hit for hits in by_rank[:depth] for hit in hits if hit]
+        rest = [hit for hits in by_rank[depth:] for hit in hits if hit]
+        scored = len(self._stage_dedupe(top))
+        pool = self._stage_dedupe(top + rest)
+        return self._stage_citation_pack(await self._rank(question, pool, depth=scored))
+
+    async def _rank(
+        self, question: str, pool: list[dict[str, Any]], depth: int | None = None
     ) -> list[dict[str, Any]]:
-        if not settings.RETRIEVAL_RERANK_ENABLED or len(items) <= 1:
+        # Rerank the FULL deduped pool FIRST, then trim — so the cross-encoder,
+        # not the weak pre-rerank rrf heuristic, decides answer-context MEMBERSHIP.
+        # A wide recall pool surfaces gold that ranks deep on rrf (fusion rank
+        # 8–17); reranking before the trim lets that gold win a packed slot while
+        # high-rrf distractors are trimmed by their low rerank score. (2026-07-16
+        # agent-path dig: rrf-keyed trim + wide pool crowded gold out of the pack.)
+        reranked = await self._stage_global_rerank(question, pool, depth)
+        ranked = self._stage_rank_trim(question, reranked)
+        # Relevance-floor gate (default OFF): drop distractors below the rerank
+        # floor BEFORE the answer node sees them. No-op unless a cross-encoder
+        # rerank_score is present, so it only bites with local_cross_encoder on.
+        if settings.RETRIEVAL_RELEVANCE_GATE_ENABLED:
+            ranked = apply_relevance_floor(ranked, settings.RETRIEVAL_RELEVANCE_MIN_PROB)
+        return ranked
+
+    async def _stage_global_rerank(
+        self, question: str, items: list[dict[str, Any]], depth: int | None = None
+    ) -> list[dict[str, Any]]:
+        if not settings.RETRIEVAL_RERANK_ENABLED or not items:
             return items
         try:
             reranked, ok, _reason = await self._reranker.maybe_rerank(
-                question, items, top_k=len(items), force=True
+                question, items, top_k=len(items), force=True, depth=depth
             )
             return reranked if ok else items
         except Exception:
@@ -140,8 +163,9 @@ class ContextAssembler:
         return candidates
 
     def _stage_dedupe(self, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Copies: the retriever caches these dicts, and scoring writes into them."""
         seen: dict[str, dict[str, Any]] = {}
-        for candidate in candidates:
+        for candidate in map(dict, candidates):
             key = (
                 candidate.get("content_hash")
                 or f"{candidate.get('document_title')}|{candidate.get('section_path')}|{candidate.get('position')}"
@@ -181,9 +205,13 @@ class ContextAssembler:
             }.get(source or "", 0.0)
             return base + overlap * 0.2 + source_boost
 
+        # Scored first: only the top RETRIEVAL_RERANK_TOP_N candidates get a
+        # score, and the two scales do not compare. The heuristic adds 0.2 per
+        # shared word, so five common words used to outrank a 0.95 match and
+        # push it out of the context.
         ranked = sorted(
             candidates,
-            key=rank_score,
+            key=lambda item: (item.get("rerank_score") is not None, rank_score(item)),
             reverse=True,
         )
 
@@ -276,7 +304,7 @@ class ContextAssembler:
                 "context_text": item.get("context_text"),
                 "page_start": page_start,
                 "page_end": page_end,
-                "excerpt": (item.get("content") or "")[:1500],
+                "excerpt": item.get("content") or "",
                 # Preserve image_url so the answer node can pass bytes to a
                 # multimodal LLM (Gemini 2.5 Flash) for visual grounding.
                 "image_url": image_url,

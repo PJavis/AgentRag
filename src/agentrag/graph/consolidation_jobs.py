@@ -22,8 +22,11 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from src.agentrag.config import settings
+from src.agentrag.database import AsyncSessionLocal
+from src.agentrag.database.models import Document
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import locked_version
 
 logger = logging.getLogger(__name__)
 
@@ -50,15 +53,23 @@ class ConsolidationJob:
     group_id: str
     document_id: uuid.UUID
     trigger_chunk_count: int
+    content_hash: str | None = None  # the version of the file the facts are from
 
 
 async def process_consolidation_job(job: ConsolidationJob) -> None:
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, job.document_id)
+    if document is None or job.content_hash not in (None, document.content_hash):
+        logger.info("Document %s was deleted or replaced — nothing to consolidate", job.document_id)
+        return
+
     embedder = build_embedding_provider(settings)
     es_store = ElasticsearchStore()
 
     # 1. Lấy entries chưa consolidated
     buffer_entries = await es_store.get_unconsolidated_entries(
         group_id=job.group_id,
+        document_id=str(job.document_id),
         max_size=settings.STRUCTMEM_CONSOLIDATION_HISTORY_TOP_K * 5,
     )
     if not buffer_entries:
@@ -91,6 +102,7 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
         query_embedding=agg_embedding,
         query_text=" ".join(buffer_texts[:5]),  # top-5 texts để BM25
         group_ids=[job.group_id],
+        document_ids=[str(job.document_id)],
         top_k=top_k,
     )
 
@@ -104,6 +116,7 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
     )
     historical_entries = await es_store.get_entries_by_chunk_position(
         group_id=job.group_id,
+        document_id=str(job.document_id),
         chunk_positions=seed_positions,
     )
 
@@ -123,9 +136,15 @@ async def process_consolidation_job(job: ConsolidationJob) -> None:
     if synthesis_docs:
         synth_texts = [d["content"] for d in synthesis_docs]
         synth_embeddings = await embedder.embed(synth_texts)
-        for doc, emb in zip(synthesis_docs, synth_embeddings):
-            doc["embedding"] = emb
-        await es_store.index_synthesis(synthesis_docs)
+        async with AsyncSessionLocal() as session:
+            current = await locked_version(session, document.id, document.content_hash)
+            if current is None:
+                logger.info("Document %s was deleted or replaced — nothing stored", job.document_id)
+                return
+            for doc, emb in zip(synthesis_docs, synth_embeddings):
+                doc["embedding"] = emb
+                doc["document_title"] = current.title
+            await es_store.index_synthesis(synthesis_docs)
         logger.info("Indexed %s synthesis entries for group %s", len(synthesis_docs), job.group_id)
 
     # 6. Mark buffer entries as consolidated
@@ -216,6 +235,7 @@ async def _run_synthesis(
                     "",
                 ),
                 "group_id": group_id,
+                "document_id": document_id,
                 "consolidation_run_id": run_id,
                 "source_entry_count": len(all_buffer) + len(historical_entries),
                 "created_at": now,

@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 from openai import AsyncOpenAI
@@ -76,8 +77,14 @@ class LLMGateway:
         user_prompt: str,
         task: str = "general",
         temperature: float | None = None,
+        model: str | None = None,
     ) -> tuple[dict[str, Any], float]:
-        client = self._resolve_client(task, content=system_prompt + user_prompt)
+        """`model` (the user's pick) wins over task and large-context routing. A
+        model that is not configured raises; it is never swapped silently."""
+        client = (
+            self._client_for_model(model) if model
+            else self._resolve_client(task, content=system_prompt + user_prompt)
+        )
         started = time.perf_counter()
         payload = await client.json_response(system_prompt, user_prompt, task=task, temperature=temperature)
         latency_ms = (time.perf_counter() - started) * 1000
@@ -116,6 +123,31 @@ class LLMGateway:
         client = self._resolve_client(task, content=system_prompt + user_prompt)
         return await client.text_response(system_prompt, user_prompt, task=task)
 
+    async def stream_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        task: str = "answer",
+        model: str | None = None,
+        image_urls: list[str] | None = None,
+    ) -> AsyncIterator[str]:
+        """Text as the model writes it. Same choice of model as json_response;
+        with images it is VISION_ANSWER_MODEL, as in json_response_multimodal."""
+        if image_urls:
+            if not settings.VISION_ANSWER_MODEL:
+                raise VisionDisabledError("VISION_ANSWER_MODEL is empty; answer-time vision disabled")
+            client = self._client_for_model(settings.VISION_ANSWER_MODEL)
+        elif model:
+            client = self._client_for_model(model)
+        else:
+            client = self._resolve_client(task, content=system_prompt + user_prompt)
+        stream = client.stream_text(system_prompt, user_prompt, task=task, image_urls=image_urls)
+        try:
+            async for text in stream:
+                yield text
+        finally:
+            await stream.aclose()
+
     def cost_summary(self) -> dict[str, Any]:
         return _cost.cost_summary()
 
@@ -147,6 +179,10 @@ class LLMGateway:
             return self._default_client
 
         return self._client_for_model(override_model)
+
+    def has_route(self, task: str) -> bool:
+        """True when a model is configured for this task name."""
+        return settings.LLM_ROUTING_ENABLED and bool(self._load_task_map().get(task))
 
     def _client_for_model(self, model: str) -> AgentLLM:
         """Cached AgentLLM for an explicit model name (provider derived from prefix)."""

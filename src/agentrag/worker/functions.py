@@ -22,6 +22,7 @@ async def graph_ingest(
     source_id: str,
     title: str,
     parsed_cache_path: str | None = None,
+    content_hash: str | None = None,
 ) -> None:
     """Parse, chunk, extract StructMem entries, and index a document."""
     from src.agentrag.graph.graph_jobs import GraphIngestJob, process_graph_job
@@ -32,6 +33,7 @@ async def graph_ingest(
         source_id=source_id,
         title=title,
         parsed_cache_path=parsed_cache_path,
+        content_hash=content_hash,
     )
     await process_graph_job(job, arq_pool=ctx["redis"])
 
@@ -42,6 +44,7 @@ async def vision_extract(
     document_id: str,
     title: str,
     image_records: list[dict],
+    content_hash: str | None = None,
 ) -> None:
     """Describe PDF images via Vision LLM, then upsert image segments to PG + ES."""
     from src.agentrag.graph.vision_jobs import VisionExtractJob, process_vision_job
@@ -50,6 +53,7 @@ async def vision_extract(
         document_id=uuid.UUID(document_id),
         title=title,
         image_records=image_records or [],
+        content_hash=content_hash,
     )
     await process_vision_job(job)
 
@@ -94,8 +98,15 @@ async def upload_ingest(
     from src.agentrag.ingestion.upload_jobs import run_upload_ingest
 
     return await run_upload_ingest(
-        file_path, user_id, notebook_ids or [], content_hash, skeleton_id=skeleton_id
+        file_path, user_id, notebook_ids or [], content_hash, skeleton_id=skeleton_id, queued=True
     )
+
+
+async def interrupted_uploads(ctx: dict) -> int:
+    """Cron job: uploads whose ingest was killed become "failed", which offers Retry."""
+    from src.agentrag.ingestion.upload_jobs import fail_interrupted_uploads
+
+    return await fail_interrupted_uploads()
 
 
 async def consolidate(
@@ -104,6 +115,7 @@ async def consolidate(
     group_id: str,
     document_id: str,
     trigger_chunk_count: int,
+    content_hash: str | None = None,
 ) -> None:
     """Cross-chunk consolidation — synthesise higher-level hypotheses from buffered entries."""
     from src.agentrag.graph.consolidation_jobs import ConsolidationJob, process_consolidation_job
@@ -112,6 +124,7 @@ async def consolidate(
         group_id=group_id,
         document_id=uuid.UUID(document_id),
         trigger_chunk_count=trigger_chunk_count,
+        content_hash=content_hash,
     )
     await process_consolidation_job(job)
 
@@ -125,11 +138,17 @@ async def chat_memory(
     turn_id: str,
     turn_timestamp: str,
 ) -> None:
-    """Extract dual-perspective memory entries from a chat turn and trigger consolidation if needed."""
-    from src.agentrag.chat.structmem import ChatMemoryService
+    """Extract dual-perspective memory entries from a chat turn and trigger consolidation if needed.
+    `turn_id` is the id of the stored answer: one that was deleted or replaced is not remembered."""
+    from src.agentrag.chat.history import ConversationStore
+    from src.agentrag.chat.structmem import chat_memory_service
     from src.agentrag.config import settings
 
-    svc = ChatMemoryService()
+    store = ConversationStore()
+    if not await store.has_message(conversation_id, turn_id):
+        logger.info("chat_memory: answer %s of conversation %s is gone; skipped", turn_id, conversation_id)
+        return
+    svc = chat_memory_service()
     await svc.process_turn(
         conversation_id=conversation_id,
         user_message=user_message,
@@ -144,4 +163,9 @@ async def chat_memory(
             conversation_id,
             count,
         )
-        await svc.consolidate(conversation_id)
+        await svc.consolidate(conversation_id, turn_id)
+    # Deleted or replaced while this job ran: remove what it just wrote.
+    if await store.get_conversation(conversation_id) is None:
+        await store.purge_artifacts([conversation_id])
+    elif not await store.has_message(conversation_id, turn_id):
+        await svc.forget_turn(conversation_id, turn_id)

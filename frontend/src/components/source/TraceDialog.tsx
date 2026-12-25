@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { ChevronRight, Activity, Clock, ListTree, RotateCcw } from 'lucide-react'
 import type {
-  NotebookChatMessage,
+  ChatMessage,
   ChatTimings,
   ToolTraceEntry,
 } from '@/lib/types/api'
@@ -20,7 +20,7 @@ import type {
 interface TraceDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
-  message: NotebookChatMessage | null
+  message: ChatMessage | null
 }
 
 type StageKey =
@@ -32,14 +32,12 @@ type StageKey =
   | 'critique'
 
 export interface TaggedTrace extends ToolTraceEntry {
-  isMultiHop: boolean
   isCorrective: boolean
 }
 
-export function groupMultiHop(entries: ToolTraceEntry[]): TaggedTrace[] {
+export function tagCorrective(entries: ToolTraceEntry[]): TaggedTrace[] {
   return (entries ?? []).map((e) => ({
     ...e,
-    isMultiHop: (e as Record<string, unknown>).multihop === true,
     isCorrective: (e as Record<string, unknown>).corrective === true,
   }))
 }
@@ -97,7 +95,7 @@ function ToolTraceList({ entries }: { entries: ToolTraceEntry[] }) {
   if (!entries?.length) {
     return <div className="text-xs text-muted-foreground">No tool calls.</div>
   }
-  const tagged = groupMultiHop(entries)
+  const tagged = tagCorrective(entries)
   return (
     <div className="space-y-2">
       {tagged.map((e, i) => {
@@ -122,11 +120,6 @@ function ToolTraceList({ entries }: { entries: ToolTraceEntry[] }) {
                     <RotateCcw className="h-2.5 w-2.5" />corrective
                   </Badge>
                 )}
-                {e.isMultiHop && (
-                  <Badge variant="outline" className="text-[10px] text-violet-600 dark:text-violet-300">
-                    hop
-                  </Badge>
-                )}
                 {subq && (
                   <span className="text-[10px] text-muted-foreground truncate">
                     “{subq}”
@@ -134,11 +127,6 @@ function ToolTraceList({ entries }: { entries: ToolTraceEntry[] }) {
                 )}
               </div>
               <div className="flex gap-1 shrink-0">
-                {Boolean((e.tool_output as Record<string, unknown> | undefined)?.semantic_cache_hit) && (
-                  <Badge variant="secondary" className="text-[10px] gap-0.5 text-amber-700 dark:text-amber-300">
-                    cached
-                  </Badge>
-                )}
                 {(e.tool_output as Record<string, unknown> | undefined)?.mode != null && (
                   <Badge variant="outline" className="text-[10px] font-mono">
                     {String((e.tool_output as Record<string, unknown>).mode)}

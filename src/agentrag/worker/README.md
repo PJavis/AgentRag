@@ -4,25 +4,18 @@
 
 Quản lý **background jobs** qua [ARQ](https://arq-docs.helpmanual.io/) (Async Redis
 Queue). Module này không chứa business logic — nó chỉ là **runtime glue**: định nghĩa
-4 task functions (mỗi loại job một hàm), giữ một ARQ Redis pool singleton để API process
+6 task functions (mỗi loại job một hàm), giữ một ARQ Redis pool singleton để API process
 enqueue jobs, và khai báo `WorkerSettings` cho `arq` CLI khởi động worker process. Jobs
 được persist trong Redis nên survive process restart và có thể chạy song song trên nhiều
 worker processes. Logic thật nằm ở các module downstream (`graph.*`, `chat.structmem`).
-
-## Plane
-
-**Infrastructure.** Đây là job-queue plumbing: nó move work off the request path và
-delegate sang các module khác. Bản thân `functions.py` chỉ unpack kwargs thành dataclass
-job rồi gọi `process_*` — không tự ra quyết định (Reasoning) và không tự làm IO nghiệp vụ
-(Execution); các plane đó nằm ở module được gọi.
 
 ## Key files
 
 | File | Responsibility |
 |---|---|
-| `functions.py` | 5 ARQ task functions: `graph_ingest`, `vision_extract`, `consolidate`, `chat_memory`, `upload_ingest`. Mỗi hàm `async def name(ctx, *, ...kwargs)`; chỉ build job dataclass + gọi downstream `process_*`. Lazy-imports để worker boot nhanh. |
-| `settings.py` | `WorkerSettings` — class mà `arq` CLI đọc: danh sách `functions`, `redis_settings`, `max_jobs`, `job_timeout`, `keep_result`, `max_tries`. |
-| `pool.py` | ARQ Redis pool singleton: `init_pool()`, `get_pool()`, `close_pool()`. Dùng bởi API process để enqueue. |
+| `functions.py` | 6 ARQ task functions: `graph_ingest`, `vision_extract`, `consolidate`, `chat_memory`, `upload_ingest`, `enrich_segments`, và cron job `interrupted_uploads` (mỗi 10 phút). Mỗi hàm `async def name(ctx, *, ...kwargs)`; chỉ build job dataclass + gọi downstream `process_*`. Lazy-imports để worker boot nhanh. |
+| `settings.py` | `WorkerSettings` — class mà `arq` CLI đọc: danh sách `functions`, `cron_jobs`, `redis_settings`, `max_jobs`, `job_timeout`, `keep_result`, `max_tries`. |
+| `pool.py` | ARQ Redis pool singleton: `init_pool()`, `get_pool()`, `close_pool()`. Dùng bởi API process để enqueue. `enqueue_once()` = enqueue với job id cố định; `is_waiting()` = job đó đang chờ hoặc đang chạy. |
 | `__init__.py` | Rỗng (package marker). |
 
 ## Public interface
@@ -40,13 +33,18 @@ await close_pool()                             # lifespan shutdown
 
 `get_pool()` raises `RuntimeError` nếu chưa `init_pool()`.
 
+Job chỉ được có một bản (`upload_ingest`, `vision_extract`, `enrich_segments`) thì enqueue qua
+`enqueue_once(pool, function, job_id, ...)`: ARQ từ chối id còn chờ, đang chạy, hoặc còn giữ
+**kết quả** (`keep_result`, 1 giờ); `enqueue_once` xoá kết quả cũ trước để lần Retry không bị nuốt mất.
+
 **Task functions** không được gọi trực tiếp; chúng được **đặt tên (string) trong
 `enqueue_job(...)`** và do worker process invoke. Chữ ký:
 
 ```python
 async def graph_ingest(ctx, *, document_id, folder_path, source_id, title,
                        parsed_cache_path=None) -> None
-async def vision_extract(ctx, *, document_id, title, image_records) -> None
+async def vision_extract(ctx, *, document_id, title, image_records,
+                         content_hash=None) -> None
 async def consolidate(ctx, *, group_id, document_id, trigger_chunk_count) -> None
 async def chat_memory(ctx, *, conversation_id, user_message, assistant_message,
                       turn_id, turn_timestamp) -> None
@@ -84,16 +82,17 @@ adapter POST /sources ─ "upload_ingest"              ingestion.upload_jobs
   `total_chunks >= STRUCTMEM_CONSOLIDATION_THRESHOLD` thì **chained-enqueue** `consolidate`.
 - **`vision_extract`** — enqueue từ `ingestion/pipeline.py` khi `VISION_PROVIDER` được set và
   `VISION_INGEST_MODE=async`. → `graph.vision_jobs.process_vision_job(job)`: describe page-image
-  bitmaps qua vision LLM (RPM/concurrency-bounded, batch-flush), upsert image segments vào PG + ES.
+  bitmaps qua vision LLM (RPM/concurrency-bounded, batch-flush), ghi image segments vào ES + PG.
 - **`consolidate`** — chained từ `graph_ingest` (không enqueue trực tiếp từ API).
   → `graph.consolidation_jobs.process_consolidation_job(job)`: lấy unconsolidated entries →
   embed + cosine search seeds → LLM synthesis cross-chunk hypotheses → index `agentrag_synthesis`
   → mark `consolidated=true`.
 - **`chat_memory`** — enqueue qua `chat.turns.record_turn_memory` sau mỗi chat turn (root `/chat`,
   `/chat/stream` và adapter notebook/source chat của UI) khi `CHAT_STRUCTMEM_ENABLED=true`;
-  bỏ qua turn lỗi/rỗng. → `chat.structmem.ChatMemoryService.process_turn()` (2 parallel
+  bỏ qua turn lỗi/rỗng. `turn_id` là id của câu trả lời đã lưu: câu đó bị xoá hay thay thì job không ghi
+  gì, hoặc gỡ những gì vừa ghi. → `chat.structmem.ChatMemoryService.process_turn()` (2 parallel
   LLM calls: factual + relational → embed → index). Hàm này tự gọi `count_unconsolidated()` và,
-  nếu `>= CHAT_MEMORY_CONSOLIDATION_THRESHOLD`, gọi `svc.consolidate(conversation_id)` **in-line**
+  nếu `>= CHAT_MEMORY_CONSOLIDATION_THRESHOLD`, gọi `svc.consolidate(conversation_id, turn_id)` **in-line**
   (không qua một ARQ job riêng).
 
 ## Config
@@ -128,12 +127,18 @@ Những tính năng đó nằm trong agent/ingestion/retrieval path, không qua 
   module top-level để worker boot nhanh và tránh import cycles; đừng "dọn" lên đầu file.
 - **`max_jobs=1` mặc định** để an toàn với local Ollama (1 GPU/CPU-bound LLM tại một thời điểm).
   Tăng `STRUCTMEM_WORKER_MAX_JOBS` chỉ khi backend LLM chịu được concurrency.
-- **`max_tries=2`** → mỗi job retry đúng **1 lần** khi fail. Downstream `process_*` phải
+- **`max_tries=2`**: job bị cắt ngang (worker dừng hoặc bị kill) được chạy lại **1 lần**. Job tự lỗi
+  hoặc hết `job_timeout` thì **không**. Worker bị kill (không phải SIGTERM) → ARQ chờ hết
+  `job_timeout` rồi mới chạy lại. `graph_ingest` và `vision_extract` có `max_tries=10`: lần sau làm tiếp
+  phần còn lại. `vision_extract` hết giờ mà đã lưu được ảnh nào thì tự xin chạy tiếp. Job chưa ai chạy
+  được giữ 30 ngày. Downstream `process_*` phải
   idempotent-an-toàn (re-parse / re-index) vì có thể chạy lại.
+- **Job bị cancel** vì một trong hai lý do trên; `worker.pool.time_is_up()` phân biệt: worker dừng → để
+  nguyên trạng thái document, hết giờ → ghi `failed`/`done_partial` kèm lý do.
 - **`consolidate` không phải lúc nào cũng chạy** — chỉ chained khi document đủ lớn
   (`total_chunks >= STRUCTMEM_CONSOLIDATION_THRESHOLD`). Document nhỏ sẽ không có synthesis layer.
 - **`job_timeout` bao trùm cả document**, không phải 1 chunk; PDF nhiều hình + vision LLM chậm
-  có thể chạm `STRUCTMEM_JOB_TIMEOUT_SECONDS` (3600s) — chỉnh lên nếu cần.
+  có thể chạm `STRUCTMEM_JOB_TIMEOUT_SECONDS` (3600s) — khi đó ảnh được làm tiếp ở lần chạy sau.
 
 ## `upload_ingest`
 
@@ -143,3 +148,12 @@ volume mà api và worker cùng mount; docker-compose share `/app/.cache`), tạ
 rồi worker chạy `ingestion.upload_jobs.run_upload_ingest`: `ingest_folder` → link notebooks →
 activity event → xoá staging dir. File staging bị mất (volume không share) → document chuyển
 `failed` thay vì kẹt `pending`. Enqueue lỗi → fallback BackgroundTask trong api như cũ.
+
+Job id cố định `upload_ingest:<document id>`: mỗi upload chỉ có một job trong queue, và hỏi được
+queue xem job đó còn không.
+
+**Upload bị ngắt giữa chừng** (api restart, worker bị kill 2 lần → ARQ bỏ job): không ai còn đánh dấu
+`failed`, nên document sẽ kẹt `pending`/`parsing`. `upload_jobs.fail_interrupted_uploads()` tìm các dòng
+không đổi quá 10 phút, không có job trong queue, và không ai giữ `ingest_lock` của file đó → `failed`
+kèm lý do, UI hiện Retry. Không hỏi được Redis → không đánh dấu gì. Chạy trong api (lúc khởi động, rồi
+mỗi 10 phút, vì có thể không có worker nào) và trong worker (cron `interrupted_uploads`).

@@ -8,12 +8,14 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any
 
+from src.agentrag.database import AsyncSessionLocal
 from src.agentrag.ingestion.embedders.base import BaseEmbeddingProvider
 from src.agentrag.ingestion.stores.elasticsearch_store import ElasticsearchStore
+from src.agentrag.services.document_service import locked_version
 
 
-def _make_entry_id(group_id: str, chunk_position: int, entry_type: str, content: str) -> str:
-    key = f"{group_id}|{chunk_position}|{entry_type}|{content[:80]}"
+def _make_entry_id(document_id: str, chunk_position: int, entry_type: str, content: str) -> str:
+    key = f"{document_id}|{chunk_position}|{entry_type}|{content[:80]}"
     return sha256(key.encode("utf-8")).hexdigest()
 
 
@@ -32,6 +34,7 @@ def build_entry_docs(
     structmem_results: list[dict[str, Any]],
     document_title: str,
     group_id: str,
+    document_id: str,
 ) -> list[dict[str, Any]]:
     """Convert raw StructMem extraction results thành ES documents."""
     docs: list[dict[str, Any]] = []
@@ -47,7 +50,7 @@ def build_entry_docs(
                 continue
             docs.append(
                 {
-                    "_id": _make_entry_id(group_id, chunk_position, "factual", content),
+                    "_id": _make_entry_id(document_id, chunk_position, "factual", content),
                     "content": content,
                     "entry_type": "factual",
                     "fact_type": entry.get("fact_type") or None,
@@ -58,6 +61,7 @@ def build_entry_docs(
                     "target_entity": None,
                     "document_title": document_title,
                     "group_id": group_id,
+                    "document_id": document_id,
                     "chunk_position": chunk_position,
                     "content_hash": content_hash,
                     "consolidated": False,
@@ -71,7 +75,7 @@ def build_entry_docs(
                 continue
             docs.append(
                 {
-                    "_id": _make_entry_id(group_id, chunk_position, "relational", content),
+                    "_id": _make_entry_id(document_id, chunk_position, "relational", content),
                     "content": content,
                     "entry_type": "relational",
                     "fact_type": None,
@@ -82,6 +86,7 @@ def build_entry_docs(
                     "target_entity": _coerce_entity(entry.get("target_entity")),
                     "document_title": document_title,
                     "group_id": group_id,
+                    "document_id": document_id,
                     "chunk_position": chunk_position,
                     "content_hash": content_hash,
                     "consolidated": False,
@@ -99,20 +104,24 @@ async def index_structmem_views(
     structmem_results: list[dict[str, Any]],
     document_title: str,
     group_id: str,
-) -> dict[str, int]:
-    """Embed entries và bulk-index vào pam_entries."""
+    document_id: Any,
+    content_hash: str | None = None,
+) -> dict[str, int] | None:
+    """Embed entries và bulk-index vào pam_entries. None, and nothing is stored, when the
+    document was deleted or its file is no longer the version `content_hash`."""
     docs = build_entry_docs(
         structmem_results=structmem_results,
         document_title=document_title,
         group_id=group_id,
+        document_id=str(document_id),
     )
-    if not docs:
-        return {"entries_indexed": 0}
-
-    texts = [doc["content"] for doc in docs]
-    embeddings = await embedder.embed(texts)
-    for doc, embedding in zip(docs, embeddings):
-        doc["embedding"] = embedding
-
-    await es_store.index_entries(docs)
+    embeddings = await embedder.embed([doc["content"] for doc in docs]) if docs else []
+    async with AsyncSessionLocal() as session:
+        document = await locked_version(session, document_id, content_hash)
+        if document is None:
+            return None
+        for doc, embedding in zip(docs, embeddings):
+            doc["embedding"] = embedding
+            doc["document_title"] = document.title
+        await es_store.index_entries(docs)
     return {"entries_indexed": len(docs)}

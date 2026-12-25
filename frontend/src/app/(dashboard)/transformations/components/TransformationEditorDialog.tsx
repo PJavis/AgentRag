@@ -8,7 +8,6 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { MarkdownEditor } from '@/components/ui/markdown-editor'
 import { useCreateTransformation, useUpdateTransformation, useTransformation } from '@/lib/hooks/use-transformations'
@@ -22,7 +21,6 @@ const transformationSchema = z.object({
   title: z.string().min(1),
   description: z.string().optional(),
   prompt: z.string().min(1),
-  apply_default: z.boolean().optional(),
 })
 
 type TransformationFormData = z.infer<typeof transformationSchema>
@@ -37,7 +35,6 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
   const { t } = useTranslation()
   const nameId = useId()
   const titleId = useId()
-  const defaultId = useId()
   const descriptionId = useId()
   const promptId = useId()
   const isEditing = Boolean(transformation)
@@ -51,7 +48,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
   const {
     control,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isDirty },
     reset,
   } = useForm<TransformationFormData>({
     resolver: zodResolver(transformationSchema),
@@ -60,13 +57,12 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
       title: '',
       description: '',
       prompt: '',
-      apply_default: false,
     },
   })
 
   useEffect(() => {
     if (!open) {
-      reset({ name: '', title: '', description: '', prompt: '', apply_default: false })
+      reset({ name: '', title: '', description: '', prompt: '' })
       return
     }
 
@@ -76,7 +72,6 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
       title: source?.title ?? '',
       description: source?.description ?? '',
       prompt: source?.prompt ?? '',
-      apply_default: source?.apply_default ?? false,
     })
   }, [open, transformation, fetchedTransformation, reset])
 
@@ -86,10 +81,9 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
         id: transformation.id,
         data: {
           name: data.name,
-          title: data.title || undefined,
-          description: data.description || undefined,
+          title: data.title || data.name,
+          description: data.description || '',
           prompt: data.prompt,
-          apply_default: Boolean(data.apply_default),
         },
       })
       queryClient.invalidateQueries({ queryKey: TRANSFORMATION_QUERY_KEYS.transformation(transformation.id) })
@@ -99,7 +93,6 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
         title: data.title || data.name,
         description: data.description || '',
         prompt: data.prompt,
-        apply_default: Boolean(data.apply_default),
       })
     }
 
@@ -112,18 +105,27 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
     onOpenChange(false)
   }
 
+  // A text is not to be lost by a slip; the buttons still close.
+  const keepUnsaved = (e: Event) => {
+    if (isDirty) e.preventDefault()
+  }
+
   const isSaving = transformation ? updateTransformation.isPending : createTransformation.isPending
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-4xl w-full max-h-[90vh] overflow-hidden p-0">
+      <DialogContent
+        className="sm:max-w-4xl w-full max-h-[90vh] overflow-hidden p-0"
+        onEscapeKeyDown={keepUnsaved}
+        onInteractOutside={keepUnsaved}
+      >
         <DialogTitle className="sr-only">
           {isEditing ? t('common.edit') : t('transformations.createNew')}
         </DialogTitle>
         <DialogDescription className="sr-only">
            {isEditing ? t('common.editTransformation') : t('transformations.createNew')}
         </DialogDescription>
-        <form onSubmit={handleSubmit(onSubmit)} className="flex h-full flex-col">
+        <form onSubmit={handleSubmit(onSubmit)} className="flex max-h-[90vh] flex-col">
           {isEditing && isLoading ? (
             <div className="flex-1 flex items-center justify-center py-10">
               <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
@@ -152,40 +154,22 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <Label htmlFor={titleId} className="text-sm font-medium">
-                      {t('common.title')}
-                    </Label>
-                    <Controller
-                      control={control}
-                      name="title"
-                      render={({ field }) => (
-                        <Input
-                           id={titleId}
-                           {...field}
-                           placeholder={t('transformations.titlePlaceholder')}
-                           autoComplete="off"
-                         />
-                      )}
-                    />
-                  </div>
-                  <div className="flex items-center gap-2 pt-6 md:pt-8">
-                    <Controller
-                      control={control}
-                      name="apply_default"
-                      render={({ field }) => (
-                        <Checkbox
-                          id={defaultId}
-                          checked={field.value}
-                          onCheckedChange={(checked) => field.onChange(Boolean(checked))}
-                        />
-                      )}
-                    />
-                     <Label htmlFor={defaultId} className="text-sm">
-                       {t('transformations.suggestDefault')}
-                     </Label>
-                  </div>
+                <div>
+                  <Label htmlFor={titleId} className="text-sm font-medium">
+                    {t('common.title')}
+                  </Label>
+                  <Controller
+                    control={control}
+                    name="title"
+                    render={({ field }) => (
+                      <Input
+                         id={titleId}
+                         {...field}
+                         placeholder={t('transformations.titlePlaceholder')}
+                         autoComplete="off"
+                       />
+                    )}
+                  />
                 </div>
 
                 <div>

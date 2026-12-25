@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React from 'react'
 import { SourceListResponse } from '@/lib/types/api'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -19,15 +19,11 @@ import {
   MoreVertical,
   Trash2,
   RefreshCw,
-  Clock,
-  CheckCircle,
   AlertTriangle,
   Loader2,
   Unlink
 } from 'lucide-react'
-import { useSourceStatus } from '@/lib/hooks/use-sources'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import type { TFunction } from 'i18next'
 import { cn } from '@/lib/utils'
 import { ContextToggle } from '@/components/common/ContextToggle'
 import { ContextMode } from '@/app/(dashboard)/notebooks/[id]/page'
@@ -38,8 +34,7 @@ interface SourceCardProps {
   onRetry?: (sourceId: string) => void
   onRemoveFromNotebook?: (sourceId: string) => void
   onClick?: (sourceId: string) => void
-  onRefresh?: () => void
-  onQuickSummary?: (sourceTitle: string) => void
+  onQuickSummary?: (sourceId: string, sourceTitle: string) => void
   className?: string
   showRemoveFromNotebook?: boolean
   contextMode?: ContextMode
@@ -51,55 +46,6 @@ const SOURCE_TYPE_ICONS = {
   upload: Upload,
   text: FileText,
 } as const
-
-const getStatusConfig = (t: TFunction) => ({
-  new: {
-    icon: Clock,
-    color: 'text-blue-600',
-    bgColor: 'bg-blue-50',
-    borderColor: 'border-blue-200',
-    label: t('sources.statusProcessing'),
-    description: t('sources.statusPreparingDesc')
-  },
-  queued: {
-    icon: Clock,
-    color: 'text-blue-600',
-    bgColor: 'bg-blue-50',
-    borderColor: 'border-blue-200',
-    label: t('sources.statusQueued'),
-    description: t('sources.statusQueuedDesc')
-  },
-  running: {
-    icon: Loader2,
-    color: 'text-blue-600',
-    bgColor: 'bg-blue-50',
-    borderColor: 'border-blue-200',
-    label: t('sources.statusProcessing'),
-    description: t('sources.statusProcessingDesc')
-  },
-  completed: {
-    icon: CheckCircle,
-    color: 'text-green-600',
-    bgColor: 'bg-green-50',
-    borderColor: 'border-green-200',
-    label: t('sources.statusCompleted'),
-    description: t('sources.statusCompletedDesc')
-  },
-  failed: {
-    icon: AlertTriangle,
-    color: 'text-red-600',
-    bgColor: 'bg-red-50',
-    borderColor: 'border-red-200',
-    label: t('sources.statusFailed'),
-    description: t('sources.statusFailedDesc')
-  }
-} as const)
-
-type SourceStatus = 'new' | 'queued' | 'running' | 'completed' | 'failed'
-
-function isSourceStatus(status: unknown): status is SourceStatus {
-  return typeof status === 'string' && ['new', 'queued', 'running', 'completed', 'failed'].includes(status)
-}
 
 function getSourceType(source: SourceListResponse): 'link' | 'upload' | 'text' {
   // Determine type based on asset information
@@ -114,7 +60,6 @@ export function SourceCard({
   onDelete,
   onRetry,
   onRemoveFromNotebook,
-  onRefresh,
   onQuickSummary,
   className,
   showRemoveFromNotebook = false,
@@ -122,55 +67,6 @@ export function SourceCard({
   onContextModeChange
 }: SourceCardProps) {
   const { t } = useTranslation()
-  const statusConfigMap = getStatusConfig(t)
-  
-  // Only fetch status for sources that might have async processing
-  const sourceWithStatus = source as SourceListResponse & { command_id?: string; status?: string }
-
-  // Track processing state to continue polling until we detect completion
-  const [wasProcessing, setWasProcessing] = useState(false)
-
-  const shouldFetchStatus = !!sourceWithStatus.command_id ||
-    sourceWithStatus.status === 'new' ||
-    sourceWithStatus.status === 'queued' ||
-    sourceWithStatus.status === 'running' ||
-    wasProcessing // Keep polling if we were processing to catch the completion
-
-  const { data: statusData, isLoading: statusLoading } = useSourceStatus(
-    source.id,
-    shouldFetchStatus
-  )
-
-  // Determine current status
-  // If source has a command_id but no status, treat as "new" (just created)
-  const rawStatus = statusData?.status || sourceWithStatus.status
-  const currentStatus: SourceStatus = isSourceStatus(rawStatus)
-    ? rawStatus
-    : (sourceWithStatus.command_id ? 'new' : 'completed')
-
-
-  // Track processing state and detect completion
-  useEffect(() => {
-    const currentStatusFromData = statusData?.status || sourceWithStatus.status
-
-    // If we're currently processing, mark that we were processing
-    if (currentStatusFromData === 'new' || currentStatusFromData === 'running' || currentStatusFromData === 'queued') {
-      setWasProcessing(true)
-    }
-
-    // If we were processing and now completed/failed, trigger refresh and stop polling
-    if (wasProcessing &&
-        (currentStatusFromData === 'completed' || currentStatusFromData === 'failed')) {
-      setWasProcessing(false) // Stop polling
-
-      if (onRefresh) {
-        setTimeout(() => onRefresh(), 500) // Small delay to ensure API is updated
-      }
-    }
-  }, [statusData, sourceWithStatus.status, wasProcessing, onRefresh, source.id])
-  
-  const statusConfig = statusConfigMap[currentStatus] || statusConfigMap.completed
-  const StatusIcon = statusConfig.icon
   const sourceType = getSourceType(source)
   const SourceTypeIcon = SOURCE_TYPE_ICONS[sourceType]
   
@@ -200,9 +96,10 @@ export function SourceCard({
     }
   }
 
-  const isProcessing: boolean = currentStatus === 'new' || currentStatus === 'running' || currentStatus === 'queued'
-  const isFailed: boolean = currentStatus === 'failed'
-  const isCompleted: boolean = currentStatus === 'completed'
+  // The list asks again while one of its sources is being read (use-sources.ts).
+  const isProcessing = source.status === 'processing'
+  const isFailed = source.status === 'failed'
+  const isCompleted = !isProcessing && !isFailed
 
   // Granular ingest stage chip (Phase 2/3): shown even when the doc is already
   // usable ("searchable"/"enriching") so the user sees the background work.
@@ -236,14 +133,12 @@ export function SourceCard({
               <div className="flex items-center gap-2 mb-2">
                 <div className={cn(
                   'flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium',
-                  statusConfig.bgColor,
-                  statusConfig.color
+                  isFailed ? 'text-red-600 bg-red-50' : 'text-blue-600 bg-blue-50'
                 )}>
-                  <StatusIcon className={cn(
-                    'h-3 w-3',
-                    isProcessing && 'animate-spin'
-                  )} />
-                  {statusLoading && shouldFetchStatus ? t('sources.checking') : statusConfig.label}
+                  {isFailed
+                    ? <AlertTriangle className="h-3 w-3" />
+                    : <Loader2 className="h-3 w-3 animate-spin" />}
+                  {t(isFailed ? 'sources.statusFailed' : 'sources.statusProcessing')}
                 </div>
 
                 {/* Source type indicator */}
@@ -271,17 +166,16 @@ export function SourceCard({
             {/* Title */}
             <div className={cn('mb-1.5', !isCompleted && 'mb-1')}>
               <h4
-                className="text-sm font-medium leading-tight line-clamp-2 break-all"
+                className="text-sm font-medium leading-tight line-clamp-2 wrap-anywhere"
                 title={title}
               >
                 {title}
               </h4>
             </div>
 
-            {/* Processing message for active statuses */}
-            {statusData?.message && (isProcessing || isFailed) && (
+            {isFailed && source.message && (
               <p className="text-xs text-gray-600 mb-2 italic">
-                {statusData.message}
+                {source.message}
               </p>
             )}
 
@@ -290,7 +184,7 @@ export function SourceCard({
               {/* Source type badge */}
               <Badge variant="secondary" className="text-xs flex items-center gap-1">
                 <SourceTypeIcon className="h-3 w-3" />
-                {sourceType === 'link' ? t('sources.addUrl') : sourceType === 'upload' ? t('sources.uploadFile') : t('sources.enterText')}
+                {t(`sources.type.${sourceType === 'upload' ? 'file' : sourceType}`)}
               </Badge>
 
               {isCompleted && source.insights_count > 0 && (
@@ -321,7 +215,6 @@ export function SourceCard({
             {onContextModeChange && contextMode && (
               <ContextToggle
                 mode={contextMode}
-                hasInsights={source.insights_count > 0}
                 onChange={onContextModeChange}
               />
             )}
@@ -332,19 +225,19 @@ export function SourceCard({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="h-8 w-8 p-0 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 transition-opacity"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <MoreVertical className="h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
-              {onQuickSummary && currentStatus === 'completed' && (
+              {onQuickSummary && isCompleted && (
                 <>
                   <DropdownMenuItem
                     onClick={(e) => {
                       e.stopPropagation()
-                      onQuickSummary(source.title || 'tài liệu')
+                      onQuickSummary(source.id, title)
                     }}
                   >
                     <FileText className="h-4 w-4 mr-2" />
@@ -400,8 +293,7 @@ export function SourceCard({
           </DropdownMenu>
           </div>
         </div>
-        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-        {(isFailed as any) && (
+        {isFailed && (
           <div className="flex gap-2 pt-2 border-t">
             <Button
               variant="outline"
@@ -413,24 +305,6 @@ export function SourceCard({
               <RefreshCw className="h-3 w-3 mr-1" />
               {t('sources.retry')}
             </Button>
-          </div>
-        )}
-
-        {/* Processing progress indicator */}
-        {isProcessing && statusData?.processing_info?.progress && (
-          <div className="mt-3 pt-2 border-t">
-            <div className="flex justify-between items-center mb-1">
-            <span className="text-xs text-gray-600">{t('common.progress')}</span>
-              <span className="text-xs text-gray-600">
-                {Math.round(statusData.processing_info.progress as number)}%
-              </span>
-            </div>
-            <div className="w-full bg-gray-200 rounded-full h-1.5">
-              <div
-                className="bg-blue-600 h-1.5 rounded-full transition-all duration-300"
-                style={{ width: `${statusData.processing_info.progress as number}%` }}
-              />
-            </div>
           </div>
         )}
       </CardContent>

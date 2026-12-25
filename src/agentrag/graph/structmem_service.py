@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from openai import AsyncOpenAI
+from openai import APIError, AsyncOpenAI, BadRequestError, RateLimitError
 
 from src.agentrag.config import settings
 
@@ -157,13 +157,16 @@ class StructMemService:
             "chunk_index": chunk_index,
             "chunk_position": chunk_index,
             "content_hash": chunk["content_hash"],
-            "factual_entries": factual,
-            "relational_entries": relational,
+            "factual_entries": factual or [],
+            "relational_entries": relational or [],
+            "refused": factual is None or relational is None,
         }
 
     async def _call_factual_extraction(
         self, content: str, doc_ref: str
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
+        """None when the model refuses this passage. Raises when it does not answer: that is
+        not about the passage, and [] would say that there are no facts in it."""
         user_msg = f"Document: {doc_ref}\n\nPassage:\n{content}\n\nExtract factual entries from this passage."
         try:
             response = await self._client.chat.completions.create(
@@ -181,13 +184,19 @@ class StructMemService:
             if not isinstance(entries, list):
                 return []
             return [e for e in entries if isinstance(e, dict) and e.get("content")]
+        except BadRequestError as exc:
+            logger.warning("Factual extraction refused for doc %s: %s", doc_ref, exc)
+            return None
+        except APIError:
+            raise
         except Exception as exc:
             logger.warning("Factual extraction failed for doc %s: %s", doc_ref, exc)
             return []
 
     async def _call_relational_extraction(
         self, content: str, doc_ref: str
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
+        """As above."""
         user_msg = f"Document: {doc_ref}\n\nPassage:\n{content}\n\nExtract relational entries showing how concepts interact in this passage."
         try:
             response = await self._client.chat.completions.create(
@@ -205,6 +214,11 @@ class StructMemService:
             if not isinstance(entries, list):
                 return []
             return [e for e in entries if isinstance(e, dict) and e.get("content")]
+        except BadRequestError as exc:
+            logger.warning("Relational extraction refused for doc %s: %s", doc_ref, exc)
+            return None
+        except APIError:
+            raise
         except Exception as exc:
             logger.warning("Relational extraction failed for doc %s: %s", doc_ref, exc)
             return []
@@ -262,7 +276,7 @@ class StructMemService:
                     maybe_awaitable = progress_callback(payload)
                     if maybe_awaitable is not None:
                         await maybe_awaitable
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -285,10 +299,11 @@ class StructMemService:
             cached["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)
             return cached
 
-        last_error: Exception | None = None
         chunk_id = f"{group_id}_chunk_{chunk_index}"
+        attempt = 0
 
-        for attempt in range(settings.STRUCTMEM_CHUNK_RETRIES + 1):
+        while True:
+            attempt += 1
             try:
                 result = await asyncio.wait_for(
                     self.extract_chunk(
@@ -300,27 +315,30 @@ class StructMemService:
                     ),
                     timeout=settings.STRUCTMEM_CHUNK_TIMEOUT_SECONDS,
                 )
-                self._store_cached_result(
-                    group_id=group_id,
-                    chunk_hash=chunk["content_hash"],
-                    payload=result,
-                )
+                if not result["refused"]:
+                    self._store_cached_result(
+                        group_id=group_id,
+                        chunk_hash=chunk["content_hash"],
+                        payload=result,
+                    )
                 result["cached"] = False
                 result["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)
                 return result
             except Exception as exc:
-                last_error = exc
                 logger.warning(
-                    "StructMem extraction failed for chunk %s attempt %s/%s: %s: %s",
-                    chunk_id, attempt + 1, settings.STRUCTMEM_CHUNK_RETRIES + 1,
-                    type(exc).__name__, exc,
+                    "StructMem extraction failed for chunk %s attempt %s: %s: %s",
+                    chunk_id, attempt, type(exc).__name__, exc,
                 )
-                if attempt < settings.STRUCTMEM_CHUNK_RETRIES:
-                    # Exponential backoff — gives Ollama time to finish other requests
-                    await asyncio.sleep(min(2 ** (attempt + 2), 30))
-
-        assert last_error is not None
-        raise last_error
+                # A limit of calls a minute passes, and giving one chunk up costs the whole
+                # document its facts. An empty account, the same error at OpenAI, does not pass.
+                limited = isinstance(exc, RateLimitError) and exc.code != "insufficient_quota"
+                waited = time.perf_counter() - started
+                if attempt > settings.STRUCTMEM_CHUNK_RETRIES and not (
+                    limited and waited < settings.STRUCTMEM_CHUNK_TIMEOUT_SECONDS
+                ):
+                    raise
+                # Exponential backoff — gives Ollama time to finish other requests
+                await asyncio.sleep(min(2 ** (attempt + 1), 30))
 
     # ------------------------------------------------------------------
     # Cache (same key format as GraphitiService, different provider_sig suffix)

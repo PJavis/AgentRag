@@ -67,7 +67,7 @@ async def _list(limit: int) -> None:
         table.add_row(marker, _short_id(cid), title, created)
 
     if not convs:
-        console.print("[dim]No conversations yet. Run [bold]agentrag chat[/bold] to start one.[/dim]")
+        console.print("[dim]No conversations yet. Run [bold]python cli.py chat[/bold] to start one.[/dim]")
         return
 
     console.print(table)
@@ -163,7 +163,7 @@ def show_active():
     """Show the currently active conversation."""
     active_id, active_title = get_active_conversation()
     if not active_id:
-        console.print("[dim]No active conversation. Run [bold]agentrag conversations new[/bold] or [bold]agentrag chat[/bold].[/dim]")
+        console.print("[dim]No active conversation. Run [bold]python cli.py conversations new[/bold] or [bold]python cli.py chat[/bold].[/dim]")
         return
     label = active_title or "(no title)"
     console.print(f"[green]✦[/green] [bold]{label}[/bold]")

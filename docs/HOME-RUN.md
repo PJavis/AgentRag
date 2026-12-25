@@ -11,14 +11,16 @@ Your home GPU: **RTX 5060 Ti 16 GB** (the embedding/reranker/KTO/ORPO trains fit
 ## 0. ⚠️ Critical `.env` settings (the gotchas this effort uncovered)
 
 ```bash
-# Reranker — local cross-encoder is the ONLY backend that emits rerank_score, which
+# Reranker — only a cross-encoder (local_cross_encoder, or tei) emits rerank_score, which
 # powers abstain/floor safety. Startup REJECTS an API model name under this backend.
 RETRIEVAL_RERANK_BACKEND=local_cross_encoder
 RETRIEVAL_RERANK_MODEL=BAAI/bge-reranker-v2-m3         # cached, free, GPU
 
-# LLM — committed default is self-hosted: Ollama llama3.2:3b orchestration + DeepSeek
-# for plan/answer.  Needs DEEPSEEK_API_KEY + `ollama pull llama3.2:3b`.
+# LLM — .env.example asks Ollama (qwen2.5:14b-instruct) for everything. With this line the
+# map LLM_TASK_MODEL_MAP decides per task: llama3.2:3b prepares, DeepSeek plans and answers.
+# Needs DEEPSEEK_API_KEY + `ollama pull llama3.2:3b`.
 # Cloud alternative: GEMINI_API_KEY + swap LLM_TASK_MODEL_MAP to the gemini-2.5-* line.
+LLM_ROUTING_ENABLED=true
 
 # Embeddings — live config serves the fine-tuned e5 (retrieval gate: recall@10 +0.21)
 # via TEI on :8080 (`make serve-embed`; 768-dim, --pooling=mean). Fresh-deploy fallback:
@@ -35,15 +37,19 @@ OBSERVABILITY_CAPTURE_CONTENT=false
 ## 1. Bring up the app
 
 ```bash
-cp .env.example .env && $EDITOR .env          # keys + the §0 gotchas
-make docker-up                                 # postgres + elasticsearch + valkey + ollama
+make env && $EDITOR .env                       # .env and frontend/.env.local; keys + the §0 gotchas
+make docker-up                                 # postgres + elasticsearch + valkey
+make uv-sync frontend-install                  # Python and web packages
+docker compose --profile local-llm up -d ollama  # or an Ollama already running on this machine
 ollama pull llama3.2:3b                         # orchestration (skip if cloud LLM)
 ollama pull nomic-embed-text                    # default embeddings
 make migrate                                    # alembic upgrade head (incl. adapter_chat_feedback)
 make seed-ontology                              # REQUIRED — ontology resolver + section tagger
-make health
 make up-bg                                      # api + worker + frontend (or `make dev`)
 ```
+
+Sign up at http://localhost:3000, then `AGENTRAG_API_TOKEN=<token> make health` says what the API
+cannot reach (`DEPLOY-RUNBOOK.md` §3 shows how to get the token).
 
 | URL | What |
 |---|---|
@@ -57,15 +63,16 @@ docker compose up -d langfuse langfuse-db       # UI at http://localhost:3002 (a
 # .env: LANGFUSE_ENABLED=true / LANGFUSE_HOST=http://localhost:3002 /
 #       LANGFUSE_PUBLIC_KEY=pk-lf-agentrag-dev / LANGFUSE_SECRET_KEY=sk-lf-agentrag-dev
 # restart the API → each /chat is one trace; 👍/👎 lands as a user_feedback score.
-# With OBSERVABILITY_CAPTURE_CONTENT=false the trace shows structure only (no PHI text).
+# With OBSERVABILITY_CAPTURE_CONTENT=false prompts and answers show as [redacted].
+# Real patient data: run the check in docs/ops/langfuse-observability.md first.
 ```
 
 ## 2. Verify it works
 
-1. `make test-fast` → green backend gate.
+1. `make test` → green backend gate.
 2. **Chat works** (regression fixes): in-corpus question → answer with `[n]` citations, no `TypeError` in `make logs`.
 3. **Abstain safety**: ask an out-of-corpus question (a made-up drug, e.g. *"Thuốc Zxylopraxin-9 dùng để làm gì?"*) → it refuses ("Tài liệu hiện có không có thông tin…") and cites nothing. If it answers confidently, your rerank backend is wrong (§0).
-4. **Account deletion** (right-to-delete): as an authenticated user, `DELETE /chat/account` wipes all your data (documents/segments/conversations/messages/feedback/events). Refuses anonymous/legacy with 403.
+4. **Account deletion** (right-to-delete): as an authenticated user, `DELETE /on/api/chat/account` wipes all your data (documents/segments/conversations/messages/feedback/events). Refuses anonymous/legacy with 403.
 
 ## 3. Fine-tuning at home (the real quality lever)
 
@@ -115,7 +122,7 @@ set** measures correctness honestly. Background: `docs/eval/eval_fidelity_probe_
 # judge-noise pearson measures real cross-provider agreement
 LLM_TASK_MODEL_MAP={..., "oracle_gen":"deepseek-v4-pro","gold_gen":"deepseek-v4-pro",
                     "eval_judge":"gemini-2.5-pro","eval_judge2":"deepseek-v4-pro"}
-RETRIEVAL_RELEVANCE_FLOOR=0.55       # calibrated (was 0.6 — flaky false-abstain)
+RETRIEVAL_RELEVANCE_MIN_PROB=0.2007  # calibrated; the same limit as the old RETRIEVAL_RELEVANCE_FLOOR=0.55
 RETRIEVAL_INCLUDE_RAW_QUERY=true     # inject raw-question hits into the rerank pool
 AGENT_TOTAL_TIMEOUT_S=90             # bound the whole agent.chat loop (graceful "busy")
 LLM_REQUEST_TIMEOUT_S=60             # per-call gemini timeout

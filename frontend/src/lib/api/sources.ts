@@ -5,7 +5,6 @@ import {
   SourceListResponse, 
   SourceDetailResponse, 
   SourceResponse,
-  SourceStatusResponse,
   CreateSourceRequest, 
   UpdateSourceRequest 
 } from '@/lib/types/api'
@@ -43,25 +42,15 @@ export const sourcesApi = {
     if (data.title) {
       formData.append('title', data.title)
     }
-    if (data.url) {
-      formData.append('url', data.url)
-    }
     if (data.content) {
       formData.append('content', data.content)
-    }
-    if (data.transformations !== undefined) {
-      formData.append('transformations', JSON.stringify(data.transformations))
     }
     
     const dataWithFile = data as CreateSourceRequest & { file?: File }
     if (dataWithFile.file instanceof File) {
       formData.append('file', dataWithFile.file)
     }
-    
-    formData.append('embed', String(data.embed ?? false))
-    formData.append('delete_source', String(data.delete_source ?? false))
-    formData.append('async_processing', String(data.async_processing ?? false))
-    
+
     const response = await apiClient.post<SourceResponse>('/sources', formData)
     return response.data
   },
@@ -72,27 +61,8 @@ export const sourcesApi = {
   },
 
   delete: async (id: string) => {
-    await apiClient.delete(`/sources/${id}`)
-  },
-
-  status: async (id: string) => {
-    const response = await apiClient.get<SourceStatusResponse>(`/sources/${id}/status`)
-    return response.data
-  },
-
-  upload: async (file: File, notebook_id: string) => {
-    const formData = new FormData()
-    formData.append('file', file)
-    formData.append('notebook_id', notebook_id)
-    formData.append('type', 'upload')
-    formData.append('async_processing', 'true')
-    
-    const response = await apiClient.post<SourceResponse>('/sources', formData, {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-    })
-    return response.data
+    // One that somebody else has deleted meanwhile is gone as well.
+    await apiClient.delete(`/sources/${id}`, { validateStatus: (s) => (s >= 200 && s < 300) || s === 404 })
   },
 
   retry: async (id: string) => {

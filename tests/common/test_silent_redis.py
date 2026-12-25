@@ -38,6 +38,9 @@ async def silent_redis(monkeypatch):
     redis = _Redis()
     server = await asyncio.start_server(redis.serve, "127.0.0.1", 0)
     monkeypatch.setattr(settings, "REDIS_URL", f"redis://127.0.0.1:{server.sockets[0].getsockname()[1]}/0")
+    # The app has to bring its own limits. Shortened here, so that the tests do not wait for them.
+    assert 0 < REDIS_OPTIONS.get("socket_connect_timeout", 0) <= 5
+    assert 0 < REDIS_OPTIONS.get("socket_timeout", 0) <= 5
     monkeypatch.setitem(REDIS_OPTIONS, "socket_timeout", 0.2)
     for module, name in (
         (rate_limit, "_redis"), (corpus_version, "_CLIENT"), (answer_cache, "_CLIENT"),

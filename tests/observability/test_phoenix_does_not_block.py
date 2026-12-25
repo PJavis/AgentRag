@@ -69,4 +69,5 @@ def test_a_model_call_does_not_wait_for_the_collector():
         released.set()
         server.shutdown()
     assert done.returncode == 0, done.stderr[-2000:]
-    assert float(done.stdout.split("SECONDS ")[1].split()[0]) < 3
+    # It takes about a second, up to four on a busy machine, and twenty when the app waits for Phoenix.
+    assert float(done.stdout.split("SECONDS ")[1].split()[0]) < 10

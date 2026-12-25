@@ -41,10 +41,18 @@ def _use_preset(tier: str, folder: Path, env: str) -> Path:
     return folder / ".env"
 
 
+def test_all_presets_name_the_same_settings():
+    """What a preset does not name stays as the last one left it: after tier 5 and then tier 2,
+    pictures and scanned pages were still sent to Google."""
+    named = {tier: set(dotenv_values(ROOT / f"presets/tier-{tier}.env")) for tier in TIERS}
+    all_of_them = set().union(*named.values())
+    assert {tier: sorted(all_of_them - names) for tier, names in named.items() if names != all_of_them} == {}
+
+
 @pytest.mark.parametrize("tier", TIERS)
-def test_a_preset_changes_its_own_keys_and_nothing_else(tier, tmp_path):
+def test_a_preset_changes_its_own_keys_and_nothing_else(tier, tmp_path, monkeypatch):
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    env = _use_preset(tier, tmp_path, example + "\nJWT_SECRET=mine\nOPENAI_API_KEY=my-key\n")
+    env = _use_preset(tier, tmp_path, example + "\nJWT_SECRET=mine\nOPENAI_API_KEY=my-key\nGEMINI_API_KEY=my-key\n")
     preset, merged = dotenv_values(tmp_path / f"presets/tier-{tier}.env"), dotenv_values(env)
     assert {k: merged[k] for k in preset} == preset
     assert (merged["JWT_SECRET"], merged["OPENAI_API_KEY"]) == ("mine", "my-key")
@@ -54,11 +62,12 @@ def test_a_preset_changes_its_own_keys_and_nothing_else(tier, tmp_path):
     only_in_compose = {"EMBEDDING_BASE_URL_DOCKER"}
     assert set(preset) - only_in_compose <= {name.upper() for name in Settings.model_fields}
     # A model without its provider and address would be asked from whatever .env had before.
-    for part in ("EMBEDDING", "EXTRACTION", "AGENT"):
+    for part in ("EMBEDDING", "EXTRACTION", "AGENT", "VISION", "RETRIEVAL_RERANK"):
         assert {f"{part}_PROVIDER", f"{part}_MODEL", f"{part}_BASE_URL"} <= set(preset)
-    if preset["RETRIEVAL_RERANK_ENABLED"] == "true":
-        assert {"RETRIEVAL_RERANK_BACKEND", "RETRIEVAL_RERANK_MODEL"} <= set(preset)
-    _start(merged)
+    # As the app reads the file, with the lines that are left empty.
+    for name in set(merged) & set(os.environ):
+        monkeypatch.delenv(name)
+    validate_settings(Settings(_env_file=env))
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker compose reads the file")

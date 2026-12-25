@@ -79,12 +79,15 @@ export function useCreateSource() {
 
   return useMutation({
     mutationFn: (data: CreateSourceRequest) => sourcesApi.create(data),
-    onSuccess: () => {
+    onSuccess: ({ deduplicated, title }) => {
       // Every list of sources: those of its notebooks and the one with all of them.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // The cards of the notebooks show how many there are.
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
-      toast({
+      toast(deduplicated ? {
+        title: t('sources.alreadyThere').replace('{title}', () => title ?? ''),
+        description: t('sources.alreadyThereDesc'),
+      } : {
         title: t('sources.sourceQueued'),
         description: t('sources.sourceQueuedDesc'),
       })

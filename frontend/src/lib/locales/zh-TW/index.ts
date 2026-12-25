@@ -219,6 +219,8 @@ export const zhTW = {
     deleteConfirmWithTitle: "確定要刪除 \"{title}\" 嗎？",
     sourceQueued: "來源已加入隊列",
     sourceQueuedDesc: "來源已提交進行後台處理。您可以在來源列表中監控進度。",
+    alreadyThere: "已存在，名稱為「{title}」",
+    alreadyThereDesc: "同一檔案之前已新增，因此不會再次讀取。",
     failedToAddSource: "新增來源失敗",
     sourceDeletedSuccess: "來源刪除成功",
     failedToDeleteSource: "刪除來源失敗",
@@ -322,6 +324,7 @@ export const zhTW = {
     processingBatchSources: "正在處理 {count} 個來源，請稍候...",
     processingSource: "正在處理您的來源，請稍候...",
     maxFilesAllowed: "每批最多允許 {count} 個檔案",
+    filesTooLarge: "超過 {limit} MB，不會傳送：{names}",
   },
   chat: {
     stop: "停止",

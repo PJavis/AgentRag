@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useDeleteNotebook } from './use-notebooks'
 import { useCreateNote, useDeleteNote } from './use-notes'
@@ -9,6 +10,10 @@ import {
 } from './use-sources'
 
 const { list, remove } = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/hooks/use-translation', () => ({
+  useTranslation: () => ({ t: (key: string) => key === 'sources.alreadyThere' ? `${key} {title}` : key }),
+}))
 vi.mock('@/lib/api/sources', () => ({ sourcesApi: { list, delete: remove, create: remove } }))
 vi.mock('@/lib/api/notebooks', () => ({ notebooksApi: { delete: remove, addSource: remove, removeSource: remove } }))
 vi.mock('@/lib/api/notes', () => ({ notesApi: { delete: remove, create: remove } }))
@@ -85,4 +90,15 @@ it.each<[string, () => { mutateAsync: (what: never) => Promise<unknown> }, unkno
   })
   await act(() => result.current.mutateAsync(what as never))
   expect(client.getQueryState(cards)!.isInvalidated).toBe(true)
+})
+
+// It said "queued" for the same file under another name, and nothing new ever came.
+it.each([
+  [{ title: 'Suy tim $& 2024', deduplicated: true }, 'sources.alreadyThere Suy tim $& 2024'],
+  [{ title: 'Suy tim', status: 'processing' }, 'sources.sourceQueued'],
+])('says whether a file is new or there already', async (answer, said) => {
+  remove.mockResolvedValue(answer)
+  const { result } = renderHook(useCreateSource, { wrapper })
+  await act(() => result.current.mutateAsync({ type: 'upload' }))
+  expect(vi.mocked(toast.success).mock.lastCall![0]).toBe(said)
 })

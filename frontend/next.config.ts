@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { MAX_UPLOAD_MB } from "./src/lib/upload-limit";
 
 const nextConfig: NextConfig = {
   // Enable standalone output for optimized Docker deployment
@@ -11,8 +12,10 @@ const nextConfig: NextConfig = {
   // Type assertion needed: proxyClientMaxBodySize is valid in Next.js 15 but types lag behind
   experimental: {
     // Increase proxy body size limit for file uploads (default is 10MB)
-    // This allows larger files to be uploaded through the /api/* rewrite proxy to FastAPI
-    proxyClientMaxBodySize: '100mb',
+    // This allows larger files to be uploaded through the /api/* rewrite proxy to FastAPI.
+    // A larger body is cut, and then no answer comes for ten minutes. A little above the
+    // limit of the API: the form around a file counts too, and its own 413 gets through.
+    proxyClientMaxBodySize: `${MAX_UPLOAD_MB + 10}mb`,
     // Increase rewrite/proxy timeout. Default ~30s is too short for the
     // agent loop (multi-step decide → tool → answer) on local Ollama
     // where each LLM call can take 5–10s. Set to 10 minutes; backend

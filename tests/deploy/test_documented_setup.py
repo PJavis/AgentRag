@@ -136,6 +136,16 @@ async def test_the_health_check_asks_an_address_that_exists():
         assert [(a, (await probe.get(a)).status_code) for a in addresses] == [(a, 200) for a in addresses]
 
 
+def test_a_file_of_the_largest_size_gets_through_to_the_api():
+    """The form around it counts too. The web app cut the request, and nobody answered for ten minutes."""
+    limit = Settings.model_fields["UPLOAD_MAX_BYTES"].default
+    assert int(EXAMPLE["UPLOAD_MAX_BYTES"]) == limit
+    page = (ROOT / "frontend/src/lib/upload-limit.ts").read_text(encoding="utf-8")
+    assert int(re.search(r"MAX_UPLOAD_MB = (\d+)", page)[1]) * 1024 * 1024 == limit
+    nginx = (ROOT / "deploy/nginx.conf").read_text(encoding="utf-8")
+    assert int(re.search(r"^client_max_body_size (\d+)m;", nginx, flags=re.M)[1]) * 1024 * 1024 > limit
+
+
 def test_the_web_server_reads_the_address_of_the_browser_before_it_starts():
     """Without forwarded-for.js all browsers share one sign-in limit, and an address that
     a browser makes up is believed."""

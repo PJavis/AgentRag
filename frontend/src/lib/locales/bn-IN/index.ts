@@ -219,6 +219,8 @@ export const bnIN = {
     deleteConfirmWithTitle: "আপনি কি নিশ্চিত \"{title}\" মুছে ফেলতে চান?",
     sourceQueued: "উৎস কিউ করা হয়েছে",
     sourceQueuedDesc: "ব্যাকগ্রাউন্ড প্রক্রিয়াকরণের জন্য উৎস জমা দেওয়া হয়েছে। আপনি উৎসের তালিকায় অগ্রগতি পর্যবেক্ষণ করতে পারেন।",
+    alreadyThere: "“{title}” নামে আগে থেকেই আছে",
+    alreadyThereDesc: "একই ফাইল আগে যোগ করা হয়েছে, তাই আবার পড়া হবে না।",
     failedToAddSource: "উৎস যোগ করতে ব্যর্থ",
     sourceDeletedSuccess: "উৎস সফলভাবে মুছে ফেলা হয়েছে",
     failedToDeleteSource: "উৎস মুছে ফেলতে ব্যর্থ",
@@ -322,6 +324,7 @@ export const bnIN = {
     processingBatchSources: "{count}টি উৎস প্রক্রিয়াকরণ করা হচ্ছে। এটি কিছু মুহূর্ত সময় নিতে পারে।",
     processingSource: "আপনার উৎস প্রক্রিয়াকরণ করা হচ্ছে। এটি কিছু মুহূর্ত সময় নিতে পারে।",
     maxFilesAllowed: "ব্যাচে সর্বোচ্চ {count}টি ফাইল অনুমোদিত",
+    filesTooLarge: "{limit} MB-এর চেয়ে বড়, তাই পাঠানো হবে না: {names}",
   },
   chat: {
     stop: "থামান",

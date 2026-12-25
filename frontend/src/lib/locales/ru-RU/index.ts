@@ -219,6 +219,8 @@ export const ruRU = {
     deleteConfirmWithTitle: "Вы уверены, что хотите удалить «{title}»?",
     sourceQueued: "Источник в очереди",
     sourceQueuedDesc: "Источник отправлен на фоновую обработку. Отслеживайте прогресс в списке источников.",
+    alreadyThere: "Уже есть под названием «{title}»",
+    alreadyThereDesc: "Этот же файл уже был добавлен, поэтому повторно он не читается.",
     failedToAddSource: "Не удалось добавить источник",
     sourceDeletedSuccess: "Источник успешно удалён",
     failedToDeleteSource: "Не удалось удалить источник",
@@ -322,6 +324,7 @@ export const ruRU = {
     processingBatchSources: "Обработка источников: {count}. Это может занять некоторое время.",
     processingSource: "Источник обрабатывается. Это может занять некоторое время.",
     maxFilesAllowed: "Максимальное количество файлов в пакете: {count}",
+    filesTooLarge: "Больше {limit} МБ, отправлены не будут: {names}",
   },
   chat: {
     stop: "Стоп",

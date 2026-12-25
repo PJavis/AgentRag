@@ -21,6 +21,8 @@ import { useNotebooks } from '@/lib/hooks/use-notebooks'
 import { useCreateSource } from '@/lib/hooks/use-sources'
 import { CreateSourceRequest } from '@/lib/types/api'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { isTooLarge } from '@/lib/upload-limit'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 
 const MAX_BATCH_SIZE = 50
 
@@ -99,6 +101,9 @@ export function AddSourceDialog({
 
   // Cleanup timeouts to prevent memory leaks
   const timeoutRef = useRef<NodeJS.Timeout | null>(null)
+  // Goes up with every closing: an upload that is still running then must leave
+  // alone what is typed in the window when it is opened again.
+  const runRef = useRef(0)
 
   // API hooks
   const createSource = useCreateSource()
@@ -133,6 +138,8 @@ export function AddSourceDialog({
 
   const files: File[] = selectedType === 'upload' && watchedFile instanceof FileList ? Array.from(watchedFile) : []
   const isBatchMode = files.length > 1
+  // SourceTypeStep names those that are left out.
+  const filesToSend = files.filter((file) => !isTooLarge(file))
 
   // Check for batch size limit
   const isOverLimit = files.length > MAX_BATCH_SIZE
@@ -150,7 +157,7 @@ export function AddSourceDialog({
         }
         if (selectedType === 'upload') {
           if (watchedFile instanceof FileList) {
-            return watchedFile.length > 0 && watchedFile.length <= MAX_BATCH_SIZE
+            return filesToSend.length > 0
           }
           return !!watchedFile
         }
@@ -208,21 +215,21 @@ export function AddSourceDialog({
   }
 
   // Batch submission
-  const submitBatch = async (): Promise<{ success: number; failed: number }> => {
-    const results = { success: 0, failed: 0 }
+  const submitBatch = async (run: number): Promise<{ success: number; failed: string[] }> => {
+    const results: { success: number; failed: string[] } = { success: 0, failed: [] }
+    const progress = (change: Partial<BatchProgress>) => {
+      if (run === runRef.current) setBatchProgress(prev => prev ? { ...prev, ...change } : null)
+    }
 
     setBatchProgress({
-      total: files.length,
+      total: filesToSend.length,
       completed: 0,
       failed: 0,
     })
 
     // Process each file sequentially
-    for (const file of files) {
-      setBatchProgress(prev => prev ? {
-        ...prev,
-        currentItem: file.name,
-      } : null)
+    for (const file of filesToSend) {
+      progress({ currentItem: file.name })
 
       try {
         const createRequest: CreateSourceRequest & { file: File } = {
@@ -234,14 +241,10 @@ export function AddSourceDialog({
         results.success++
       } catch (error) {
         console.error(`Error creating source for ${file.name}:`, error)
-        results.failed++
+        results.failed.push(`${file.name}: ${getApiErrorMessage(error, t, 'sources.failedToAddSource')}`)
       }
 
-      setBatchProgress(prev => prev ? {
-        ...prev,
-        completed: results.success,
-        failed: results.failed,
-      } : null)
+      progress({ completed: results.success, failed: results.failed.length })
     }
 
     return results
@@ -249,32 +252,41 @@ export function AddSourceDialog({
 
   // Form submission
   const onSubmit = async (data: CreateSourceFormData) => {
+    const run = runRef.current
     try {
       setProcessing(true)
 
       if (isBatchMode) {
         // Batch submission
         setProcessingStatus({ message: t('sources.processingFiles') })
-        const results = await submitBatch()
+        const results = await submitBatch(run)
 
-        // Show summary toast
-        if (results.failed === 0) {
+        // Show summary toast. Which files failed has to be read: it stays until it is closed.
+        const failed = results.failed.length
+        const which = {
+          description: results.failed.join('\n'),
+          classNames: { description: 'whitespace-pre-line wrap-anywhere max-h-60 overflow-y-auto' },
+          duration: Infinity,
+          closeButton: true,
+        }
+        if (failed === 0) {
           toast.success(t('sources.batchSuccess').replace('{count}', results.success.toString()))
         } else if (results.success === 0) {
-          toast.error(t('sources.batchFailed').replace('{count}', results.failed.toString()))
+          toast.error(t('sources.batchFailed').replace('{count}', failed.toString()), which)
         } else {
-          toast.warning(t('sources.batchPartial').replace('{success}', results.success.toString()).replace('{failed}', results.failed.toString()))
+          toast.warning(t('sources.batchPartial').replace('{success}', results.success.toString()).replace('{failed}', failed.toString()), which)
         }
 
-        handleClose()
+        if (run === runRef.current) handleClose()
       } else {
         // Single source submission
         setProcessingStatus({ message: t('sources.submittingSource') })
         await submitSingleSource(data)
-        handleClose()
+        if (run === runRef.current) handleClose()
       }
     } catch (error) {
       console.error('Error creating source:', error)
+      if (run !== runRef.current) return
       setProcessingStatus({
         message: t('common.error'),
       })
@@ -288,6 +300,7 @@ export function AddSourceDialog({
 
   // Dialog management
   const handleClose = () => {
+    runRef.current++
     // Clear any pending timeouts
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current)
@@ -385,10 +398,14 @@ export function AddSourceDialog({
   }
 
   const currentStepValid = isStepValid(currentStep)
+  // A long text is not to be lost by a slip; the buttons still close.
+  const keepTyped = (e: Event) => {
+    if (watchedContent || watchedTitle) e.preventDefault()
+  }
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[700px] p-0">
+      <DialogContent className="sm:max-w-[700px] p-0" onEscapeKeyDown={keepTyped} onInteractOutside={keepTyped}>
         <DialogHeader className="px-6 pt-6 pb-0">
           <DialogTitle>{t('sources.addNew')}</DialogTitle>
           <DialogDescription>

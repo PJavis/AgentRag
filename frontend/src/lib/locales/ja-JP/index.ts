@@ -219,6 +219,8 @@ export const jaJP = {
     deleteConfirmWithTitle: "「{title}」を削除しますか？",
     sourceQueued: "ソースをキューに追加",
     sourceQueuedDesc: "ソースをバックグラウンド処理に送信しました。ソース一覧で進捗を確認できます。",
+    alreadyThere: "「{title}」としてすでにあります",
+    alreadyThereDesc: "同じファイルが以前に追加されているため、再度の読み込みは行いません。",
     failedToAddSource: "ソースの追加に失敗しました",
     sourceDeletedSuccess: "ソースを削除しました",
     failedToDeleteSource: "ソースの削除に失敗しました",
@@ -322,6 +324,7 @@ export const jaJP = {
     processingBatchSources: "{count}件のソースを処理中。しばらくお待ちください。",
     processingSource: "ソースを処理中です。しばらくお待ちください。",
     maxFilesAllowed: "一括処理は最大{count}件までです",
+    filesTooLarge: "{limit} MBを超えるため送信されません: {names}",
   },
   chat: {
     stop: "停止",

@@ -47,7 +47,9 @@ export interface SourceDetailResponse extends SourceListResponse {
   notebooks?: string[]  // List of notebook IDs this source is linked to
 }
 
-export type SourceResponse = SourceDetailResponse
+export interface SourceResponse extends SourceDetailResponse {
+  deduplicated?: boolean  // The same file was there already; this is its source
+}
 
 export interface CreateNotebookRequest {
   name: string

@@ -81,7 +81,10 @@ it('says which documents failed, and why, instead of whether they were indexed',
 
 it('shows a document that was just uploaded', async () => {
   await show()
-  create.mockImplementation(async () => { stored.unshift({ id: 'new', title: 'Tài liệu 999', created: '2026-01-02' }) })
+  create.mockImplementation(async () => {
+    stored.unshift({ id: 'new', title: 'Tài liệu 999', created: '2026-01-02' })
+    return stored[0]
+  })
   fireEvent.click(screen.getByText('upload'))
   await waitFor(() => expect(titles()[0]).toBe('Tài liệu 999'))
 })

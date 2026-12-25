@@ -219,6 +219,8 @@ export const enUS = {
     deleteConfirmWithTitle: "Are you sure you want to delete \"{title}\"?",
     sourceQueued: "Source Queued",
     sourceQueuedDesc: "Source submitted for background processing. You can monitor progress in the sources list.",
+    alreadyThere: "Already there as “{title}”",
+    alreadyThereDesc: "The same file was added before, so it is not read again.",
     failedToAddSource: "Failed to add source",
     sourceDeletedSuccess: "Source deleted successfully",
     failedToDeleteSource: "Failed to delete source",
@@ -322,6 +324,7 @@ export const enUS = {
     processingBatchSources: "Processing {count} sources. This may take a few moments.",
     processingSource: "Your source is being processed. This may take a few moments.",
     maxFilesAllowed: "Maximum {count} files allowed per batch",
+    filesTooLarge: "Larger than {limit} MB and will not be sent: {names}",
   },
   chat: {
     stop: "Stop",

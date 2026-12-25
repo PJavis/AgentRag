@@ -219,6 +219,8 @@ export const viVN = {
     deleteConfirmWithTitle: "Bạn có chắc muốn xóa \"{title}\"?",
     sourceQueued: "Đã đưa vào hàng đợi",
     sourceQueuedDesc: "Tài liệu sẽ được xử lý ở chế độ nền. Bạn có thể theo dõi tiến độ trong danh sách tài liệu.",
+    alreadyThere: "Đã có sẵn với tên “{title}”",
+    alreadyThereDesc: "Tệp này đã được thêm trước đó nên không được đọc lại.",
     failedToAddSource: "Không thêm được tài liệu",
     sourceDeletedSuccess: "Đã xóa tài liệu",
     failedToDeleteSource: "Không xóa được tài liệu",
@@ -322,6 +324,7 @@ export const viVN = {
     processingBatchSources: "Đang xử lý {count} tài liệu. Có thể mất một lúc.",
     processingSource: "Tài liệu đang được xử lý. Có thể mất một lúc.",
     maxFilesAllowed: "Tối đa {count} tệp mỗi lần",
+    filesTooLarge: "Lớn hơn {limit} MB nên sẽ không được gửi: {names}",
   },
   chat: {
     stop: "Dừng",

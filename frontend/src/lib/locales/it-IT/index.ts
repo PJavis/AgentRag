@@ -219,6 +219,8 @@ export const itIT = {
     deleteConfirmWithTitle: "Sei sicuro di voler eliminare \"{title}\"?",
     sourceQueued: "Fonte in coda",
     sourceQueuedDesc: "Fonte inviata per l'elaborazione in background. Puoi monitorare il progresso nella lista fonti.",
+    alreadyThere: "Già presente come “{title}”",
+    alreadyThereDesc: "Lo stesso file è già stato aggiunto, quindi non viene letto di nuovo.",
     failedToAddSource: "Impossibile aggiungere la fonte",
     sourceDeletedSuccess: "Fonte eliminata con successo",
     failedToDeleteSource: "Impossibile eliminare la fonte",
@@ -322,6 +324,7 @@ export const itIT = {
     processingBatchSources: "Elaborazione di {count} fonti. Potrebbe richiedere qualche istante.",
     processingSource: "La tua fonte è in elaborazione. Potrebbe richiedere qualche istante.",
     maxFilesAllowed: "Massimo {count} file consentiti per batch",
+    filesTooLarge: "Più grandi di {limit} MB, non verranno inviati: {names}",
   },
   chat: {
     stop: "Ferma",

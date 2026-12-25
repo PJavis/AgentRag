@@ -219,6 +219,8 @@ export const frFR = {
     deleteConfirmWithTitle: "Êtes-vous sûr de vouloir supprimer \"{title}\" ?",
     sourceQueued: "Source mise en attente",
     sourceQueuedDesc: "Source soumise pour traitement en arrière-plan. Vous pouvez suivre la progression dans la liste des sources.",
+    alreadyThere: "Déjà présent sous le nom « {title} »",
+    alreadyThereDesc: "Le même fichier a déjà été ajouté, il n'est donc pas relu.",
     failedToAddSource: "Échec de l'ajout de la source",
     sourceDeletedSuccess: "Source supprimée avec succès",
     failedToDeleteSource: "Échec de la suppression de la source",
@@ -322,6 +324,7 @@ export const frFR = {
     processingBatchSources: "Traitement de {count} sources. Cela peut prendre quelques instants.",
     processingSource: "Votre source est en cours de traitement. Cela peut prendre quelques instants.",
     maxFilesAllowed: "Maximum {count} fichiers autorisés par lot",
+    filesTooLarge: "Plus de {limit} Mo, ne seront pas envoyés : {names}",
   },
   chat: {
     stop: "Arrêter",

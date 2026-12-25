@@ -219,6 +219,8 @@ export const esES = {
     deleteConfirmWithTitle: "¿Estás seguro de que quieres eliminar \"{title}\"?",
     sourceQueued: "Fuente en cola",
     sourceQueuedDesc: "Fuente enviada para procesamiento en segundo plano. Puedes monitorear el progreso en la lista de fuentes.",
+    alreadyThere: "Ya existe como «{title}»",
+    alreadyThereDesc: "El mismo archivo ya se añadió antes, así que no se vuelve a leer.",
     failedToAddSource: "Error al agregar la fuente",
     sourceDeletedSuccess: "Fuente eliminada exitosamente",
     failedToDeleteSource: "Error al eliminar la fuente",
@@ -322,6 +324,7 @@ export const esES = {
     processingBatchSources: "Procesando {count} fuentes. Esto puede tomar unos momentos.",
     processingSource: "Tu fuente está siendo procesada. Esto puede tomar unos momentos.",
     maxFilesAllowed: "Máximo {count} archivos permitidos por lote",
+    filesTooLarge: "Superan los {limit} MB y no se enviarán: {names}",
   },
   chat: {
     stop: "Detener",

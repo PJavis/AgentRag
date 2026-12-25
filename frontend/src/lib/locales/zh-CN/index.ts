@@ -219,6 +219,8 @@ export const zhCN = {
     deleteConfirmWithTitle: "确定要删除 \"{title}\" 吗？",
     sourceQueued: "来源已加入队列",
     sourceQueuedDesc: "来源已提交进行后台处理。您可以在来源列表中监控进度。",
+    alreadyThere: "已存在，名称为“{title}”",
+    alreadyThereDesc: "同一文件之前已添加，因此不会再次读取。",
     failedToAddSource: "添加来源失败",
     sourceDeletedSuccess: "来源删除成功",
     failedToDeleteSource: "删除来源失败",
@@ -322,6 +324,7 @@ export const zhCN = {
     processingBatchSources: "正在处理 {count} 个来源，请稍候...",
     processingSource: "正在处理您的来源，请稍候...",
     maxFilesAllowed: "每批最多允许 {count} 个文件",
+    filesTooLarge: "超过 {limit} MB，不会发送：{names}",
   },
   chat: {
     stop: "停止",

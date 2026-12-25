@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Control, FieldErrors, UseFormRegister, UseFormSetValue, useWatch } from "react-hook-form"
 import { FileIcon, FileTextIcon } from "lucide-react"
 import { useTranslation } from "@/lib/hooks/use-translation"
+import { isTooLarge, MAX_UPLOAD_MB } from "@/lib/upload-limit"
 import { FormSection } from "@/components/ui/form-section"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Input } from "@/components/ui/input"
@@ -83,6 +84,7 @@ export function SourceTypeStep({ control, register, setValue, errors }: SourceTy
 
   // Check for batch size limit
   const isOverLimit = fileCount > MAX_BATCH_SIZE
+  const tooLarge = fileInput instanceof FileList ? Array.from(fileInput).filter(isTooLarge) : []
   return (
     <div className="space-y-6">
       <FormSection
@@ -151,6 +153,13 @@ export function SourceTypeStep({ control, register, setValue, errors }: SourceTy
                             ))}
                           </ul>
                         </div>
+                      )}
+                      {tooLarge.length > 0 && (
+                        <p role="alert" className="text-sm text-destructive mt-2 wrap-anywhere">
+                          {t('sources.filesTooLarge')
+                            .replace('{limit}', MAX_UPLOAD_MB.toString())
+                            .replace('{names}', () => tooLarge.map((file) => file.name).join(', '))}
+                        </p>
                       )}
                       {errors.file && (
                         <p className="text-sm text-destructive mt-1">{errors.file.message}</p>

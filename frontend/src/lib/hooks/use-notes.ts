@@ -4,7 +4,7 @@ import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import { CreateNoteRequest, UpdateNoteRequest } from '@/lib/types/api'
+import { CreateNoteRequest, NoteResponse, UpdateNoteRequest } from '@/lib/types/api'
 
 export function useNotes(notebookId?: string) {
   return useQuery({
@@ -62,8 +62,17 @@ export function useUpdateNote() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateNoteRequest }) =>
       notesApi.update(id, data),
-    onSuccess: () => {
-      // The note, and the list of its notebook, which the search page does not know
+    onSuccess: (saved, { id }) => {
+      const queryKey = QUERY_KEYS.note(id)
+      const loaded = queryClient.getQueryData<NoteResponse>(queryKey)
+      if (!loaded) {
+        // An editor that is loading the note starts again: the text on its way can be from before the save.
+        queryClient.resetQueries({ queryKey })
+      } else if (loaded.updated < saved.updated) {
+        // An open editor gets the answer, unless it has a newer text: this answer can be a late one.
+        queryClient.setQueryData(queryKey, saved)
+      }
+      // Every list: the search page does not know in which notebook the note is.
       queryClient.invalidateQueries({ queryKey: ['notes'] })
       toast({
         title: t('common.success'),

@@ -33,7 +33,7 @@ from src.agentrag.adapter.models import (
     UpdateSessionRequest,
 )
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.agent.service import NO_ANSWER_MESSAGE
+from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of
 from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import (
     attach_follow_ups,
@@ -277,10 +277,47 @@ _SUMMARY_REQUEST_TOKENS = (
 )
 
 
-def _is_summary_request(message: str) -> bool:
-    """Whole-document summary intent (route to map-reduce), distinct from a
-    generic 'explain X' detailed question."""
-    return any(tok in (message or "").lower() for tok in _SUMMARY_REQUEST_TOKENS)
+def _without_accents(text: str) -> str:
+    letters = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(c for c in letters if not unicodedata.combining(c))
+
+
+# What stands next to a summary word when the whole document is meant. The words that belong
+# together are kept together: "chi" is a limb, and "bài tiết" is excretion.
+_ABOUT_THE_DOCUMENT = (
+    *_SUMMARY_REQUEST_TOKENS,
+    "tài liệu", "bài giảng", "bài học", "bài viết", "văn bản", "giáo trình", "nội dung", "kiến thức",
+    "chi tiết", "đầy đủ", "toàn bộ", "toàn văn", "tất cả", "ngắn gọn", "súc tích", "dễ hiểu",
+    "quan trọng", "trọng tâm", "dưới dạng", "gạch đầu dòng", "tiếng việt", "vui lòng", "làm ơn", "có thể",
+    *"""
+    file tệp bài chương sách cuốn slide slides ý điểm mục phần chính các những cả hết trong của về từ từng theo
+    này đây đó là gì có được không một cách lại và bằng giúp hộ giùm dùm cho xin hãy với đi nhé nha ạ mình tôi em
+    anh chị bạn
+    a an the this that of in it to for me my i you can could please give write make detail detailed full whole
+    entire all short brief briefly quick main key points content contents document paper book text chapter
+    lecture english vietnamese
+    """.split(),
+)
+_ABOUT_THE_DOCUMENT_RE = _any_of(_ABOUT_THE_DOCUMENT)
+_ABOUT_THE_DOCUMENT_PLAIN_RE = _any_of(map(_without_accents, _ABOUT_THE_DOCUMENT))
+
+
+def _is_summary_request(message: str, title: str) -> bool:
+    """A summary of the whole document with this title is asked for (route to map-reduce).
+    A message that names anything besides the document is a question about what is in it."""
+    message = unicodedata.normalize("NFC", message or "").lower()
+    if not any(tok in message for tok in _SUMMARY_REQUEST_TOKENS):
+        return False
+    # "Chapter 3" is a name of Y4_Chuong03_Tim.pdf, as in _resolve_document_hint.
+    names = _names_in(title)
+    rest = _DOCUMENT_NAME_RE.sub(lambda m: m[0] if m["more"] or not _names_in(m[0]) <= names else " ", message)
+    typed_without_accents = _without_accents(rest) == rest
+    rest = (_ABOUT_THE_DOCUMENT_PLAIN_RE if typed_without_accents else _ABOUT_THE_DOCUMENT_RE).sub(" ", rest)
+    return _words_of(rest) <= _words_of(title)
+
+
+def _words_of(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", _without_accents(text)))
 
 
 def _summary_section_to_markdown(sec: dict) -> str:
@@ -669,7 +706,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     # Whole-doc summary → map-reduce over the ENTIRE doc (covers 100% of pages,
     # not top-K), same routing as execute_chat_stream. Single-doc only.
     _summary_doc = document_title or await _single_scope_title(turn_scope)
-    if _is_summary_request(user_question) and _summary_doc:
+    if _summary_doc and _is_summary_request(user_question, _summary_doc):
         try:
             from src.agentrag.generation.summary_service import SummaryService
 
@@ -794,7 +831,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             # store applies the turn's id scope to that read.
             from src.agentrag.retrieval.context import set_document_scope as _set_scope
             _set_scope(turn_scope)
-            if _is_summary_request(body.message) and _summary_title:
+            if _summary_title and _is_summary_request(body.message, _summary_title):
                 try:
                     async with aclosing(save_streamed_turn(
                         _summary_stream(_summary_title), store, body.session_id, body.message, remember=False

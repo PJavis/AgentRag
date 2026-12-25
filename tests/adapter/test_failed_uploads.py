@@ -56,7 +56,7 @@ async def test_retry_ingests_the_stored_file_again(ui, db, monkeypatch):
         assert [row for row in FakeES.rows if text in row[1]] == [(source, text)]
 
         # A second click finds nothing to repeat.
-        await ui.post(f"/sources/{source}/retry")
+        assert (await ui.post(f"/sources/{source}/retry")).json()["status"] == "completed"
         assert len(FakeES.rows) == 1
     async with db() as s:
         rows = (await s.execute(select(Document.id).where(Document.source_id.startswith(source)))).scalars().all()

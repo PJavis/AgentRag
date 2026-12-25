@@ -364,3 +364,34 @@ async def test_the_job_of_an_older_version_stops(db, folder, queue, monkeypatch,
     monkeypatch.setattr(settings, "VISION_PROVIDER", "ollama")
     await queue.run("vision_extract")
     assert await _row(db, first["document_id"]) == ("searchable", 1)
+
+
+async def test_the_facts_job_of_an_older_version_stops(ingest, queue, monkeypatch):  # noqa: F811
+    """Its facts would stand next to those of the new one: the old dose next to the new dose."""
+    asked = []
+
+    class _Facts:
+        async def sync_chunks(self, chunks, **_kw):
+            asked.append(chunks[0]["content"])
+            return []
+
+    async def _facts():
+        return _Facts()
+
+    monkeypatch.setattr(graph_jobs, "_get_structmem_service", _facts)
+    await ingest(ingest.old)
+    await ingest(ingest.new)
+    await queue.run("graph_ingest")
+    assert asked == []
+    await queue.run("graph_ingest")
+    assert asked == [ingest.new]
+
+
+async def test_a_scan_that_is_being_read_again_is_not_failed_by_its_last_job(db, folder, queue):
+    report = await folder(_scan())
+    async with db() as s:
+        (await s.get(Document, uuid.UUID(report["document_id"]))).graph_status = "parsing"
+        await s.commit()
+    _Vision.answer = PermissionError("401 bad key")
+    await queue.run("vision_extract")
+    assert await _row(db, report["document_id"]) == ("parsing", 0)

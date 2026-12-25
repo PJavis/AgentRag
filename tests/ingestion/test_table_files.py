@@ -79,3 +79,10 @@ def test_a_value_is_stored_as_excel_shows_it(tmp_path):
     assert rows in _read(tmp_path / "new.xlsx")
     # The same table as an .xls of Excel 97, where every number is a float and a date a count of days.
     assert rows in _read(Path(__file__).parent / "old_excel.xls")
+
+
+def test_a_decimal_comma_does_not_split_a_column_of_doses(tmp_path):
+    """Every line has one ";" and one ",": either sign would make a regular table."""
+    file = tmp_path / "a.csv"
+    file.write_text("Thuốc;Liều (g, uống)\nMetformin;1,5\nGliclazid;0,03\n", encoding="utf-8")
+    assert "| Metformin | 1,5 |\n| Gliclazid | 0,03 |" in _read(file)

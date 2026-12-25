@@ -158,6 +158,20 @@ async def test_a_document_that_can_be_searched_is_left_alone(db, queue, status):
     assert await _state(db, doc.id) == (status, None)
 
 
+async def test_an_upload_that_ends_while_the_queue_is_asked_is_left_alone(db, queue, monkeypatch):
+    doc, asked = await _document(db), queue.zscore
+
+    async def _ends(*args):
+        async with db() as s:
+            (await s.get(Document, doc.id)).graph_status = "done"
+            await s.commit()
+        return await asked(*args)
+
+    monkeypatch.setattr(queue, "zscore", _ends)
+    await fail_interrupted_uploads()
+    assert await _state(db, doc.id) == ("done", None)
+
+
 async def test_nothing_is_marked_when_the_queue_cannot_be_asked(db, queue, monkeypatch):
     class _Down:
         async def zscore(self, *_a):

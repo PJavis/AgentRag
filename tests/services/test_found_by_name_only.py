@@ -240,7 +240,8 @@ def _facts(index: SearchIndex) -> list[str]:
     return sorted(row["content"] for row in index.rows["mem"])
 
 
-async def test_facts_of_two_files_of_one_name_go_with_their_own(document, index, extracted):
+@pytest.mark.parametrize("gone, left", [(0, "Liều 7 mg"), (1, "Liều 5 mg")])
+async def test_facts_of_two_files_of_one_name_go_with_their_own(document, index, extracted, gone, left):
     """In folders whose names differ in a mark only: one group and one title. While the other
     file was there the facts of a deleted one stayed, and were still found."""
     title = f"Đại cương {uuid.uuid4().hex}"
@@ -249,9 +250,10 @@ async def test_facts_of_two_files_of_one_name_go_with_their_own(document, index,
     await extracted(first, eye, title, "Liều 5 mg", "Uống sau ăn")
     await extracted(second, honey, title, "Liều 7 mg", "Uống sau ăn")
 
-    await document_service.delete_document(first)
-    assert _facts(index) == ["Liều 7 mg", "Uống sau ăn"]
-    await document_service.delete_document(second)
+    files = [first, second]
+    await document_service.delete_document(files.pop(gone))
+    assert _facts(index) == [left, "Uống sau ăn"]
+    await document_service.delete_document(files.pop())
     assert _facts(index) == []
 
 

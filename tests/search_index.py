@@ -14,10 +14,12 @@ def _matches(row: dict, query: dict | list, as_text: bool = False) -> bool:
         return all(_matches(row, q, as_text) for q in query)
     (kind, what), = query.items()
     if kind == "bool":
-        should = what.get("should")
+        should = what.get("should") or []
+        # As Elasticsearch counts them: next to a filter they are optional.
+        needed = what.get("minimum_should_match", 0 if {"filter", "must"} & what.keys() else 1)
         return (_matches(row, [*what.get("filter", []), *what.get("must", [])], as_text)
                 and not any(_matches(row, q, as_text) for q in what.get("must_not", []))
-                and (not should or any(_matches(row, q, as_text) for q in should)))
+                and (not should or sum(_matches(row, q, as_text) for q in should) >= needed))
     if kind in ("match_all", "match"):
         return True
     field = what["field"] if kind == "exists" else next(iter(what))

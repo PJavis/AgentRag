@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
+import { QUERY_KEYS } from '@/lib/api/query-client'
 import { sourcesApi } from '@/lib/api/sources'
 import { SourceListResponse } from '@/lib/types/api'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -211,6 +212,7 @@ export default function SourcesPage() {
     const results = await Promise.allSettled(ids.map((id) => sourcesApi.delete(id)))
     const gone = new Set(ids.filter((_, i) => results[i].status === 'fulfilled'))
     queryClient.invalidateQueries({ queryKey: ['sources'] })
+    queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
     setSelectedIds((prev) => new Set([...prev].filter((id) => !gone.has(id))))
 
     const refused = results.find((r) => r.status === 'rejected')

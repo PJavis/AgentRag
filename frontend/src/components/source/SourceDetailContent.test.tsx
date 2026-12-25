@@ -6,7 +6,8 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { SourceDetailContent } from './SourceDetailContent'
 
 const t = vi.hoisted(() => (key: string) => key)
-const api = vi.hoisted(() => ({ delete: vi.fn(), update: vi.fn(), createInsight: vi.fn() }))
+const api = vi.hoisted(() => ({ delete: vi.fn(), update: vi.fn(), createInsight: vi.fn(), deleteInsight: vi.fn() }))
+const insight = vi.hoisted(() => ({ id: 'i', insight_type: 'Ý chính', content: '' }))
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ t, language: 'en-US' }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('@/lib/api/sources', () => ({
@@ -16,7 +17,9 @@ vi.mock('@/lib/api/sources', () => ({
     downloadFile: async () => ({ data: new Blob(['%PDF'], { type: 'application/pdf' }) }),
   },
 }))
-vi.mock('@/lib/api/insights', () => ({ insightsApi: { create: api.createInsight, listForSource: async () => [] } }))
+vi.mock('@/lib/api/insights', () => ({ insightsApi: {
+  create: api.createInsight, delete: api.deleteInsight, get: async () => insight, listForSource: async () => [insight],
+} }))
 vi.mock('@/lib/api/transformations', () => ({ transformationsApi: { list: async () => [{ id: 'k', title: 'Ý chính' }] } }))
 vi.mock('./NotebookAssociations', () => ({ NotebookAssociations: () => null }))
 vi.mock('./RawFileViewer', () => ({ RawFileViewer: () => null, isInlineRawSupported: () => false }))
@@ -53,8 +56,12 @@ async function rename() {
   fireEvent.keyDown(title, { key: 'Enter' })
 }
 
-async function createInsight() {
+const openInsights = async () => {
   fireEvent.mouseDown(await screen.findByRole('tab', { name: /common.insights/ }), { button: 0 })
+}
+
+async function createInsight() {
+  await openInsights()
   Element.prototype.scrollIntoView = () => {}
   fireEvent.keyDown(await screen.findByRole('combobox'), { key: 'Enter' })
   fireEvent.keyDown(await screen.findByRole('option', { name: 'Ý chính' }), { key: 'Enter' })
@@ -107,4 +114,15 @@ it('has the lists loaded again after a delete that was refused, too', async () =
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('apiErrors.searchIndexDown'))
   expect(onClose).not.toHaveBeenCalled()
   expect(listIsOld()).toBe(true)
+})
+
+// The list of the documents shows how many insights there are.
+it('has the lists loaded again after an insight is deleted', async () => {
+  const { listIsOld } = show()
+  await openInsights()
+  await screen.findByText('sources.viewInsight')
+  fireEvent.click(document.querySelector('.text-destructive')!)
+  fireEvent.click(await screen.findByText('common.delete'))
+  await waitFor(() => expect(listIsOld()).toBe(true))
+  expect(api.deleteInsight).toHaveBeenCalledWith('i')
 })

@@ -82,6 +82,8 @@ export function useCreateSource() {
     onSuccess: () => {
       // Every list of sources: those of its notebooks and the one with all of them.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
+      // The cards of the notebooks show how many there are.
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       toast({
         title: t('sources.sourceQueued'),
         description: t('sources.sourceQueuedDesc'),
@@ -107,6 +109,7 @@ export function useDeleteSource() {
     onSettled: (_, _error, id) => {
       // Refused or not: the server may have deleted a part of it, and says so in the list.
       queryClient.invalidateQueries({ queryKey: ['sources'] })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Also invalidate the specific source
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(id) })
     },
@@ -178,6 +181,7 @@ export function useAddSourcesToNotebook() {
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // Specifically invalidate the notebook's sources
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sources(notebookId) })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Invalidate each affected source
       sourceIds.forEach(sourceId => {
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })
@@ -231,6 +235,7 @@ export function useRemoveSourceFromNotebook() {
       queryClient.invalidateQueries({ queryKey: ['sources'] })
       // Specifically invalidate the notebook's sources
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.sources(notebookId) })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       // Also invalidate the specific source
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.source(sourceId) })
 

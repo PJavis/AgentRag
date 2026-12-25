@@ -3,11 +3,15 @@ import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useDeleteNotebook } from './use-notebooks'
-import { useDeleteSource, useNotebookSources } from './use-sources'
+import { useCreateNote, useDeleteNote } from './use-notes'
+import {
+  useAddSourcesToNotebook, useCreateSource, useDeleteSource, useNotebookSources, useRemoveSourceFromNotebook,
+} from './use-sources'
 
 const { list, remove } = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }))
-vi.mock('@/lib/api/sources', () => ({ sourcesApi: { list, delete: remove } }))
-vi.mock('@/lib/api/notebooks', () => ({ notebooksApi: { delete: remove } }))
+vi.mock('@/lib/api/sources', () => ({ sourcesApi: { list, delete: remove, create: remove } }))
+vi.mock('@/lib/api/notebooks', () => ({ notebooksApi: { delete: remove, addSource: remove, removeSource: remove } }))
+vi.mock('@/lib/api/notes', () => ({ notesApi: { delete: remove, create: remove } }))
 
 const sources = (...states: string[]) => states.map((status, n) => ({ id: String(n), status }))
 const wrapper = ({ children }: { children: ReactNode }) =>
@@ -63,4 +67,22 @@ it.each<[string, () => { mutateAsync: (what: never) => Promise<unknown> }, unkno
   })
   await act(() => result.current.mutateAsync(what as never).catch(() => {}))
   expect(client.getQueryState(['sources', 'all'])!.isInvalidated).toBe(true)
+})
+
+it.each<[string, () => { mutateAsync: (what: never) => Promise<unknown> }, unknown]>([
+  ['a new source', useCreateSource, { type: 'text', notebooks: ['n'] }],
+  ['a deleted source', useDeleteSource, 's'],
+  ['a source of another notebook', useAddSourcesToNotebook, { notebookId: 'n', sourceIds: ['s'] }],
+  ['a source taken out', useRemoveSourceFromNotebook, { notebookId: 'n', sourceId: 's' }],
+  ['a new note', useCreateNote, { notebook_id: 'n' }],
+  ['a deleted note', useDeleteNote, 'a'],
+])('has the numbers on the cards of the notebooks counted again after %s', async (_, useChange, what) => {
+  const client = new QueryClient(), cards = ['notebooks', { archived: false }]
+  client.setQueryData(cards, [])
+  remove.mockResolvedValue({ status: 'processing' })
+  const { result } = renderHook(useChange, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  await act(() => result.current.mutateAsync(what as never))
+  expect(client.getQueryState(cards)!.isInvalidated).toBe(true)
 })

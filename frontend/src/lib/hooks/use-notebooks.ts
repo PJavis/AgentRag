@@ -76,6 +76,8 @@ export function useNotebookDeletePreview(id: string, enabled: boolean = false) {
     queryKey: [...QUERY_KEYS.notebook(id), 'delete-preview'],
     queryFn: () => notebooksApi.deletePreview(id),
     enabled: !!id && enabled,
+    // What will be deleted is counted at every opening.
+    staleTime: 0,
   })
 }
 

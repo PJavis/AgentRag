@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import { QUERY_KEYS } from '@/lib/api/query-client'
 import { sourcesApi } from '@/lib/api/sources'
 import { insightsApi, SourceInsightResponse } from '@/lib/api/insights'
 import { transformationsApi } from '@/lib/api/transformations'
@@ -194,6 +195,7 @@ export function SourceDetailContent({
       toast.success(t('common.success'))
       setInsightToDelete(null)
       await fetchInsights()
+      queryClient.invalidateQueries({ queryKey: ['sources'] })
     } catch (err) {
       console.error('Failed to delete insight:', err)
       toast.error(getApiErrorMessage(err, t))
@@ -362,6 +364,7 @@ export function SourceDetailContent({
         toast.error(getApiErrorMessage(error, t, 'sources.failedToDeleteSource'))
       } finally {
         queryClient.invalidateQueries({ queryKey: ['sources'] })
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notebooks })
       }
     }
   }

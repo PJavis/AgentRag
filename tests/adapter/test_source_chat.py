@@ -170,6 +170,24 @@ async def test_a_source_has_one_list_of_chats_however_its_id_is_written(ui, sour
 
 
 @pytest.mark.needs_postgres
+async def test_a_follow_up_keeps_its_subject(ui, source, monkeypatch):
+    """The buttons under an answer ("Giải thích") searched the document for that one word."""
+    asked = []
+
+    async def answered(question, **_kw):
+        asked.append(question)
+        return "500 mg.", [], [], []
+
+    monkeypatch.setattr(chat, "_direct_rag", answered)
+    session = f"/{source}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"
+    for message in (QUESTION, "Chi tiết hơn"):
+        await ui.post(f"{session}/messages", json={"message": message})
+    assert asked == [QUESTION, f"{QUESTION}\nChi tiết hơn"]
+    said = (await ui.get(session)).json()["messages"]
+    assert [m["content"] for m in said[::2]] == [QUESTION, "Chi tiết hơn"]
+
+
+@pytest.mark.needs_postgres
 @pytest.mark.parametrize("unknown", [UNKNOWN, f"source:{UNKNOWN}", "abc"])
 async def test_a_source_that_does_not_exist_has_no_chat(ui, source, unknown):
     session = f"/{unknown}/chat/sessions/{(await ui.post(f'/{source}/chat/sessions', json={})).json()['id']}"

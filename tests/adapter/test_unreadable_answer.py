@@ -16,6 +16,7 @@ from rich.console import Console
 import main
 from src.agentrag.agent import followups
 from src.agentrag.agent import graph_service as gs
+from src.agentrag.agent.service import BUSY_MESSAGE
 from src.agentrag.chat.history import ConversationStore
 from src.agentrag.cli import chat as terminal
 from src.agentrag.cli import state
@@ -82,6 +83,27 @@ async def test_in_one_piece(model, api, reply, path, question, chat_id):
     for _ in range(2):  # Retry does not write the question twice
         answer = await api.post(path, json={question: QUESTION, chat_id: chat})
         assert (answer.status_code, "vui lòng thử lại" in answer.json()["detail"]) == (503, True)
+    assert await _stored(chat) == [QUESTION]
+
+
+@pytest.mark.parametrize("reply", UNREADABLE.values(), ids=UNREADABLE)
+async def test_asked_without_a_chat(model, api, reply):
+    model.says = reply
+    answer = await api.post("/on/api/search/ask/simple", json={"question": QUESTION})
+    assert (answer.status_code, "vui lòng thử lại" in answer.json()["detail"]) == (503, True)
+
+
+@pytest.mark.parametrize("path, question, chat_id", [
+    ("/on/api/chat/execute", "message", "session_id"), ("/chat", "question", "conversation_id")])
+async def test_an_answer_that_took_too_long(model, api, monkeypatch, path, question, chat_id):
+    """The excuse was stored as the answer, and the next question was asked along with it."""
+    async def slow(*_a, **_kw):
+        raise TimeoutError
+
+    monkeypatch.setattr(gs._GRAPH, "ainvoke", slow)
+    chat = await _chat()
+    answer = await api.post(path, json={question: QUESTION, chat_id: chat})
+    assert (answer.status_code, answer.json()["detail"]) == (503, BUSY_MESSAGE)
     assert await _stored(chat) == [QUESTION]
 
 

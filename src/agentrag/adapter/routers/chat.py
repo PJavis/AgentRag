@@ -35,7 +35,7 @@ from src.agentrag.adapter.models import (
 )
 from src.agentrag.adapter.routers.models import offered_pick
 from src.agentrag.agent.factory import get_agent_service
-from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of
+from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of, question_in_full
 from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import (
     attach_follow_ups,
@@ -514,7 +514,7 @@ async def _record_chat_turn(request: Request, body: ExecuteChatRequest, result: 
         logger.exception("recording the chat turn failed")
 
 
-async def _agent_answer(**turn) -> dict:
+async def agent_answer(**turn) -> dict:
     """agent.chat(), where a turn without an answer is a 503: nothing is stored that the
     reader would take for one, and the question can be asked again."""
     try:
@@ -573,7 +573,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
 
     set_document_scope(turn_scope)
 
-    result = await _agent_answer(
+    result = await agent_answer(
         question=body.message,
         document_title=document_title,
         chat_history=history,
@@ -738,7 +738,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
 
     if result is None:
         effective_domain_filter = await _turn_domain_filter(body.domain_filter, user_question)
-        result = await _agent_answer(
+        result = await agent_answer(
             question=user_question,
             document_title=document_title,
             chat_history=history,
@@ -1011,7 +1011,7 @@ async def send_message(
         yield json.dumps({"type": "user", "content": body.message}) + "\n"
         try:
             answer, citations, highlights, tool_trace = await _direct_rag(
-                question=body.message,
+                question=question_in_full(body.message, history),
                 history=history,
                 model=_picked_model(body.model_override),
                 verbosity=body.verbosity,

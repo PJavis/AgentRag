@@ -308,6 +308,8 @@ async def chat(body: ChatQuestion):
             chat_history=history,
             conversation_id=cid,
         )
+        if result.get("reasoning_path") == "timeout":
+            raise RuntimeError(result["answer"])
         assistant_content = result.get("answer", "")
         stored = await store.append_message(
             conversation_id=cid,
@@ -323,7 +325,7 @@ async def chat(body: ChatQuestion):
         return result
     except RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
-    except RuntimeError as exc:  # no answer from the model
+    except RuntimeError as exc:  # no answer from the model, or not in time
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

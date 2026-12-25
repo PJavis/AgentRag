@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from src.agentrag.adapter.auth import get_identity
 from src.agentrag.adapter.db import AdapterNote
 from src.agentrag.adapter.models import AskRequest, SearchRequest, SearchResponse, SearchResult
+from src.agentrag.adapter.routers.chat import agent_answer
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.chat.turns import read_frame
 from src.agentrag.common.streaming import stream_response
@@ -142,7 +143,7 @@ async def ask_sse(body: AskRequest):
 
 @router.post("/ask/simple")
 async def ask_simple(body: AskRequest):
-    result = await get_agent_service().chat(
+    result = await agent_answer(
         question=body.question, document_title=None, chat_history=[], conversation_id=None
     )
     return {"answer": result.get("answer", ""), "citations": result.get("citations", [])}

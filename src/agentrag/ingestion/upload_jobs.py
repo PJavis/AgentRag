@@ -273,7 +273,8 @@ async def run_upload_ingest(
                 return None
             if not doc.content_hash and content_hash:
                 doc.content_hash = content_hash
-            await link_to_notebooks(session, doc.id, notebook_ids)
+            if not skeleton_id:  # an upload is linked at once, and can be removed from a notebook since
+                await link_to_notebooks(session, doc.id, notebook_ids)
             await session.commit()
         return doc_id
     except asyncio.CancelledError:

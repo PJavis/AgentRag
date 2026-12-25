@@ -13,8 +13,9 @@ from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapt
 from src.agentrag.adapter.routers import sources
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, EventLog
-from src.agentrag.ingestion import pipeline
+from src.agentrag.ingestion import pipeline, upload_jobs
 from src.agentrag.services.document_service import delete_documents_in_session
+from src.agentrag.worker import pool
 from tests.adapter.test_failed_uploads import ui  # noqa: F401
 from tests.locks import somebody_waits_for
 from tests.services.test_reingest_in_place import _Embedder, ingest  # noqa: F401
@@ -217,3 +218,43 @@ async def test_a_note_needs_a_notebook_that_exists_too(ui, db, notebook, path): 
         assert not saving.done()
         await s.commit()
         assert await saving == (404, "Notebook not found")
+
+
+@pytest.mark.parametrize("where", ["worker", "api"])
+async def test_what_is_removed_from_a_notebook_while_it_is_read_stays_removed(ui, db, notebook, monkeypatch, where):  # noqa: F811
+    """The end of the ingest linked the notebooks of the upload once more. For a long scan that
+    is an hour later, and the chat of this notebook answered from the wrong file."""
+    async with db() as s:
+        other = AdapterNotebook(name="Tim mạch")
+        s.add(other)
+        await s.commit()
+    name, text = _file()
+
+    class _Slow(_Embedder):
+        async def embed(self, texts):
+            [doc] = await _titled(db, name)
+            async with db() as s:
+                await s.execute(delete(adapter_notebook_sources).where(
+                    adapter_notebook_sources.c.document_id == doc.id,
+                    adapter_notebook_sources.c.notebook_id == uuid.UUID(notebook)))
+                await s.commit()
+            return await super().embed(texts)
+
+    monkeypatch.setattr(pipeline, "build_embedding_provider", lambda _s: _Slow())
+    if where == "worker":
+        class _Worker:
+            async def exists(self, _key):
+                return 1
+
+            async def delete(self, _key):
+                pass
+
+            async def enqueue_job(self, _name, _job_id, **job):
+                return await upload_jobs.run_upload_ingest(**job, queued=True)
+
+        monkeypatch.setattr(settings, "UPLOAD_INGEST_VIA_WORKER", True)
+        monkeypatch.setattr(pool, "_pool", _Worker())
+    async with ui:
+        source = (await _upload(ui, name, text, [notebook, str(other.id)])).json()["id"]
+        assert (await ui.get(f"/sources/{source}/status")).json()["status"] == "completed"
+    assert await _notebooks_of(db, source) == [str(other.id)]

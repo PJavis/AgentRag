@@ -78,6 +78,20 @@ def _loads_lenient(text: str | None) -> dict[str, Any] | None:
     return None
 
 
+def provider_of_model(model: str) -> str | None:
+    """The cloud provider that a model name stands for. None: the one of AGENT_PROVIDER."""
+    name = model.lower()
+    if name.startswith(("gemini-", "gemma-")):
+        return "gemini"
+    if name.startswith(("gpt-", "o1", "o3")):
+        return "openai"
+    if name.startswith("deepseek"):
+        return "deepseek"
+    if name.startswith("claude"):
+        return "anthropic"
+    return None
+
+
 class AgentLLM:
     def __init__(
         self,
@@ -89,16 +103,7 @@ class AgentLLM:
         # in LLM_TASK_MODEL_MAP can target a different backend than the
         # global AGENT_PROVIDER.
         if provider_override is None and model_override:
-            mlow = model_override.lower()
-            if mlow.startswith("gemini-") or mlow.startswith("gemma-"):
-                provider_override = "gemini"
-            elif mlow.startswith("gpt-") or mlow.startswith("o1") or mlow.startswith("o3"):
-                provider_override = "openai"
-            elif mlow.startswith("deepseek"):
-                provider_override = "deepseek"
-            elif mlow.startswith("claude"):
-                provider_override = "anthropic"
-            # else: stay on default provider (Ollama / whatever AGENT_PROVIDER set)
+            provider_override = provider_of_model(model_override)
         if provider_override:
             self.model, self.base_url, self.api_key = self._resolve_backend_for(
                 provider_override, model_override
@@ -117,10 +122,11 @@ class AgentLLM:
         # fallback for the rest of the process. Avoids re-hitting the 404.
         self._fallback_engaged = False
 
-    def _resolve_backend_for(self, provider: str, model: str | None) -> tuple[str, str | None, str]:
+    @staticmethod
+    def _resolve_backend_for(provider: str, model: str | None) -> tuple[str, str | None, str]:
         """Resolve backend for an arbitrary provider (used by per-task routing
         to mix providers — e.g. local Ollama for orchestration + Gemini for
-        the final answer)."""
+        the final answer). ValueError when its key is missing."""
         if provider == "gemini":
             if not settings.GEMINI_API_KEY:
                 raise ValueError("GEMINI_API_KEY required for Gemini-routed task")

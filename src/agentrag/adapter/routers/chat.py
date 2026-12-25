@@ -32,6 +32,7 @@ from src.agentrag.adapter.models import (
     SendMessageRequest,
     UpdateSessionRequest,
 )
+from src.agentrag.adapter.routers.models import offered_pick
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of
 from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
@@ -62,7 +63,7 @@ def _conv_to_session(conv: dict, message_count: int = 0) -> dict:
         id=conv["conversation_id"],
         notebook_id=meta.get("notebook_id", ""),
         title=conv.get("title"),
-        model_override=meta.get("model_override"),
+        model_override=offered_pick(meta.get("model_override")),
         message_count=message_count,
         created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
@@ -71,8 +72,10 @@ def _conv_to_session(conv: dict, message_count: int = 0) -> dict:
 
 def _picked_model(model_id: str | None) -> str | None:
     """The picker sends `prefix::provider::model`. Keep the bare model name
-    (e.g. deepseek-v4-pro) so AgentLLM's prefix routing applies."""
-    return model_id.split("::")[-1] if model_id else None
+    (e.g. deepseek-v4-pro) so AgentLLM's prefix routing applies. None, which is the
+    default model, for one that is not offered: a question to it could only fail."""
+    pick = offered_pick(model_id)
+    return pick.split("::")[-1] if pick else None
 
 
 async def _save_session_changes(store: ConversationStore, session_id: str, body: UpdateSessionRequest) -> dict:
@@ -929,7 +932,7 @@ async def get_source_session(source_id: str, session_id: str):
         id=session_id,
         notebook_id="",
         title=conv.get("title"),
-        model_override=(conv.get("extra_metadata") or {}).get("model_override"),
+        model_override=offered_pick((conv.get("extra_metadata") or {}).get("model_override")),
         message_count=len(msgs),
         created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
@@ -944,7 +947,7 @@ async def update_source_session(source_id: str, session_id: str, body: UpdateSes
     msgs = await store.list_messages(session_id, limit=1000)
     return ChatSessionResponse(
         id=session_id, notebook_id="", title=conv.get("title"),
-        model_override=(conv.get("extra_metadata") or {}).get("model_override"),
+        model_override=offered_pick((conv.get("extra_metadata") or {}).get("model_override")),
         message_count=len(msgs), created=conv.get("created_at", ""),
         updated=conv.get("updated_at", ""),
     ).model_dump()

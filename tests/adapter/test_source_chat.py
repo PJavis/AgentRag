@@ -213,7 +213,9 @@ async def test_a_question_that_is_asked_again_after_a_failure_stands_once(ui, so
 
 
 @pytest.mark.needs_postgres
-async def test_a_rename_and_a_model_pick_are_saved(db):
+async def test_a_rename_and_a_model_pick_are_saved(db, monkeypatch):
+    monkeypatch.setattr(settings, "LLM_TASK_MODEL_MAP", '{"answer": "deepseek-v4-pro"}')
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "k")
     store = ConversationStore()
     conv = await store.create_conversation(title="cũ", extra_metadata={"notebook_id": str(uuid.uuid4())})
     sid, pick = conv["conversation_id"], "task::deepseek::deepseek-v4-pro"

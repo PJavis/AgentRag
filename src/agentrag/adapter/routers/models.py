@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from src.agentrag.agent.llm import AgentLLM, provider_of_model
 from src.agentrag.config import settings
 
 router = APIRouter()
@@ -72,15 +73,15 @@ def _vision_model() -> dict[str, Any] | None:
 
 
 def _provider_for_model(name: str) -> str:
-    """Infer provider from a model name's prefix — mirrors AgentLLM routing."""
-    m = (name or "").lower()
-    if m.startswith("gemini-") or m.startswith("gemma-"):
-        return "gemini"
-    if m.startswith("gpt-") or m.startswith("o1") or m.startswith("o3"):
-        return "openai"
-    if m.startswith("deepseek"):
-        return "deepseek"
-    return settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER or "ollama"
+    return provider_of_model(name) or settings.AGENT_PROVIDER or settings.EXTRACTION_PROVIDER or "ollama"
+
+
+def _can_be_called(provider: str) -> bool:
+    try:
+        AgentLLM._resolve_backend_for(provider, None)
+    except ValueError:  # there is no key for it
+        return False
+    return True
 
 
 def _task_map_models() -> list[dict[str, Any]]:
@@ -112,12 +113,13 @@ def _task_map_models() -> list[dict[str, Any]]:
 
 def _all_models() -> list[dict[str, Any]]:
     # End-user picker: Default (the real answer model) + cloud answer-grade chat
-    # models from the task map (deepseek/openai/gemini). Internal routing models
+    # models from the task map (deepseek/openai/gemini) that have a key: the map
+    # names some as shipped, and routing may be off. Internal routing models
     # (llama3.2:3b) and the extraction/coder model are hidden — they confuse users
     # and aren't meaningful chat choices.
     out = [_agent_model()]
     for m in _task_map_models():
-        if m["provider"] in ("deepseek", "openai", "gemini"):
+        if m["provider"] in ("deepseek", "openai", "gemini") and _can_be_called(m["provider"]):
             out.append(m)
     out.append(_embedding_model())
     v = _vision_model()
@@ -133,6 +135,13 @@ def _all_models() -> list[dict[str, Any]]:
         seen.add(key)
         deduped.append(m)
     return deduped
+
+
+def offered_pick(model_id: str | None) -> str | None:
+    """`model_id`, a pick of the chat (`prefix::provider::model`), or None when the picker
+    does not offer that model (any more). Chats keep their pick."""
+    names = {m["name"] for m in _all_models() if m["type"] == "language"}
+    return model_id if model_id and model_id.split("::")[-1] in names else None
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────

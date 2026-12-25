@@ -912,21 +912,27 @@ curl http://127.0.0.1:8000/health/providers
 curl -X POST http://127.0.0.1:8000/ingest/folder \
   -H "Content-Type: application/json" \
   -d '{"folder_path": "data/docs", "graph_ingest_mode": "async"}'
-# {"status": "partial", "ingested": 11, "failed": 1, "total": 12, "documents": [
-#   {"source_id": "cu/phac-do.txt", "status": "failed", "skip_reason": "This text file is neither UTF-8 ..."}, ...]}
+# {"status": "partial", "ingested": 11, "failed": 1, "total": 12, "left_out": ["cu/2009.doc"], "documents": [
+#   {"source_id": "cu/phac-do.txt", "status": "failed", "skip_reason": "This text file is neither UTF-8 ..."},
+#   {"source_id": "tim/phac-do.md", "status": "ingested", "replaced": true, "segments_indexed": 40, ...}, ...]}
 ```
 
 Một file không đọc được không dừng cả thư mục, và câu trả lời vẫn là HTTP 200: xem `status`
 (`success` / `partial` / `failed`) và `skip_reason` của từng file. Khi embedding server hoặc Elasticsearch
 không kết nối được thì dừng ngay: `stopped_by` ghi lý do, các file còn lại không được đọc.
-File text phải là UTF-8, hoặc UTF-16 có BOM.
+File text phải là UTF-8, hoặc UTF-16 có BOM. `left_out` là các file có định dạng không đọc được (ví dụ
+`.doc` cũ), không tính vào `status`.
+
+Đường dẫn tính từ `folder_path` là tên của file: cùng đường dẫn mà nội dung khác là bản mới, thay bản cũ
+(`"replaced": true`). Hai thư mục đều có `phac-do.md` thì ingest thư mục cha chung của chúng, đừng ingest
+lần lượt từng thư mục.
 
 ### `POST /ingest/upload`
 ```bash
 curl -X POST http://127.0.0.1:8000/ingest/upload -F "file=@report.pdf"
 ```
 
-Một file nên lỗi là mã HTTP: 415 (loại file không hỗ trợ), 422 (file không đọc được), 503 (server không kết nối được).
+Tên file cũng là tên của tài liệu: file sau cùng tên thay file trước. Một file nên lỗi là mã HTTP: 415 (loại file không hỗ trợ), 422 (file không đọc được), 503 (server không kết nối được).
 
 ### `GET /ingest/queue`
 ```bash

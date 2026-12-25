@@ -128,8 +128,9 @@ Những tính năng đó nằm trong agent/ingestion/retrieval path, không qua 
   Tăng `STRUCTMEM_WORKER_MAX_JOBS` chỉ khi backend LLM chịu được concurrency.
 - **`max_tries=2`**: job bị cắt ngang (worker dừng hoặc bị kill) được chạy lại **1 lần**. Job tự lỗi
   hoặc hết `job_timeout` thì **không**. Worker bị kill (không phải SIGTERM) → ARQ chờ hết
-  `job_timeout` rồi mới chạy lại. `vision_extract` có `max_tries=10`: lần sau làm tiếp phần còn lại, và
-  hết giờ mà đã lưu được ảnh nào thì job tự xin chạy tiếp. Downstream `process_*` phải
+  `job_timeout` rồi mới chạy lại. `graph_ingest` và `vision_extract` có `max_tries=10`: lần sau làm tiếp
+  phần còn lại. `vision_extract` hết giờ mà đã lưu được ảnh nào thì tự xin chạy tiếp. Job chưa ai chạy
+  được giữ 30 ngày. Downstream `process_*` phải
   idempotent-an-toàn (re-parse / re-index) vì có thể chạy lại.
 - **Job bị cancel** vì một trong hai lý do trên; `worker.pool.time_is_up()` phân biệt: worker dừng → để
   nguyên trạng thái document, hết giờ → ghi `failed`/`done_partial` kèm lý do.

@@ -76,6 +76,10 @@ it, run the `python` ones in the project folder with `uv run` in front.
    - PowerPoint, Word, web and text documents with short slides or sections: anything under 80
      characters was left out, for example "Chống chỉ định: eGFR < 30 ml/phút".
    - Documents of the same name, which could share pictures.
+   - Documents that are still "enriching" although the worker has nothing to do.
+   - Documents without facts, if the model for the facts was ever without credit or away: they were
+     "done" all the same. First empty the cache of the facts ("What deleting left behind", below).
+     Chat finds their text either way.
    - Scans that are shown as completed although nobody could describe them. This lists them:
    ```bash
    docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
@@ -111,6 +115,8 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - Deleting a source, a document or a notebook with its sources answers 503 while the search index
   does not answer. The rows stay, so that the next try finds them. A source that may have lost some
   of its passages by then has the status `failed`, and says why.
+- `POST /ingest/folder` also names the files whose type it cannot read (`left_out`), and those that took
+  the place of another file with the same path (`"replaced": true`).
 - With `AUTH_ENABLED=false` the activity routes answer; they were a 401.
 - Behind nginx, `POST /search` and `GET /config/validate` go to the web app, which has pages of these
   names. Scripts call them on port 8000.
@@ -132,6 +138,19 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - The web app also works without internet when the server is on the same computer or in the building.
 - One line in the log for each message. The worker now writes which build it runs, too.
 - `docs/DEPLOY-RUNBOOK.md`, section 9: messages and what to do about them.
+
+**What happens to documents**
+- A book of several thousand passages can be indexed. Elasticsearch refused it, with every Retry again.
+- While a file is read, the web app and other uploads go on.
+- Facts survive several restarts of the worker, and waiting jobs are kept 30 days instead of one.
+- When the model for the facts does not answer, the document is "Ready (text only)" and says why through
+  the API, instead of "done" without facts. A limit of calls a minute is waited for.
+- An embedding server that never answers is given up after 5 minutes for each try.
+- Facts of an old version of a file no longer appear next to those of the new one.
+- A document that is removed from a notebook while it is read stays removed.
+- Retry works at once after Redis was away. After a refused delete, it no longer ends as "completed" with
+  nothing in the index.
+- The activity page says how many passages an upload has; it was always 0.
 
 **What answers got wrong before**
 - In a notebook with more than 30 sources, chat searched only those the page had loaded.

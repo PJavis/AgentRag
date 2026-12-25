@@ -59,9 +59,9 @@ qua `arq_pool.enqueue_job`. `process_graph_job` tự chain sang `consolidate` kh
 `total_chunks ≥ STRUCTMEM_CONSOLIDATION_THRESHOLD`.
 
 Document bị xoá trước khi job chạy → job dừng ngay, không parse, không gọi model. Bị xoá
-trong lúc job chạy → `document_service.purge_if_deleted` gỡ những gì job vừa index. Riêng
-`vision_extract` khoá dòng `documents` (`FOR KEY SHARE`) trong lúc ghi mỗi batch: lệnh xoá hay
-bản mới của file đến trước hoặc sau trọn batch đó, và job dừng khi document không còn là bản của nó.
+trong lúc job chạy → mọi job ở đây khoá dòng `documents` (`FOR KEY SHARE`) trong lúc ghi
+(`document_service.locked_version`; `vision_extract` theo từng batch): lệnh xoá hay bản mới của file
+đến trước hoặc sau trọn lần ghi đó, và không gì được ghi khi document không còn là bản của job.
 
 **StructMem ingest** (`process_graph_job`):
 ```
@@ -69,7 +69,7 @@ parsed content (cache_path hoặc re-parse Excel/MarkItDown/text)
   → HybridChunker.chunk
   → StructMemService.sync_chunks  (per chunk: gather(factual, relational), cache, retry)
   → index_structmem_views  (embed → es_store.index_entries → unified memory_doc index)
-  → Document.graph_status = done | done_partial (on error)
+  → Document.graph_status = done | done_partial (on error, also when the model does not answer)
   [if total_chunks ≥ threshold] → arq_pool.enqueue_job("consolidate", ...)
 ```
 
@@ -112,7 +112,7 @@ StructMem (`config.py`):
 | `STRUCTMEM_CONSOLIDATION_HISTORY_TOP_K` | `15` | Số historical seeds (buffer fetch dùng `*5`) |
 | `STRUCTMEM_CHUNK_MAX_TOKENS` / `STRUCTMEM_CHUNK_OVERLAP_TOKENS` | `1536` / `128` | Chunking cho extraction |
 | `STRUCTMEM_MAX_CONCURRENCY` | `1` | Concurrent chunks trong `sync_chunks` |
-| `STRUCTMEM_CHUNK_TIMEOUT_SECONDS` / `STRUCTMEM_CHUNK_RETRIES` | `300` / `3` | Per-chunk timeout + retry |
+| `STRUCTMEM_CHUNK_TIMEOUT_SECONDS` / `STRUCTMEM_CHUNK_RETRIES` | `300` / `3` | Per-chunk timeout + retry. Lỗi 429 được chờ tới hết timeout này |
 | `STRUCTMEM_ENABLE_CACHE` | `true` | File cache extraction results |
 | `STRUCTMEM_CACHE_DIR` | `.cache/agentrag/extract` | Cache dir |
 | `EXTRACTION_PROVIDER` / `EXTRACTION_MODEL` / `EXTRACTION_BASE_URL` / `EXTRACTION_TEMPERATURE` | `ollama` / `llama3.1:8b…` / — / `0.0` | LLM backend cho extraction + synthesis |
@@ -144,7 +144,7 @@ Vision (`config.py`):
   `graph_status="done_partial"` rồi return (không raise).
 - **Scan không mô tả được → `failed`, và `graph_ingest` không ghi đè**: scan không có text,
   chỉ có mô tả ảnh. `graph_ingest` và `vision_extract` chạy cạnh nhau, job nào xong trước
-  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed`.
+  cũng được: `graph_jobs._update_row` bỏ qua dòng `failed`, và dòng mà Retry đã đưa về `pending` / `parsing`.
 - **`_get_structmem_service()` cache global**: `StructMemService` được khởi tạo lần
   đầu rồi reuse trong process worker — provider/model đổi runtime sẽ không có hiệu lực
   cho tới khi restart worker.

@@ -50,7 +50,7 @@ extraction (sync trực tiếp hoặc async qua ARQ). Đây là nơi các tính 
   `generation/summary_service.py`, `generation/mindmap_service.py`. Có shared
   process-wide client; `close_shared_es_client()` được gọi từ FastAPI lifespan shutdown.
 - **`PostgresStore.save_document_and_segments(session, doc_data, chunks, project_id=None, document_id=None)`**
-  → `(doc_id, status)` với `status ∈ {ingested, skipped, deleted}` (và đường `retry`/`failed`
+  → `(doc_id, status)` với `status ∈ {ingested, replaced, skipped, deleted}` (pipeline báo `replaced` là `ingested` + `"replaced": true`; và đường `retry`/`failed`
   do pipeline xử lý). PG là source of truth cho full-text reconstruction + tool API.
   `document_id` = skeleton của upload: chỉ điền vào đúng dòng đó. Dòng không còn → `deleted`,
   không lưu gì.
@@ -190,8 +190,8 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   connection riêng nên tự mất khi process chết. Không gọi `ingest_folder` khi đang giữ lock của một file
   trong thư mục đó: nó sẽ chờ chính mình.
 - **Document có thể bị xoá trong lúc đang ingest.** Code nào ghi vào Elasticsearch cho một
-  document thì sau khi ghi phải gọi `document_service.purge_if_deleted`, hoặc khoá dòng đó trong
-  lúc ghi như `graph/vision_jobs.py`: text ghi sau lệnh xoá sẽ nằm lại trong index mà không
+  document thì khoá dòng đó trong lúc ghi (`document_service.locked_version`), hoặc sau khi ghi phải
+  gọi `document_service.purge_if_deleted`: text ghi sau lệnh xoá sẽ nằm lại trong index mà không
   lệnh xoá nào tới được nữa. Một `select` thường không đủ: lệnh xoá dọn index trước rồi mới
   commit, đến lúc đó dòng vẫn còn; `purge_if_deleted` chờ lệnh xoá đó xong rồi mới trả lời.
 - **ES index KHÔNG tự xoá khi lệch embedding dims.** `_recreate_index_if_dims_changed`

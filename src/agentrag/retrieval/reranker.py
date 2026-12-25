@@ -30,6 +30,27 @@ def _load_cross_encoder(model: str) -> Any:
         return _CROSS_ENCODERS[model]
 
 
+def load_in_background() -> threading.Thread | None:
+    """The API calls this when it starts. The first start downloads about 2 GB: inside a
+    question that takes longer than an answer may."""
+    if not settings.RETRIEVAL_RERANK_ENABLED or settings.RETRIEVAL_RERANK_BACKEND != "local_cross_encoder":
+        return None
+    model = LLMReranker().model
+
+    def load() -> None:
+        logger.info("Loading the reranker %s; the first time it is downloaded (about 2 GB)", model)
+        try:
+            _load_cross_encoder(model)
+            logger.info("Reranker %s is ready", model)
+        except Exception as exc:
+            logger.warning("Reranker %s could not be loaded, the next question tries again: %s", model, exc)
+
+    # Not asyncio.to_thread: the API could not stop before the download is through.
+    thread = threading.Thread(target=load, name="load-reranker", daemon=True)
+    thread.start()
+    return thread
+
+
 #: TEI refuses requests with more texts than --max-client-batch-size (default 32).
 _TEI_BATCH = 32
 

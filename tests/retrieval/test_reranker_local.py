@@ -7,6 +7,7 @@ import pytest
 
 from src.agentrag.config import settings
 from src.agentrag.config_validation import _validate_retrieval_reranker_settings
+from src.agentrag.retrieval import reranker
 from src.agentrag.retrieval.reranker import LLMReranker
 
 
@@ -125,3 +126,65 @@ async def test_the_model_is_loaded_once_per_process(monkeypatch):
         *(LLMReranker().maybe_rerank("q", [dict(c) for c in pool], top_k=2, force=True) for _ in range(4)))
     assert all(ok for _, ok, _ in replies)
     assert loads == ["test/model-loaded-once"]
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    """A model that loads slowly; `hub.broken` makes it fail."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(loads=[], broken=False, go_on=threading.Event())
+
+    class _CrossEncoder:
+        def __init__(self, name, **_kw):
+            state.loads.append(name)
+            state.go_on.wait(5)
+            if state.broken:
+                raise OSError("huggingface.co cannot be reached")
+
+        def predict(self, pairs):
+            return [0.5] * len(pairs)
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=_CrossEncoder))
+    monkeypatch.setattr(reranker, "_CROSS_ENCODERS", {})
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_ENABLED", True)
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_BACKEND", "local_cross_encoder")
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_MODEL", "test/slow")
+    yield state
+    state.go_on.set()
+
+
+PASSAGES = [{"id": "a", "content": "x"}, {"id": "b", "content": "y"}]
+
+
+async def test_the_model_is_loaded_before_the_first_question(hub):
+    """The first question started a download of about 2 GB, and it and those after it ran out
+    of time until the model was there."""
+    import asyncio
+
+    loading = reranker.load_in_background()
+    question = asyncio.create_task(LLMReranker().maybe_rerank("q", [dict(p) for p in PASSAGES], top_k=2))
+    await asyncio.sleep(0.1)
+    hub.go_on.set()
+    assert (await question)[1:] == (True, "ok_local_cross_encoder")
+    loading.join(5)
+    assert hub.loads == ["test/slow"]
+
+
+async def test_after_a_failed_download_the_next_question_tries_again(hub, caplog):
+    hub.broken = True
+    hub.go_on.set()
+    reranker.load_in_background().join(5)
+    assert "huggingface.co cannot be reached" in caplog.text
+    hub.broken = False
+    assert (await LLMReranker().maybe_rerank("q", [dict(p) for p in PASSAGES], top_k=2))[1]
+    assert hub.loads == ["test/slow"] * 2
+
+
+@pytest.mark.parametrize("name, value", [("RETRIEVAL_RERANK_ENABLED", False), ("RETRIEVAL_RERANK_BACKEND", "tei")])
+def test_a_model_that_is_not_used_is_not_loaded(hub, monkeypatch, name, value):
+    monkeypatch.setattr(settings, name, value)
+    assert reranker.load_in_background() is None
+    assert hub.loads == []

@@ -194,10 +194,12 @@ async def test_the_api_looks_for_them_as_long_as_it_runs(monkeypatch):
         monkeypatch.setattr(main, name, _nothing)
     for name in ("validate_settings", "init_langfuse", "init_phoenix", "langfuse_flush"):
         monkeypatch.setattr(main, name, lambda *_a: None)
+    loading = []
+    monkeypatch.setattr(main, "load_in_background", lambda: loading.append("reranker"))
     monkeypatch.setattr(main, "mcp", SimpleNamespace(session_manager=SimpleNamespace(run=AsyncExitStack)))
 
     async with main.lifespan(main.app):
-        assert looked == []
+        assert (looked, loading) == ([], ["reranker"])
         async with asyncio.timeout(10):
             while len(looked) < 3:
                 await asyncio.sleep(0.01)

@@ -30,6 +30,7 @@ from src.agentrag.ingestion.pipeline import ingest_folder
 from src.agentrag.ingestion.upload_jobs import watch_uploads
 from src.agentrag.worker.pool import init_pool, close_pool, get_pool
 from src.agentrag.retrieval.elasticsearch_retriever import ElasticsearchRetriever
+from src.agentrag.retrieval.reranker import load_in_background
 from src.agentrag.agent.factory import get_agent_service
 from src.agentrag.services.llm_gateway import LLMGateway
 from src.agentrag.adapter.db import create_adapter_tables
@@ -55,6 +56,7 @@ async def lifespan(app: FastAPI):
     init_phoenix()
     await init_pool(settings.REDIS_URL or "redis://127.0.0.1:6379/0")
     await create_adapter_tables()
+    load_in_background()
     watching = asyncio.create_task(watch_uploads())
     # A mounted app's lifespan never runs, so FastMCP's session manager has to be
     # started here — without it every /mcp/mcp call failed with

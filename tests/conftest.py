@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import os
 
+# No test downloads a model: huggingface_hub reads this when it is imported.
+os.environ["HF_HUB_OFFLINE"] = "1"
+
 import pytest
 
 from src.agentrag.config import settings

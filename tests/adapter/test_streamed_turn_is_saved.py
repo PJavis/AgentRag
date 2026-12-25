@@ -6,15 +6,17 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from dotenv import dotenv_values
 
 from src.agentrag.adapter.models import ExecuteChatRequest
 from src.agentrag.adapter.routers import chat
 from src.agentrag.agent import followups
 from src.agentrag.chat import turns
-from src.agentrag.config import settings
+from src.agentrag.config import Settings, settings
 from src.agentrag.retrieval.context import current_retrieval_filters
 from src.agentrag.services import container
 
@@ -216,6 +218,20 @@ def router_guess(monkeypatch):
     monkeypatch.setattr(settings, "DOMAIN_FILTER_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_BACKEND", "graph")
     return calls
+
+
+@pytest.mark.parametrize("shipped", [
+    Settings.model_fields["DOMAIN_FILTER_ENABLED"].default,
+    dotenv_values(Path(__file__).parents[2] / ".env.example")["DOMAIN_FILTER_ENABLED"] == "true",
+], ids=["config.py", ".env.example"])
+async def test_no_field_is_guessed_with_the_settings_as_shipped(turn, router_guess, monkeypatch, shipped):
+    """A passage on kidney failure answers "Metformin chống chỉ định khi nào?" as well as one on
+    diabetes. With a guess, those of every other field were left out."""
+    monkeypatch.setattr(settings, "DOMAIN_FILTER_ENABLED", shipped)
+    await turn(_frame("done"))
+    await turn(_frame("done"), domain_filter={"system": "than_kinh"})
+    assert [entry[1] for entry in turn.log if entry[0] == "filters"] == [None, {"systems": ["than_kinh"]}]
+    assert router_guess == []
 
 
 async def test_an_unsure_guess_searches_every_field_it_names(turn, router_guess):

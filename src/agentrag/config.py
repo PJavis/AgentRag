@@ -105,8 +105,11 @@ class Settings(BaseSettings):
     # S5 — domain tagging during ingest (SectionTagger). Adds system_tag /
     # specialty_tag / canonical_terms to every chunk.
     TAGGING_ENABLED: bool = True
-    # S5 — domain filter: DomainRouter guesses the medical field of a question.
-    DOMAIN_FILTER_ENABLED: bool = True
+    # S5 — domain filter: DomainRouter guesses the medical field of a question, and only
+    # passages of that field are searched. Off, because this leaves out passages that belong
+    # to the answer (a question about contraindications got 1 of 4), and all measurements in
+    # scripts/eval were made without it. A field that the reader picks is searched either way.
+    DOMAIN_FILTER_ENABLED: bool = False
     DOMAIN_ROUTER_CONFIDENCE_THRESHOLD: float = 0.7
     DOMAIN_ROUTER_TOP_K: int = 3
     # Unified doc memory index (kind ∈ {"entry","synthesis"}). Was previously

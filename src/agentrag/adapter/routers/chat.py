@@ -420,8 +420,8 @@ async def delete_session(session_id: str):
 
 
 async def _turn_domain_filter(picked: dict | None, question: str) -> dict | None:
-    """The medical field a turn searches in: the one picked in the UI, else the
-    router's guess.
+    """The medical field a turn searches in: the one picked in the UI, else, with
+    DOMAIN_FILTER_ENABLED, the router's guess.
 
     The guess is a hard filter. When the router is unsure it names several
     systems and all of them are searched; taking only the first hid the answer

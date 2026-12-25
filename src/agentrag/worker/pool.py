@@ -6,7 +6,13 @@ from typing import Any
 
 from arq import ArqRedis, create_pool
 from arq.connections import RedisSettings
-from arq.constants import default_queue_name, result_key_prefix
+from arq.constants import (
+    default_queue_name,
+    in_progress_key_prefix,
+    job_key_prefix,
+    result_key_prefix,
+    retry_key_prefix,
+)
 from redis.asyncio import ConnectionPool
 
 from src.agentrag.common.redis_options import REDIS_OPTIONS
@@ -60,6 +66,14 @@ async def enqueue_once(pool: Any, function: str, job_id: str, **kwargs: Any) -> 
 async def is_waiting(pool: Any, job_id: str) -> bool:
     """Queued or running: a job leaves the queue only when it has ended."""
     return await pool.zscore(default_queue_name, job_id) is not None
+
+
+async def drop_dead_job(pool: Any, job_id: str) -> None:
+    """For a caller who knows that nobody runs this job. When Redis was away while it ended, or
+    the worker was killed, it stays marked as running for an hour, and its id cannot be queued."""
+    if await pool.exists(in_progress_key_prefix + job_id):
+        await pool.zrem(default_queue_name, job_id)
+        await pool.delete(job_key_prefix + job_id, in_progress_key_prefix + job_id, retry_key_prefix + job_id)
 
 
 def time_is_up(started: float) -> bool:

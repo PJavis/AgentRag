@@ -26,6 +26,7 @@ from src.agentrag.ingestion.connectors.folder import (
     SOURCE_TYPE_BY_EXT,
     content_cache_key,
 )
+from src.agentrag.ingestion.ingest_lock import ingest_lock
 from src.agentrag.ingestion.upload_jobs import (
     link_to_notebooks,
     lock_notebooks,
@@ -292,9 +293,11 @@ async def _start_ingest(
     notebook_ids: list[str],
     content_hash: str,
     doc_id: str,
+    retry_of: str | None = None,
 ) -> None:
-    """In the worker when one is running, else in this process after the response."""
-    if not await _enqueue_upload_ingest(dest, user_id, notebook_ids, content_hash, doc_id):
+    """In the worker when one is running, else in this process after the response.
+    `retry_of`: the source_id of an upload that failed before."""
+    if not await _enqueue_upload_ingest(dest, user_id, notebook_ids, content_hash, doc_id, retry_of):
         background_tasks.add_task(
             run_upload_ingest, dest, user_id, notebook_ids, content_hash,
             skeleton_id=doc_id, semaphore=_user_upload_semaphore(user_id),
@@ -302,15 +305,21 @@ async def _start_ingest(
 
 
 async def _enqueue_upload_ingest(
-    dest: str, user_id: str, notebook_ids: list[str], content_hash: str, skeleton_id: str
+    dest: str, user_id: str, notebook_ids: list[str], content_hash: str, skeleton_id: str,
+    retry_of: str | None = None,
 ) -> bool:
     """Hand the staged upload to the ARQ worker. False → caller runs it in-process."""
     if not settings.UPLOAD_INGEST_VIA_WORKER:
         return False
     try:
-        from src.agentrag.worker.pool import enqueue_once, get_pool
+        from src.agentrag.worker.pool import drop_dead_job, enqueue_once, get_pool
 
         pool = get_pool()
+        if retry_of:
+            # A refused delete also marks a source as failed that is being read: that job goes on.
+            async with ingest_lock(retry_of, wait=False) as nobody_reads_it:
+                if nobody_reads_it:
+                    await drop_dead_job(pool, upload_job_id(skeleton_id))
         # A queue with no consumer accepts the job and the doc sits "pending"
         # forever. The worker refreshes this key every health_check_interval.
         if not await pool.exists(_WORKER_HEALTH_KEY):
@@ -700,5 +709,6 @@ async def retry_source(source_id: str, background_tasks: BackgroundTasks):
         [],
         doc.content_hash,
         str(doc.id),
+        retry_of=doc.source_id,
     )
     return payload

@@ -6,6 +6,7 @@ marked the source as failed, and the web app offers Retry only for a failed one.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import uuid
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -16,6 +17,7 @@ import pytest
 from sqlalchemy import func, update
 
 import main
+from src.agentrag.adapter.routers import sources
 from src.agentrag.config import settings
 from src.agentrag.database.models import Document, Project
 from src.agentrag.ingestion import pipeline, upload_jobs
@@ -37,8 +39,18 @@ TEXT = "Liều tối đa của metformin khi eGFR 30 đến 45 là 1000 mg mỗi
 def queue(monkeypatch) -> _Queue:
     """The job queue, with a worker that is alive."""
     class _WithWorker(_Queue):
-        async def exists(self, _key):
-            return 1
+        marked: set[str] = set()  # as running
+
+        async def exists(self, key):
+            return "health-check" in key or key.removeprefix("arq:in-progress:") in self.marked
+
+        async def zrem(self, _queue, job_id):
+            self.waiting = [job for job in self.waiting if job[1] != job_id]
+
+        async def delete(self, *keys):
+            self.marked = self.marked - {key.removeprefix("arq:in-progress:") for key in keys}
+            for key in keys:
+                await super().delete(key)
 
     jobs = _WithWorker()
     monkeypatch.setattr(pool, "_pool", jobs)
@@ -91,6 +103,39 @@ async def test_an_upload_nobody_works_on_is_failed_and_can_be_retried(ui, db, qu
         assert (status["status"], "interrupted" in status["message"]) == ("failed", True)
         await ui.post(f"/sources/{source}/retry")
         await queue.run("upload_ingest")
+        assert (await ui.get(f"/sources/{source}/status")).json()["status"] == "completed"
+
+
+@pytest.mark.parametrize("reads_it", ["nobody", "nobody, and no worker is there", "a worker"])
+async def test_retry_does_not_wait_for_a_job_that_nobody_runs(ui, db, queue, monkeypatch, reads_it):  # noqa: F811
+    """Redis was away when the job had failed. It stayed marked as running for an hour, and its
+    file was gone: Retry said "processing" for that time, and then the source failed again."""
+    monkeypatch.setattr(settings, "UPLOAD_INGEST_VIA_WORKER", True)
+    async with ui, AsyncExitStack() as stack:
+        sent = await ui.post("/sources", files={"file": ("a.md", f"{TEXT} {uuid.uuid4()}".encode())}, data={"type": "upload"})
+        source = sent.json()["id"]
+        [old] = queue.waiting
+        queue.marked = {old[1]}
+        async with db() as s:
+            (await s.get(Document, uuid.UUID(source))).graph_status = "failed"
+            await s.commit()
+        if reads_it == "a worker":  # a refused delete marks the source as failed while it is read
+            await stack.enter_async_context(ingest_lock(f"{source}/a.md"))
+        else:
+            for copy in Path(settings.UPLOAD_STAGING_DIR).iterdir():
+                shutil.rmtree(copy)
+        if reads_it == "nobody, and no worker is there":
+            monkeypatch.setattr(sources, "_WORKER_HEALTH_KEY", "none")
+
+        await ui.post(f"/sources/{source}/retry")
+
+        if reads_it == "a worker":
+            assert (queue.waiting, queue.marked) == ([old], {old[1]})
+            return
+        assert queue.marked == set()
+        if reads_it == "nobody":
+            await queue.run("upload_ingest")
+        assert queue.names() == ["graph_ingest"]
         assert (await ui.get(f"/sources/{source}/status")).json()["status"] == "completed"
 
 

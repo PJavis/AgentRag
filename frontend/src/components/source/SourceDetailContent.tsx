@@ -162,6 +162,27 @@ export function SourceDetailContent({
     }
   }, [fetchInsights, fetchSource, fetchTransformations, sourceId])
 
+  // While the document is being read: again three seconds after every answer.
+  useEffect(() => {
+    if (source?.status !== 'processing') return
+    let left = false
+    const timer = setTimeout(async () => {
+      try {
+        const data = await sourcesApi.get(sourceId)
+        // Not the new list of notebooks: it would undo the ticks that are not saved yet.
+        if (!left) setSource({ ...data, notebooks: source.notebooks })
+      } catch (err) {
+        if (left) return
+        if (isAxiosError(err) && err.response?.status === 404) setSource(null)
+        else setSource({ ...source })
+      }
+    }, 3000)
+    return () => {
+      left = true
+      clearTimeout(timer)
+    }
+  }, [source, sourceId])
+
   const createInsight = async () => {
     if (!selectedTransformation) {
       toast.error(t('sources.selectTransformation'))
@@ -246,8 +267,10 @@ export function SourceDetailContent({
   const handleOpenOriginal = async () => {
     if (!source?.asset?.file_path) return
     try {
-      const response = await sourcesApi.downloadFile(source.id)
-      const blobUrl = window.URL.createObjectURL(response.data)
+      const { data } = await sourcesApi.downloadFile(source.id)
+      // The browser drops the charset of a download and would guess it in the new tab.
+      const file = data.type.startsWith('text/') ? new Blob([data], { type: `${data.type};charset=utf-8` }) : data
+      const blobUrl = window.URL.createObjectURL(file)
       // With noopener this returns null whether or not the tab opened.
       window.open(blobUrl, '_blank', 'noopener,noreferrer')
       // Revoke after a delay so the new tab has time to load.
@@ -452,6 +475,18 @@ export function SourceDetailContent({
           </div>
         </div>
       </div>
+
+      {source.status === 'processing' && (
+        <p role="status" className="mx-2 mb-4 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
+          <LoadingSpinner size="sm" />
+          {t('sources.processingSource')}
+        </p>
+      )}
+      {source.status === 'failed' && (
+        <p role="alert" className="mx-2 mb-4 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive wrap-anywhere">
+          {t('sources.statusFailed')}{source.message && `: ${source.message}`}
+        </p>
+      )}
 
       {/* Tabs Content */}
       <div className="flex-1 overflow-y-auto px-2">

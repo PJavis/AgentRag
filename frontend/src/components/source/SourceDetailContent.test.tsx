@@ -1,27 +1,29 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AxiosError } from 'axios'
 import { toast } from 'sonner'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SourceDetailContent } from './SourceDetailContent'
 
 const t = vi.hoisted(() => (key: string) => key)
 const api = vi.hoisted(() => ({ delete: vi.fn(), update: vi.fn(), createInsight: vi.fn(), deleteInsight: vi.fn() }))
+const stored = vi.hoisted(() => vi.fn())
+const file = vi.hoisted(() => ({ type: 'application/pdf' }))
 const insight = vi.hoisted(() => ({ id: 'i', insight_type: 'Ý chính', content: '' }))
 vi.mock('@/lib/hooks/use-translation', () => ({ useTranslation: () => ({ t, language: 'en-US' }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('@/lib/api/sources', () => ({
   sourcesApi: {
     ...api,
-    get: async () => ({ id: 's', title: 'Phác đồ', asset: { file_path: '/data/a.pdf' }, full_text: '', created: '2025-01-01', updated: '2025-01-01' }),
-    downloadFile: async () => ({ data: new Blob(['%PDF'], { type: 'application/pdf' }) }),
+    get: async () => ({ id: 's', title: 'Phác đồ', asset: { file_path: '/data/a.pdf' }, full_text: '', created: '2025-01-01', updated: '2025-01-01', ...stored() }),
+    downloadFile: async () => ({ data: new Blob(['Liều'], { type: file.type }) }),
   },
 }))
 vi.mock('@/lib/api/insights', () => ({ insightsApi: {
   create: api.createInsight, delete: api.deleteInsight, get: async () => insight, listForSource: async () => [insight],
 } }))
 vi.mock('@/lib/api/transformations', () => ({ transformationsApi: { list: async () => [{ id: 'k', title: 'Ý chính' }] } }))
-vi.mock('./NotebookAssociations', () => ({ NotebookAssociations: () => null }))
+vi.mock('@/lib/hooks/use-notebooks', () => ({ useNotebooks: () => ({ data: [{ id: 'n', name: 'Tim mạch' }] }) }))
 vi.mock('./RawFileViewer', () => ({ RawFileViewer: () => null, isInlineRawSupported: () => false }))
 
 const refusal = (status: number, detail: string) => new AxiosError(`Request failed with status code ${status}`,
@@ -31,15 +33,17 @@ beforeEach(() => {
   vi.mocked(toast.error).mockClear()
   Object.values(api).forEach(route => route.mockReset().mockResolvedValue(undefined))
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  stored.mockReset()
 })
+afterEach(() => { vi.useRealTimers() })
 
 /** The page, and whether the list of all documents is asked for again. */
 function show() {
   const queryClient = new QueryClient(), list = ['sources', 'all', 'updated', 'desc'], onClose = vi.fn()
   queryClient.setQueryData(list, {})
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}><SourceDetailContent sourceId="s" onClose={onClose} /></QueryClientProvider>)
-  return { onClose, listIsOld: () => queryClient.getQueryState(list)!.isInvalidated }
+  return { unmount, onClose, listIsOld: () => queryClient.getQueryState(list)!.isInvalidated }
 }
 
 async function remove() {
@@ -68,13 +72,19 @@ async function createInsight() {
   fireEvent.click(screen.getByRole('button', { name: 'common.create' }))
 }
 
-it('opens the original without a complaint: with noopener the browser never returns the window', async () => {
-  URL.createObjectURL = () => 'blob:x'
+// The browser drops the charset from the type of a download, and then guessed another one.
+it.each([
+  ['application/pdf', 'application/pdf'], ['text/markdown', 'text/markdown;charset=utf-8'],
+])('opens the original without a complaint: with noopener the browser never returns the window (%s)', async (type, opened) => {
+  file.type = type
+  const blobs: Blob[] = []
+  URL.createObjectURL = (blob) => { blobs.push(blob as Blob); return 'blob:x' }
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
   show()
   fireEvent.click(await screen.findByRole('button', { name: 'sources.openOriginal' }))
   await vi.waitFor(() => expect(open).toHaveBeenCalledWith('blob:x', '_blank', 'noopener,noreferrer'))
   expect(toast.error).not.toHaveBeenCalled()
+  expect([blobs[0].type, blobs[0].size]).toEqual([opened, 6])
   open.mockRestore()
 })
 
@@ -125,4 +135,55 @@ it('has the lists loaded again after an insight is deleted', async () => {
   fireEvent.click(await screen.findByText('common.delete'))
   await waitFor(() => expect(listIsOld()).toBe(true))
   expect(api.deleteInsight).toHaveBeenCalledWith('i')
+})
+
+const seconds = (n: number) => act(() => vi.advanceTimersByTimeAsync(n * 1000))
+
+// Without a word a question about it was answered with "no information on this".
+it('says that a document is still being read, and follows it until it can be asked', async () => {
+  vi.useFakeTimers()
+  stored.mockImplementation(() => ({ status: 'processing', embedded: false, notebooks: [] }))
+  show()
+  await seconds(0)
+  expect(screen.getByText('sources.processingSource')).toBeInTheDocument()
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources.details' }), { button: 0 })
+  fireEvent.click(screen.getByRole('checkbox')) // a notebook, not saved yet
+
+  await seconds(4)
+  stored.mockImplementation(() => { throw new Error('offline') })
+  await seconds(4)
+  expect(screen.getByText('sources.notEmbedded')).toBeInTheDocument()
+  stored.mockReset().mockReturnValue({ status: 'completed', embedded: true, notebooks: [] })
+  await seconds(4)
+  expect(screen.queryByText('sources.processingSource')).toBeNull()
+  expect(screen.getByText('sources.embedded')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox')).toBeChecked()
+
+  const asked = stored.mock.calls.length
+  await seconds(60)
+  expect(stored).toHaveBeenCalledTimes(asked)
+})
+
+it('says why a document could not be read, and does not ask for it again', async () => {
+  vi.useFakeTimers()
+  stored.mockReturnValue({ status: 'failed', message: 'No readable text was found' })
+  show()
+  await seconds(60)
+  expect(screen.getByRole('alert')).toHaveTextContent('sources.statusFailed: No readable text was found')
+  expect(stored).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['the page is left', (unmount: () => void) => unmount()],
+  ['somebody has deleted the document', () => stored.mockImplementation(() => { throw refusal(404, 'Source not found') })],
+])('does not ask for it any more when %s', async (_, end) => {
+  vi.useFakeTimers()
+  stored.mockReturnValue({ status: 'processing' })
+  const { unmount } = show()
+  await seconds(0)
+  end(unmount)
+  await seconds(4)
+  const asked = stored.mock.calls.length
+  await seconds(60)
+  expect(stored).toHaveBeenCalledTimes(asked)
 })

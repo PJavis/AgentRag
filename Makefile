@@ -117,28 +117,29 @@ frontend-install:
 # ── Infra ─────────────────────────────────────────────────────────────────────
 
 # tei-rerank needs an NVIDIA GPU, so it starts only when .env uses it.
-INFRA = postgres elasticsearch valkey $(if $(shell grep -s '^RETRIEVAL_RERANK_BACKEND=tei' .env),tei-rerank)
+TEI_RERANK = $(if $(shell grep -s '^RETRIEVAL_RERANK_BACKEND=tei' .env),--profile tei-rerank)
+INFRA = postgres elasticsearch valkey $(if $(TEI_RERANK),tei-rerank)
 .PHONY: docker-up
 docker-up:
 	docker compose up -d --wait $(INFRA)
 
 .PHONY: docker-down
 docker-down:
-	docker compose down
+	docker compose --profile tei-rerank down
 
 # Bring up the full app stack (api + worker + frontend) inside docker
 .PHONY: docker-up-app
 docker-up-app:
-	docker compose --profile app up -d --build
+	docker compose --profile app $(TEI_RERANK) up -d --build
 
 # Bring up the edge layer (nginx) — front of api+frontend, listens on :80
 .PHONY: docker-up-edge
 docker-up-edge:
-	docker compose --profile app --profile edge up -d --build
+	docker compose --profile app --profile edge $(TEI_RERANK) up -d --build
 
 .PHONY: docker-down-app
 docker-down-app:
-	docker compose --profile app --profile edge down
+	docker compose --profile app --profile edge --profile tei-rerank down
 
 # Deploy from prebuilt DockerHub images — pull-only, never builds on the box.
 # Uses docker-compose.deploy.yml (pull_policy: always) so a clean box runs the
@@ -147,8 +148,8 @@ docker-down-app:
 DEPLOY_COMPOSE = -f docker-compose.yml -f docker-compose.deploy.yml
 .PHONY: docker-deploy
 docker-deploy:
-	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge pull
-	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge up -d --wait
+	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge $(TEI_RERANK) pull
+	docker compose $(DEPLOY_COMPOSE) --profile app --profile edge $(TEI_RERANK) up -d --wait
 
 # Bring up Ollama container, then pull every model your .env references.
 # Provider/model pairs scanned: EMBEDDING, EXTRACTION, AGENT, RETRIEVAL_RERANK, VISION.
@@ -218,7 +219,7 @@ api:
 
 .PHONY: api-prod
 api-prod:
-	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app --keep-alive 75
+	uv run gunicorn -k uvicorn.workers.UvicornWorker -w $(UVICORN_WORKERS) -b 0.0.0.0:$(API_PORT) main:app --timeout 600 --keep-alive 75
 
 .PHONY: frontend
 frontend:

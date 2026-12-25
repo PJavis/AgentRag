@@ -99,7 +99,9 @@ services:
   # instead of once per gunicorn worker: ~45s → ~0.3s for a 60-chunk pool.
   # max-client-batch-size: TEI's default 32 rejects the 50+ chunk rerank pool.
   # .env (host runs): RETRIEVAL_RERANK_TEI_URL=http://127.0.0.1:8081
+  # Needs an NVIDIA GPU, so it has a profile of its own. The make targets add it when .env uses it.
   tei-rerank:
+    profiles: ["tei-rerank"]
     image: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cuda-1.9}
     container_name: agentrag-tei-rerank
     restart: unless-stopped
@@ -198,6 +200,8 @@ services:
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       # Self-hosted Langfuse is on the compose network (observability profile).
       LANGFUSE_HOST: http://langfuse:3000
+      # Models from the hub (the reranker, about 2 GB) stay in the volume when the container is replaced.
+      HF_HOME: /app/.cache/huggingface
       # Whose X-Forwarded-For uvicorn believes: nginx and the frontend, on the
       # compose network. Each of them adds the address that asked it at the end, and
       # uvicorn takes the last one that is not listed here. The rate limit for
@@ -254,6 +258,7 @@ services:
       OLLAMA_BASE_URL: http://host.docker.internal:11434/v1/
       RETRIEVAL_RERANK_TEI_URL: http://host.docker.internal:8081
       LANGFUSE_HOST: http://langfuse:3000
+      HF_HOME: /app/.cache/huggingface
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

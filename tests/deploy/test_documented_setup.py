@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import tiktoken
 import yaml
 from dotenv import dotenv_values
 
@@ -154,3 +155,56 @@ def test_a_tracing_server_is_looked_for_where_compose_publishes_it(service, sett
     assert all(outside.startswith("127.0.0.1:") for outside in published.values())
     for address in (Settings.model_fields[setting].default, EXAMPLE[setting]):
         assert re.match(r"http://localhost:(\d+)", address).group(1) == published[str(port)].split(":")[-1]
+
+
+def _compose(name: str = "docker-compose.yml") -> dict:
+    return yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["services"]
+
+
+def test_the_documented_profiles_need_no_graphics_card():
+    """tei-rerank had no profile, so `docker compose --profile app up -d` started it as well. On a
+    machine without an NVIDIA card that ends the command, and the app stays down."""
+    needs_a_card = {name: service.get("profiles", []) for name, service in _compose().items()
+                    if service.get("deploy", {}).get("resources", {}).get("reservations", {}).get("devices")}
+    assert "tei-rerank" in needs_a_card
+    assert [n for n, profiles in needs_a_card.items() if not profiles or {"app", "edge", "observability"} & set(profiles)] == []
+
+
+@pytest.mark.parametrize("target", ["docker-up", "docker-up-app", "docker-up-edge", "docker-deploy"])
+@pytest.mark.parametrize("backend, started", [("tei", True), ("local_cross_encoder", False)])
+def test_make_starts_the_reranker_on_the_card_only_when_env_uses_it(target, backend, started, tmp_path):
+    shutil.copy(ROOT / "Makefile", tmp_path)
+    (tmp_path / ".env").write_text(f"RETRIEVAL_RERANK_BACKEND={backend}\n", encoding="utf-8")
+    run = subprocess.run(["make", "-n", target], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert ("tei-rerank" in run.stdout) is started
+
+
+def test_models_from_the_hub_outlive_the_container():
+    """The reranker (about 2 GB) was downloaded into the container, so after each update the
+    first questions waited for it again, until they ran out of time."""
+    for name in ("api", "worker"):
+        service = _compose()[name]
+        volumes = [v.split(":")[1] for v in service["volumes"]]
+        assert any(service["environment"]["HF_HOME"].startswith(folder + "/") for folder in volumes), name
+
+
+def test_the_image_brings_the_file_that_counts_tokens():
+    """tiktoken downloads it at the first upload, which fails where the network does not reach
+    that host. In a folder that a volume covers, an image would not bring it."""
+    image = (ROOT / "Dockerfile").read_text(encoding="utf-8").split(" AS runtime\n")[1]
+    folder = re.search(r"TIKTOKEN_CACHE_DIR=(\S+)", image).group(1)
+    loaded = re.search(r"tiktoken\.get_encoding\('(\w+)'\)", image)
+    assert image.index(folder) < loaded.start()
+    for model in (Settings.model_fields["CHUNK_TOKENIZER_MODEL"].default, EXAMPLE["CHUNK_TOKENIZER_MODEL"]):
+        assert loaded.group(1) == tiktoken.encoding_name_for_model(model)
+    volumes = [v.split(":")[1] for name in ("api", "worker") for v in _compose()[name]["volumes"]]
+    assert not any(folder.startswith(v) for v in volumes)
+
+
+def test_the_server_without_docker_waits_as_long_as_the_image():
+    """gunicorn kills a process that is busy for 30 seconds, for example with a scanned document."""
+    servers = [line for name in ("Dockerfile", "Makefile") for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
+               if "gunicorn -k" in line]
+    assert len(servers) == 2
+    assert {re.search(r"--timeout (\d+)", line)[1] if "--timeout" in line else "30" for line in servers} == {"600"}

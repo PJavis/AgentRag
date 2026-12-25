@@ -46,6 +46,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 # venv first (stable ~8GB layer), source after (small, changes often)
 COPY --from=builder /app/.venv /app/.venv
+# The file that counts tokens (CHUNK_TOKENIZER_MODEL). tiktoken would download it at the first
+# upload, and fail where the network does not reach that host. Not under /app/.cache: a volume hides it.
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 COPY . .
 
 # --- Build provenance -------------------------------------------------------

@@ -45,6 +45,7 @@ from src.agentrag.chat.turns import (
     save_question,
     save_streamed_turn,
 )
+from src.agentrag.common.corpus_version import get_corpus_version
 from src.agentrag.common.streaming import stream_response
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -1103,8 +1104,12 @@ _DIRECT_RAG_CACHE: TTLCache[str, tuple] = TTLCache(maxsize=512, ttl=300)
 
 def _direct_rag_cache_key(
     question: str, history: list[dict], model: str | None = None, verbosity: str | None = None
-) -> str:
-    h = hashlib.sha256()
+) -> str | None:
+    """None: not to be kept, because nobody could tell when it is out of date."""
+    version = get_corpus_version()
+    if version is None:
+        return None
+    h = hashlib.sha256(f"{version}|".encode("utf-8"))
     h.update((question or "").strip().lower().encode("utf-8"))
     h.update(b"|")
     from src.agentrag.retrieval.context import get_document_scope
@@ -1128,13 +1133,13 @@ async def _direct_rag(
 ) -> tuple[str, list[dict], list[str], list[dict]]:
     """Answer from the turn's document scope: (answer, citations, highlights, tool_trace).
 
-    Cached for identical questions and bounded by AGENT_TOTAL_TIMEOUT_S, like
-    notebook chat. Raises with a message for the user when there is no answer;
+    Cached for identical questions until a document changes, and bounded by
+    AGENT_TOTAL_TIMEOUT_S, like notebook chat. Raises with a message for the user when there is no answer;
     a failure is never cached."""
     from src.agentrag.agent.service import BUSY_MESSAGE
 
     cache_key = _direct_rag_cache_key(question, history, model, verbosity)
-    cached = _DIRECT_RAG_CACHE.get(cache_key)
+    cached = _DIRECT_RAG_CACHE.get(cache_key) if cache_key else None
     if cached is not None:
         return cached
     try:
@@ -1144,7 +1149,8 @@ async def _direct_rag(
         raise TimeoutError(BUSY_MESSAGE) from None
     if not payload[0].strip():
         raise RuntimeError(NO_ANSWER_MESSAGE)
-    _DIRECT_RAG_CACHE[cache_key] = payload
+    if cache_key:
+        _DIRECT_RAG_CACHE[cache_key] = payload
     return payload
 
 

@@ -27,7 +27,8 @@ UNKNOWN = "11111111-1111-4111-8111-111111111111"
 @pytest.fixture
 def ask(monkeypatch):
     """ask(score) with one passage of that rerank score; ask(None) finds nothing.
-    `ask.replies` is what the model returns, `ask.calls` what it was sent."""
+    `ask.replies` is what the model returns, `ask.calls` what it was sent, and
+    `ask.version` that of the documents."""
     chat._DIRECT_RAG_CACHE.clear()
     monkeypatch.setattr(settings, "ANSWER_ABSTAIN_ON_THIN_CONTEXT", True)
     hits: list[dict] = []
@@ -52,7 +53,8 @@ def ask(monkeypatch):
         answer, citations, _highlights, _trace = await chat._direct_rag(QUESTION, [], model, **kw)
         return answer, citations
 
-    ask_.calls, ask_.searches, ask_.replies, ask_.delay = [], [], [], 0
+    ask_.calls, ask_.searches, ask_.replies, ask_.delay, ask_.version = [], [], [], 0, "1"
+    monkeypatch.setattr(chat, "get_corpus_version", lambda: ask_.version)
     yield ask_
     chat._DIRECT_RAG_CACHE.clear()
 
@@ -105,6 +107,23 @@ async def test_the_picked_length_decides_how_much_is_read_and_written(ask):
     assert (await ask(0.9, verbosity="detailed"))[0] == "dài"  # not the cached short one
     assert [s["top_k"] for s in ask.searches] == [12, 30]
     assert ["DETAILED request" in c["system_prompt"] for c in ask.calls] == [False, True]
+
+
+async def test_an_answer_is_kept_until_the_documents_change(ask):
+    """Asked while the document was being ingested, "no information" was the answer for the
+    next five minutes, after it was ready too."""
+    ask.replies = ["1000 mg [1].", "2000 mg [1]."]
+    assert "không có thông tin" in (await ask(None))[0]
+    ask.version = "2"  # an ingest is done
+    assert (await ask(0.9))[0] == "1000 mg [1]."
+    assert (await ask(0.9))[0] == "1000 mg [1]."
+    assert len(ask.calls) == 1
+
+
+async def test_nothing_is_kept_when_nobody_knows_whether_the_documents_changed(ask):
+    ask.version = None  # Valkey is away
+    ask.replies = ["1000 mg [1].", "2000 mg [1]."]
+    assert [(await ask(0.9))[0], (await ask(0.9))[0]] == ["1000 mg [1].", "2000 mg [1]."]
 
 
 @pytest.fixture

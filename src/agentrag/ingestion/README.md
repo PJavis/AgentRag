@@ -205,6 +205,9 @@ Tất cả mặc định **OFF** trừ khi ghi chú khác — flag-gated, không
   ngược lại), vì một slide hay mục ngắn như "Chống chỉ định: eGFR < 30" cũng phải tìm được. Riêng PDF vẫn
   drop: text của nó không có heading, và corpus của `docs/eval` đã được cắt như vậy. Chỉ áp cho
   `chunks_search`, không áp `chunks_graph`.
-- **File bảng:** header là dòng đầu có hơn một ô, dòng phía trên (tiêu đề, ghi chú) đứng thành text. CSV
-  được đọc với dấu `;`, tab hoặc `,`, tuỳ dấu nào cho nhiều dòng cùng số cột nhất: Excel tiếng Việt ghi `;`
-  vì dấu phẩy là dấu thập phân. `.txt`, `.md`, `.csv` phải là UTF-8 hoặc UTF-16; bảng mã cũ bị từ chối.
+- **File bảng:** header là dòng đầu có hơn một ô, dòng phía trên (tiêu đề, ghi chú) đứng thành text. Riêng
+  bảng hai cột mà ô góc trống: text đó có tên cột duy nhất, nên đi kèm cả các phần sau của bảng, chừng nào
+  mỗi dòng còn là một tên với một con số cùng kiểu. Sau một dòng khác có thể đã là bảng khác. CSV được đọc
+  với dấu `;`, tab hoặc `,`, tuỳ dấu nào cho nhiều dòng cùng số cột nhất, không kể phần trong ngoặc kép:
+  Excel tiếng Việt ghi `;` vì dấu phẩy là dấu thập phân. `.txt`, `.md`, `.csv` phải là UTF-8 hoặc UTF-16;
+  bảng mã cũ bị từ chối.

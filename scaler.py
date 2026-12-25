@@ -5,7 +5,7 @@ Polls the ARQ Redis queue depth and spawns/kills worker processes to match
 demand.  One scaler process manages N worker processes; workers are ordinary
 `arq` CLI processes that can be inspected with standard ARQ tooling.
 
-Configuration via environment variables (all optional):
+Configuration in the environment or in .env (all optional):
   SCALER_MIN_WORKERS      Minimum live workers          (default: 1)
   SCALER_MAX_WORKERS      Maximum live workers          (default: 4)
   SCALER_SCALE_UP_AT      Queue depth per extra worker  (default: 5)
@@ -28,6 +28,9 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+from dotenv import dotenv_values
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,11 +40,12 @@ logging.basicConfig(
 logger = logging.getLogger("scaler")
 
 # ── Config ────────────────────────────────────────────────────────────────────
-MIN_WORKERS      = int(os.getenv("SCALER_MIN_WORKERS", "1"))
-MAX_WORKERS      = int(os.getenv("SCALER_MAX_WORKERS", "4"))
-SCALE_UP_AT      = int(os.getenv("SCALER_SCALE_UP_AT", "5"))
-POLL_SECONDS     = float(os.getenv("SCALER_POLL_SECONDS", "5"))
-COOLDOWN_SECONDS = float(os.getenv("SCALER_COOLDOWN_SECONDS", "30"))
+_given = {**dotenv_values(Path(__file__).with_name(".env")), **os.environ}
+MIN_WORKERS      = int(_given.get("SCALER_MIN_WORKERS") or 1)
+MAX_WORKERS      = int(_given.get("SCALER_MAX_WORKERS") or 4)
+SCALE_UP_AT      = int(_given.get("SCALER_SCALE_UP_AT") or 5)
+POLL_SECONDS     = float(_given.get("SCALER_POLL_SECONDS") or 5)
+COOLDOWN_SECONDS = float(_given.get("SCALER_COOLDOWN_SECONDS") or 30)
 
 ARQ_QUEUE_KEY = "arq:queue"  # ARQ default sorted-set key in Redis
 
@@ -53,15 +57,16 @@ WORKER_CMD = [
 
 # ── Queue depth ───────────────────────────────────────────────────────────────
 
-async def get_queue_depth(redis_url: str) -> int:
-    """Return number of pending (not yet started) jobs in the ARQ queue."""
+async def get_queue_depth(redis_url: str) -> int | None:
+    """Number of jobs that wait or run (ARQ removes a job when it is done), None when Redis
+    does not answer."""
     import redis.asyncio as aioredis  # already installed via arq dependency
     client = aioredis.from_url(redis_url, decode_responses=False)
     try:
         return int(await client.zcard(ARQ_QUEUE_KEY))
     except Exception as exc:
         logger.warning("Redis read failed: %s", exc)
-        return 0
+        return None
     finally:
         await client.aclose()
 
@@ -116,7 +121,8 @@ class WorkerPool:
             time.sleep(0.1)  # stagger startups
 
     def adjust(self, depth: int) -> None:
-        """Scale workers up or down by one step based on queue depth."""
+        """Scale workers up or down by one step based on queue depth. Down only when no job
+        is left: nobody can tell from here which worker is in the middle of one."""
         self._reap()
 
         # desired = MIN + one extra worker per SCALE_UP_AT jobs
@@ -132,7 +138,7 @@ class WorkerPool:
                 depth, current, current + 1,
             )
             self._spawn()
-        elif current > desired and current > MIN_WORKERS:
+        elif depth == 0 and current > MIN_WORKERS:
             logger.info(
                 "Queue depth %d → scale down %d→%d workers",
                 depth, current, current - 1,
@@ -200,6 +206,9 @@ async def run(redis_url: str) -> None:
             break
 
         depth = await get_queue_depth(redis_url)
+        if depth is None:
+            pool.ensure_minimum()
+            continue
         logger.debug("Queue depth=%d  workers=%d", depth, pool.count)
         pool.adjust(depth)
 

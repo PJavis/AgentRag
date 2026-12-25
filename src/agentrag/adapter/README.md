@@ -32,7 +32,7 @@ maps each request onto AgentRag's `AgentService`, retrieval, ingestion, and
 | `routers/search.py` | `/search` (hybrid/sparse retrieval) + `/search/ask[/simple]` (agent answer, SSE). |
 | `routers/insights.py` | Per-source LLM insights — `run_transformation()` over a source's full text, stored in `adapter_source_insights`; save-as-note. |
 | `routers/transformations.py` | User-defined transformation prompts CRUD + execute (seeds defaults). |
-| `routers/models.py` | The models in use, from settings: `/models` for the chat's picker and the settings page, `/models/defaults`. Read only; models are chosen in `.env`. |
+| `routers/models.py` | The models in use, from settings: `/models` for the chat's picker (only what has a key) and the settings page, `/models/defaults`. Read only; models are chosen in `.env`. |
 | `routers/activity.py` | S6 usage feed — SQL aggregation over the `event_log` table: personal (`/activity/*`) + admin-global (`/admin/activity/*`) summaries, heatmap, per-user breakdown. |
 | `routers/ontology.py` | Static taxonomy lookups (`/ontology/systems`, `/ontology/specialties`) for the S5 domain-filter dropdowns. |
 | `routers/config.py` | `/config`, `/health`, `/metrics/cost*` (LLM cost ledger; with logins on, only an admin can reset it). |
@@ -77,11 +77,11 @@ Inbound the adapter calls into:
    by its number (`lec10`, `chương 3`, `file 2`) reads only that one.
 3. Append the user message, with the `source_ids` picked for it: `/regenerate`
    uses them again unless its request brings its own.
-4. Auto domain routing: if `DOMAIN_FILTER_ENABLED` and the UI sent no
+4. Auto domain routing: if `DOMAIN_FILTER_ENABLED` (off by default) and the UI sent no
    `domain_filter`, call `container.domain_router.classify()` and forward the
    pick to retrieval via `domain_filter`.
-5. Verbosity intent: `_is_verbose_followup()` / `_is_summary_request()` can force
-   the agent's DETAILED path; whole-doc summaries route to
+5. `_is_verbose_followup()` can force the agent's DETAILED path. `_is_summary_request()`,
+   true when nothing besides the document is named, routes to
    `SummaryService.iter_sections()` (map-reduce over every page, streamed live).
    When not one section comes out of it, the agent answers.
 6. Scope isolation: `retrieval.context.set_document_scope(...)` restricts
@@ -92,14 +92,15 @@ Inbound the adapter calls into:
    `citations`, `tool_trace`, `timings_ms`, `reasoning_path`, etc.; generate +
    persist `follow_ups`; emit a `chat_turn` activity event. A streamed answer that
    breaks off, or whose reader leaves, is kept as far as it got with
-   `reasoning_path: "interrupted"` and without `follow_ups`.
+   `reasoning_path: "interrupted"` and without `follow_ups`. A turn that fails stores no
+   answer; without streaming it is a 503.
 
 **Source-isolated chat** (`POST /on/api/sources/{id}/chat/sessions/{sid}/messages`):
 Bypasses the agent and uses `_direct_rag()` — `ElasticsearchRetriever.search()`
 (mode `hybrid_kg` when `STRUCTMEM_ENABLED` else `hybrid`) restricted to the
 source by its document id, numbered `[n]` context
 blocks, then a single `LLMGateway.json_response` returning `{answer, highlights}`.
-Streamed word-by-word over NDJSON; results cached 5 min in a `TTLCache`. Strict
+Streamed word-by-word over NDJSON; results cached 5 min in a `TTLCache`, until a document changes. Strict
 per-document isolation is the whole point of this path.
 
 **Upload** (`POST /on/api/sources`): returns a skeleton `Document`
@@ -195,6 +196,6 @@ the orchestrator described:
   migration (see `migrations/versions/d7e2a4b9c1f0_add_adapter_tables.py` for the
   core tables and `migrations/versions/2026062501_add_adapter_chat_feedback.py` for
   `adapter_chat_feedback`).
-- **`_direct_rag` 5-minute cache** keys on `(question, document_title, last-2
-  turns)` — UI re-fetches return the cached answer; a content change in the
-  source won't reflect until the TTL expires.
+- **`_direct_rag` 5-minute cache** keys on the corpus version, question, document ids,
+  model, length and last two messages. An ingest or a delete ends it; nothing is
+  cached while Valkey cannot tell the version.

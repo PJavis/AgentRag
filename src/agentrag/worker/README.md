@@ -89,9 +89,10 @@ adapter POST /sources ─ "upload_ingest"              ingestion.upload_jobs
   → mark `consolidated=true`.
 - **`chat_memory`** — enqueue qua `chat.turns.record_turn_memory` sau mỗi chat turn (root `/chat`,
   `/chat/stream` và adapter notebook/source chat của UI) khi `CHAT_STRUCTMEM_ENABLED=true`;
-  bỏ qua turn lỗi/rỗng. → `chat.structmem.ChatMemoryService.process_turn()` (2 parallel
+  bỏ qua turn lỗi/rỗng. `turn_id` là id của câu trả lời đã lưu: câu đó bị xoá hay thay thì job không ghi
+  gì, hoặc gỡ những gì vừa ghi. → `chat.structmem.ChatMemoryService.process_turn()` (2 parallel
   LLM calls: factual + relational → embed → index). Hàm này tự gọi `count_unconsolidated()` và,
-  nếu `>= CHAT_MEMORY_CONSOLIDATION_THRESHOLD`, gọi `svc.consolidate(conversation_id)` **in-line**
+  nếu `>= CHAT_MEMORY_CONSOLIDATION_THRESHOLD`, gọi `svc.consolidate(conversation_id, turn_id)` **in-line**
   (không qua một ARQ job riêng).
 
 ## Config

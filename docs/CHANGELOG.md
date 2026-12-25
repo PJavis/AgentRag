@@ -37,7 +37,8 @@ it, run the `python` ones in the project folder with `uv run` in front.
      higher number, at most 300 behind nginx.
 3. When no document is being processed: `docker compose --profile app up -d --build`, or
    `make docker-deploy` for the published images. The web app and the worker need their new image
-   as much as the API. The API container brings the database up to date before it starts. If it
+   as much as the API, and the worker at the same time as the API: they agree on
+   how a chat is remembered. The API container brings the database up to date before it starts. If it
    stops instead, `docker compose logs api` says why: a database that the API once created by
    itself needs one `alembic stamp`, see `docs/DEPLOY-RUNBOOK.md`, section 3. Afterwards run the
    command once more: worker and web app were not started.
@@ -104,6 +105,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
 **For scripts that call the API**
 - A blank question is a 422. So are `limit` and `top_k` outside 1 to 500; the activity feed used to
   cut to 200 silently, and `limit: 0` gave 10 passages.
+- A question without an answer (model away, unreadable reply, time is up) is a 503 with the reason:
+  `/on/api/chat/execute`, `/on/api/search/ask/simple` and `/chat`. It was a 200 with the failure as the
+  answer, or a 500.
 - Unknown notebooks, sources and documents are a 404, also for an upload into a notebook, for a link
   to one, and for the chat about one document. Before: a 500, or a 200 with an empty list.
 - `POST /ingest/folder` reads on after a file that fails. It answers 200 with `status` success,
@@ -153,6 +157,25 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - The activity page says how many passages an upload has; it was always 0.
 
 **What answers got wrong before**
+- A question with "chi tiết", "trình bày" or "phân tích" was replaced by the question before it: "Tác
+  dụng phụ chi tiết của metformin" after a question about insulin got the insulin dose. What was typed is
+  what is searched; "chi tiết hơn" gets the subject of the question before it.
+- A question with a greeting or a thank-you in it was answered from the memory of the model, without the
+  documents.
+- With `DOMAIN_FILTER_ENABLED=true`, the default until now, a model guessed the medical field, and
+  passages of any other field were left out: of 4 about contraindications, 1 was read.
+- The end of long passages was not sent to the model, though they were shown as sources.
+- When the reply of the model could not be read, "the documents have no information" was stored as the
+  answer. It is an error now, with Retry.
+- With one document, every question with "tổng hợp" or "tổng quan" got a summary of all of it.
+- A summary left out the parts that failed, and of a book of 1,000 pages every second one, without a
+  word. It covers all pages, or names those that are missing. Of long documents much more text is sent
+  now, which costs more with a paid model.
+- After Regenerate, the next question was answered with facts of the replaced answer. Under a question
+  about a picture, it answered without the picture.
+- A question right after an answer was often read without that answer.
+- In the chat about one document, "no information" was repeated for five minutes after the document was
+  ready.
 - In a notebook with more than 30 sources, chat searched only those the page had loaded.
 - A passage that only shared words with the question could push out the best one, and
   questions that the documents do not cover were not recognised.
@@ -164,6 +187,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - An answer lost all its sources when it said that one detail is not mentioned in them.
 
 **What the web app lost or hid**
+- The model picker offered models without a key. It offers those that can be called, and the pick is
+  really used: an old chat with DeepSeek picked goes to that paid service, if there is a key for it.
+- The activity page counted no questions asked in the web app. It does from now on.
 - "25~50 mg/kg, chia 2~3 lần" was shown as "2550 mg/kg, chia 23 lần", struck out in the middle: in
   answers, cited passages, documents, insights and notes. Only `~~` strikes text out now.
 - On the ask page, an answer could be saved under the question typed after it, and opening a cited

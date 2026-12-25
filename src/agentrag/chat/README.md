@@ -28,12 +28,13 @@ container. Callers: `adapter/routers/chat.py`, `adapter/admin.py`, `cli/chat.py`
 | `get_or_create_conversation(conversation_id, title=None)` | Tạo mới nếu id rỗng hoặc không tìm thấy. |
 | `append_message(conversation_id, role, content, citations=None, tool_trace=None, timings_ms=None, extra_metadata=None)` | Ghi PG. `citations`/`tool_trace`/`timings_ms` lưu JSON cột. |
 | `list_messages(conversation_id, limit=20)` | `limit` tin nhắn mới nhất, theo thứ tự cũ → mới. |
-| `delete_message(conversation_id, message_id)` | Dùng bởi **regenerate flow** để bỏ assistant turn cũ trước khi chạy lại agent. |
+| `delete_message(conversation_id, message_id)` | Dùng bởi **regenerate flow** để bỏ assistant turn cũ sau khi câu trả lời mới đã lưu. |
+| `has_message(conversation_id, message_id)` | Job `chat_memory` hỏi xem câu trả lời còn không. |
 | `delete_conversation(conversation_id)` | Xoá messages + conversation. |
 | `list_conversations(limit=20)` | Mới nhất trước (`created_at desc`). |
 
 ### `ChatMemoryService` (structmem.py)
-Import trực tiếp, instantiate per-call. Callers: `agent/service.py::_retrieve_memory`,
+`chat_memory_service()`: một instance mỗi process, trên ES client dùng chung. Callers: `agent/service.py::_retrieve_memory`,
 `agent/graph_service.py::memory` node (cùng qua `_retrieve_memory`), và
 `worker/functions.py::chat_memory`.
 
@@ -42,7 +43,9 @@ Import trực tiếp, instantiate per-call. Callers: `agent/service.py::_retriev
 | `process_turn(conversation_id, user_message, assistant_message, turn_id, turn_timestamp)` | 2 LLM calls song song (factual + relational) → embed → index. No-op nếu không trích được entry. |
 | `retrieve(conversation_id, query, top_k=None)` → `list[dict]` | KNN trên `kind=entry` (k = `CHAT_MEMORY_TOP_K`) + `kind=synthesis` (k=3), merge, sort theo score, cắt top-k. Mọi lỗi → `[]`. |
 | `count_unconsolidated(conversation_id)` → `int` | Đếm `kind=entry, consolidated=false`. Lỗi/missing index → `0`. |
-| `consolidate(conversation_id)` | Cross-turn synthesis → index `kind=synthesis`, rồi mark buffer `consolidated=true`. |
+| `consolidate(conversation_id, turn_id)` | Cross-turn synthesis → index `kind=synthesis`, rồi mark buffer `consolidated=true`. |
+| `forget_since(conversation_id, since)` | Regenerate: xoá mọi thứ học được từ thời điểm đó. |
+| `forget_turn(conversation_id, turn_id)` | Xoá những gì job của một turn đã ghi. |
 
 ## Data flow
 
@@ -54,7 +57,7 @@ POST /chat → GraphAgentService (memory node) / PipelineAgentService
             → inject vào prompt _decide()/_answer() dưới key "conversation_memory"
 ```
 Song song, agent đọc flat history qua `ConversationStore.list_messages` (PG) cho
-sliding window (`CHAT_HISTORY_WINDOW`).
+sliding window (`CHAT_HISTORY_WINDOW`). Khi StructMem bật, hai tin nhắn cuối vẫn vào prompt trả lời.
 
 **Ghi (sau mỗi turn):**
 ```
@@ -85,8 +88,8 @@ phân biệt bằng field **`kind` ∈ {entry, synthesis}** (KHÔNG còn 2 index
 
 | kind | Fields đặc trưng |
 |---|---|
-| `entry` | `turn_id, turn_timestamp, entry_type (factual\|relational), content, subject, source_entity, target_entity, relation_type, confidence, consolidated (bool), embedding` |
-| `synthesis` | `content, hypothesis_type, supporting_entry_ids[], reasoning, confidence, created_at, embedding` |
+| `entry` | `turn_id` (id của câu trả lời đã lưu)`, turn_timestamp, entry_type (factual\|relational), content, subject, source_entity, target_entity, relation_type, confidence, consolidated (bool), embedding` |
+| `synthesis` | `turn_id, content, hypothesis_type, supporting_entry_ids[], reasoning, confidence, created_at, embedding` |
 
 Index được tạo lazy qua `_ensure_indices(dims)` ở lần index đầu (dims = số chiều embedding thực tế).
 

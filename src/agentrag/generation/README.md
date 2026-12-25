@@ -86,15 +86,16 @@ generate(title, style)  ── style=="quick_review" → _quick_review (1 LLM ca
 **Summary — map-reduce toàn văn** (`generate_full` / `iter_sections`, đường ĐANG DÙNG cho chat):
 ```
 fetch_all_segments(title)  ── ES search_after, vượt cửa sổ 10k, sort page→position, loại image
-  → _batch_chunks: gom theo page order thành span ~char_budget; nếu doc khổng lồ thì
-    nới budget để batch ≤ max_batches (chặn số LLM call/chi phí)
+  → _batch_chunks: gom theo page order thành span ~char_budget; doc dài thì nới budget để
+    batch ≤ max_batches, tới tối đa 24.000 ký tự. Dài hơn nữa thì nhiều batch hơn; batch nào cũng gửi trọn
   → mỗi span: _summarize_batch → LLM(task="answer")  ← CỐ Ý dùng model FAST (flash),
     không phải task="summary"/pro: nhiều call song song, chỉ condense text given
-  → yield/return sections theo PAGE ORDER, batch nào lỗi thì skip
+  → yield/return sections theo PAGE ORDER. Batch lỗi: {page_start, page_end, failed: true}
+    (`iter_sections`: ("failed", part)), chat nêu tên các trang đó
 ```
 
 **Upstream callers:** `main.py` (2 REST endpoint) và `adapter/routers/chat.py`. Chat router gọi
-map-reduce path khi `_is_summary_request(message)` và resolve được đúng 1 document:
+map-reduce path khi resolve được đúng 1 document và `_is_summary_request(message, title)`:
 `execute_chat_stream` dùng `iter_sections` (stream từng section qua SSE), `regenerate` dùng
 `generate_full`. Chat router render kết quả qua các helper `_summary_section_to_markdown` /
 `_summary_full_to_markdown` của chính nó, gắn `reasoning_path="summary_mapreduce"`.

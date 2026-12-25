@@ -138,7 +138,7 @@ chỉ áp lên **bản prompt**, packed_context trả về vẫn giữ relevance
 | `AGENT_PLAN_THEN_EXECUTE_ENABLED` | `true` | Planner decompose → parallel sub-retrieval |
 | `AGENT_PLAN_TRIGGER_MIN_CHARS` | `60` | Skip planner cho câu ngắn (trừ summary intent) |
 | `AGENT_PLAN_MAX_SUBQUERIES` | `4` | Cap sub-queries mỗi plan |
-| `CHAT_STRUCTMEM_ENABLED` | `true` | Semantic chat memory thay sliding-window history |
+| `CHAT_STRUCTMEM_ENABLED` | `true` | Semantic chat memory thay sliding-window history, trừ hai tin nhắn cuối |
 | `RETRIEVAL_RERANK_ENABLED` | `false` | Global cross-encoder rerank trong `ContextAssembler` |
 | `CRAG_ENABLED` | `false` | Bật critique + corrective re-retrieve loop |
 | `CRAG_MIN_HITS` | `1` | Số passage tối thiểu để coi là đủ context |
@@ -176,10 +176,8 @@ Tất cả default-OFF trừ khi ghi rõ. Branch `feat/ragas-langfuse-reranker`:
   xong. `pipeline` stream thật.
 - **`GraphAgentService` tái dùng một instance toàn cục** `_INNER = AgentService()`
   + một `_GRAPH` compiled.
-- **Verbose/summary follow-up rewrite.** `GraphAgentService.chat` viết lại câu
-  hỏi ngắn kiểu "viết dài hơn được không?" bằng cách prepend câu hỏi user gần
-  nhất (`effective_question`) — nếu không retrieval miss sạch. Câu trả về vẫn là
-  `question` gốc.
+- **Follow-up.** "Viết dài hơn được không?" không nói về cái gì: `question_in_full` đặt câu hỏi gần nhất
+  có chủ đề ở phía trước, giữ nguyên chữ người dùng gõ. Câu trả về vẫn là `question` gốc.
 - **`AgentLLM` provider auto-derive.** Khi `model_override` bắt đầu bằng
   `gemini-`/`gemma-`/`gpt-`/`o1`/`o3`/`deepseek`, provider được suy ra tự động để
   một entry trong `LLM_TASK_MODEL_MAP` nhắm backend khác `AGENT_PROVIDER`. Model

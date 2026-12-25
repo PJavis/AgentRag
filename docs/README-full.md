@@ -19,7 +19,7 @@ domain-aware retrieval + reasoning trace + cost dashboard.
 - **Result cache** — kết quả tìm kiếm giữ 60s trong process.
 - **Semantic path** — Hybrid (BM25 + kNN + RRF + KG) với plan-then-execute
   (structured SQL path đã loại bỏ).
-- **Chat StructMem** — Semantic conversation memory thay sliding-window.
+- **Chat StructMem** — Semantic conversation memory thay sliding-window (hai tin nhắn cuối luôn được gửi kèm).
 - **Page-aware citations** — Số trang chính xác cho PDF (NotebookLM-style).
 - **Vision LLM** — Mô tả ảnh y tế trong PDF + ảnh standalone.
 - **Mindmap & Summary** — Mermaid mindmap + cấu trúc tóm tắt y khoa.
@@ -516,7 +516,7 @@ STRUCTMEM_CACHE_DIR=.cache/agentrag/extract
 ### 5.4 Chat StructMem
 
 ```env
-CHAT_STRUCTMEM_ENABLED=true          # default; replaces sliding-window history (false → fall back to last-N turns)
+CHAT_STRUCTMEM_ENABLED=true          # default; replaces all of the history but the last two messages (false → last-N turns)
 CHAT_MEMORY_CONSOLIDATION_THRESHOLD=10   # số turns trước khi consolidate
 CHAT_MEMORY_TOP_K=8
 ```
@@ -1146,6 +1146,8 @@ Next question
           ├── KNN search trên agentrag_memory_chat (filter kind=synthesis)
           └── inject conversation_memory vào _decide() + _answer() prompts
 ```
+
+"Sinh lại câu trả lời" xoá khỏi bộ nhớ mọi thứ từ câu hỏi đó trở đi, rồi ghi nhớ câu trả lời mới.
 
 ### Khi nào nên bật
 

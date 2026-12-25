@@ -1,7 +1,7 @@
 /**
  * Detecting failed chat turns.
  *
- * The backend persists an agent failure as a normal AI message
+ * Earlier versions stored an agent failure as a normal AI message
  * (`reasoning_path: 'error'`, answer `⚠️ Agent failed: <Exc>: <msg>`), and a
  * stream can also break mid-answer (client-side `error`). Both used to render
  * as ordinary answers with feedback/save buttons — or trigger a silent full

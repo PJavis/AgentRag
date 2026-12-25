@@ -10,6 +10,7 @@ import unicodedata
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from pathlib import Path
 
 from cachetools import TTLCache
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -687,8 +688,6 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
 
     # (Summary-intent multi-doc routing is handled in the SummaryService block below.)
 
-    effective_domain_filter = await _turn_domain_filter(body.domain_filter, user_question)
-
     # Detailed / summary intent → force the agent's DETAILED answer path (same as
     # execute_chat). Returns multi-section markdown with [n] citations + follow-ups,
     # instead of the medical-template SummaryService (overview-only, no citations).
@@ -706,11 +705,14 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     set_document_scope(turn_scope)
 
     result: dict | None = None
+    picture = (msgs[user_idx].get("extra_metadata") or {}).get("attached_image_url")
+    if picture:
+        result = await _look_again(body.session_id, msgs[user_idx])
 
     # Whole-doc summary → map-reduce over the ENTIRE doc (covers 100% of pages,
     # not top-K), same routing as execute_chat_stream. Single-doc only.
     _summary_doc = document_title or await _single_scope_title(turn_scope)
-    if _summary_doc and _is_summary_request(user_question, _summary_doc):
+    if result is None and _summary_doc and _is_summary_request(user_question, _summary_doc):
         try:
             from src.agentrag.generation.summary_service import SummaryService
 
@@ -730,6 +732,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             _log.exception("regenerate: map-reduce summary failed; falling back to agent")
 
     if result is None:
+        effective_domain_filter = await _turn_domain_filter(body.domain_filter, user_question)
         result = await _agent_answer(
             question=user_question,
             document_title=document_title,
@@ -751,6 +754,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             "reasoning_path": result.get("reasoning_path"),
             "plan_subqueries": result.get("plan_subqueries") or [],
             "sql_query": result.get("sql_query"),
+            **({"attached_image_url": picture} if picture else {}),
             "regenerated": True,
             "langfuse_trace_id": result.get("langfuse_trace_id"),
         },
@@ -758,7 +762,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     for stale in msgs[target_idx:]:
         await store.delete_message(body.session_id, stale["message_id"])
     await forget_turns_since(body.session_id, msgs[user_idx])
-    if result.get("reasoning_path") != "summary_mapreduce":  # see save_streamed_turn
+    if result.get("reasoning_path") not in ("summary_mapreduce", "vision_chat"):  # as when they were asked
         await record_turn_memory(body.session_id, user_question, result["answer"], appended)
 
     # Follow-ups (best-effort, mirrors execute_chat)
@@ -1289,6 +1293,41 @@ async def _answer_from_document(
 # ── Chat with attached image (ad-hoc vision Q&A) ─────────────────────────────
 
 
+async def _answer_about_image(question: str, image: bytes, mime_type: str) -> str:
+    from src.agentrag.services.container import get_container
+
+    system_prompt = (
+        "Bạn là trợ lý y khoa. Trả lời câu hỏi của người dùng dựa vào hình "
+        "ảnh được đính kèm. Sử dụng **bold** cho thuật ngữ y khoa, "
+        "$...$ cho công thức nếu cần."
+    )
+    text, _lat = await get_container().llm.vision_response(
+        system_prompt=system_prompt,
+        text_prompt=question,
+        image_bytes=image,
+        mime_type=mime_type,
+        task="answer",
+    )
+    return (text or "").strip()
+
+
+async def _look_again(session_id: str, question: dict) -> dict:
+    """A new answer to a stored question that had a picture attached, or a 503."""
+    meta = question["extra_metadata"]
+    try:
+        image = (chat_upload_dir(session_id) / Path(meta["attached_image_url"]).name).read_bytes()
+    except OSError:
+        raise HTTPException(503, "Không còn ảnh của câu hỏi này, hãy đính kèm lại ảnh để hỏi.") from None
+    try:
+        answer = await _answer_about_image(question["content"], image, meta.get("attached_image_mime") or "image/jpeg")
+    except Exception as exc:
+        logger.exception("regenerate: vision call failed")
+        raise HTTPException(503, str(exc)[:300] or type(exc).__name__) from None
+    if not answer:
+        raise HTTPException(503, NO_ANSWER_MESSAGE)
+    return {"answer": answer, "reasoning_path": "vision_chat"}
+
+
 @notebook_router.post("/with-image")
 async def chat_with_image(
     request: Request,
@@ -1337,21 +1376,7 @@ async def chat_with_image(
     # Call vision-capable LLM directly (no retrieval — ad-hoc Q&A on image).
     answer_text: str
     try:
-        from src.agentrag.services.container import get_container
-        gateway = get_container().llm
-        system_prompt = (
-            "Bạn là trợ lý y khoa. Trả lời câu hỏi của người dùng dựa vào hình "
-            "ảnh được đính kèm. Sử dụng **bold** cho thuật ngữ y khoa, "
-            "$...$ cho công thức nếu cần."
-        )
-        desc, _lat = await gateway.vision_response(
-            system_prompt=system_prompt,
-            text_prompt=user_content,
-            image_bytes=raw,
-            mime_type=image.content_type,
-            task="answer",
-        )
-        answer_text = (desc or "").strip()
+        answer_text = await _answer_about_image(user_content, raw, image.content_type)
         if not answer_text:
             answer_text = "Không tạo được mô tả từ hình ảnh."
     except Exception as exc:

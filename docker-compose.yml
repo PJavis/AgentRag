@@ -56,13 +56,8 @@ services:
       timeout: 3s
       retries: 5
 
-  # ── TEI: bge-m3 embeddings (OpenAI-compatible, :8080) ─────────────────────
-  # Default service — starts with `docker compose up -d`. Needs NVIDIA GPU.
-  # cuda-latest = all-arch PTX; required for Blackwell sm_120 (RTX 50xx).
-  # bge-m3 auto-downloads from HF Hub into the tei_hf_cache volume on first
-  # start (~2.2GB, one-time); local ./models/bge-m3 no longer needed for serving.
-  # .env: EMBEDDING_PROVIDER=openai, EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1/
-  # Embeddings. The host-GPU setup runs TEI from deploy/tei.compose.yml
+  # ── TEI: embeddings (OpenAI-compatible, :8080), needs an NVIDIA GPU ────────
+  # The host-GPU setup runs TEI from deploy/tei.compose.yml
   # (`make serve-embed`), which uses the same container name and port — so this
   # copy is opt-in (profile bundled-tei; docker-compose.fullstack.yml enables it)
   # instead of colliding on a bare `docker compose up`. It MUST serve the model

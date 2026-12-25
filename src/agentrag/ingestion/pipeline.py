@@ -590,6 +590,7 @@ async def ingest_folder(
                 await es_store.index_segments(
                     chunks_search, doc["title"], document_id=str(doc_id)
                 )
+                report["segments_indexed"] = len(chunks_search)
                 timings["elasticsearch_ms"] = (time.perf_counter() - t0) * 1000
                 if want_raptor and defer:
                     report["raptor"] = "deferred"

@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 import main
 from src.agentrag.config import settings
-from src.agentrag.database.models import Document, Project
+from src.agentrag.database.models import Document, EventLog, Project
 from src.agentrag.ingestion import pipeline
 from tests.services.test_reingest_in_place import FakeES, _Embedder, ingest  # noqa: F401
 
@@ -122,6 +122,16 @@ async def test_an_upload_keeps_the_title_it_was_given_and_its_original(ui):
     assert source["asset"]["file_path"] == "Phác đồ 1/2.md"
     assert (original.status_code, original.text) == (200, text)
     assert FakeES.titles == {"Phác đồ 1/2"}
+
+
+async def test_the_activity_page_says_how_many_passages_a_file_has(ui, db):
+    """It said "0 segments" for every upload."""
+    async with ui:
+        source, _ = await _upload(ui, f"{uuid.uuid4().hex}.md")
+    async with db() as s:
+        payload = await s.scalar(select(EventLog.payload).where(
+            EventLog.target_id == source, EventLog.event_type == "ingest_done"))
+    assert payload["segment_count"] == 1
 
 
 async def test_a_file_without_readable_text_is_not_completed(ui):

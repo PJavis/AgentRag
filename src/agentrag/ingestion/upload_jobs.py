@@ -262,7 +262,7 @@ async def run_upload_ingest(
             deleted = True
             return None
         doc_id = docs[0].get("document_id")
-        segment_count = docs[0].get("segments_indexed") or docs[0].get("chunks")
+        segment_count = docs[0].get("segments_indexed")
         if not doc_id or docs[0].get("status") == "failed":
             error_msg = (docs[0].get("skip_reason") or "the ingest stored nothing")[:500]
             return None

@@ -10,11 +10,12 @@ import type { AskStreamEvent } from '@/lib/types/search'
 
 interface AskState {
   isStreaming: boolean
+  question: string // that `answer` belongs to
   answer: string
   citations: Citation[]
 }
 
-const EMPTY: AskState = { isStreaming: false, answer: '', citations: [] }
+const EMPTY: AskState = { isStreaming: false, question: '', answer: '', citations: [] }
 
 export function useAsk() {
   const { t } = useTranslation()
@@ -29,7 +30,7 @@ export function useAsk() {
     // One answer at a time: a new question ends the one before.
     abortRef.current?.abort()
     const { signal } = (abortRef.current = new AbortController())
-    setState({ ...EMPTY, isStreaming: true })
+    setState({ ...EMPTY, question, isStreaming: true })
 
     try {
       const reader = (await searchApi.askKnowledgeBase({ question }, signal)).getReader()

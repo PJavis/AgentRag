@@ -82,8 +82,9 @@ export default function SearchPage() {
   }
 
   // An address with a question (the command palette opens it) is sent once. The
-  // palette adds the time: the same words once more are another address.
-  const address = searchParams?.toString() ?? ''
+  // palette adds the time: the same words once more are another address. The rest
+  // of it does not count: an open document stands there too.
+  const address = [urlMode, urlQuery, searchParams?.get('at') ?? ''].join('\n')
   const sentRef = useRef('')
   useEffect(() => {
     if (address === sentRef.current) return
@@ -101,7 +102,7 @@ export default function SearchPage() {
 
   return (
     <AppShell>
-      <div className="p-4 md:p-6">
+      <div className="flex-1 overflow-y-auto p-4 md:p-6">
         <h1 className="text-xl md:text-2xl font-bold mb-4 md:mb-6">{t('searchPage.askAndSearch')}</h1>
 
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'ask' | 'search')} className="w-full space-y-6">
@@ -155,7 +156,7 @@ export default function SearchPage() {
                   <Button
                     onClick={handleAsk}
                     disabled={ask.isStreaming || !askQuestion.trim()}
-                    className="w-full"
+                    className="w-full sm:w-auto sm:flex-1"
                   >
                     {ask.isStreaming ? (
                       <>
@@ -171,7 +172,7 @@ export default function SearchPage() {
                     <Button
                       variant="outline"
                       onClick={() => setShowSaveDialog(true)}
-                      className="w-full"
+                      className="w-full sm:w-auto sm:flex-1"
                     >
                       <Save className="h-4 w-4 mr-2" />
                       {t('searchPage.saveToNotebooks')}
@@ -191,7 +192,7 @@ export default function SearchPage() {
                   <SaveToNotebooksDialog
                     open={showSaveDialog}
                     onOpenChange={setShowSaveDialog}
-                    question={askQuestion}
+                    question={ask.question}
                     answer={ask.answer}
                   />
                 )}
@@ -321,7 +322,7 @@ export default function SearchPage() {
                     {searchMutation.data.results.length === 0 ? (
                       <Card>
                         <CardContent className="pt-6 text-center text-muted-foreground">
-                          {t('searchPage.noResultsFor').replace('{query}', searchQuery)}
+                          {t('searchPage.noResultsFor').replace('{query}', searchMutation.variables.query)}
                         </CardContent>
                       </Card>
                     ) : (

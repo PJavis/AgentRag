@@ -491,6 +491,29 @@ async def _save_question(store: ConversationStore, body: ExecuteChatRequest, his
                         {"source_ids": body.source_ids} if body.source_ids else None)
 
 
+async def _record_chat_turn(request: Request, body: ExecuteChatRequest, result: dict, stored: dict | None) -> None:
+    """S6 — record chat_turn event for the activity feed (best-effort)"""
+    try:
+        identity = get_identity(request)
+        timings = result.get("timings_ms") or {}
+        await record_event(
+            user_id=identity.user_id if identity else None,
+            event_type="chat_turn",
+            target_kind="conversation",
+            target_id=body.session_id,
+            payload={
+                "message": body.message[:200],
+                "message_id": stored.get("message_id") if isinstance(stored, dict) else None,
+                "tokens_in": timings.get("tokens_in"),
+                "tokens_out": timings.get("tokens_out"),
+                "latency_ms": timings.get("total"),
+                "reasoning_path": result.get("reasoning_path"),
+            },
+        )
+    except Exception:
+        logger.exception("recording the chat turn failed")
+
+
 async def _agent_answer(**turn) -> dict:
     """agent.chat(), where a turn without an answer is a 503: nothing is stored that the
     reader would take for one, and the question can be asked again."""
@@ -595,26 +618,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         _log.exception("execute_chat: generate_followups failed")
     await attach_follow_ups(body.session_id, appended, follow_ups)
 
-    # S6 — record chat_turn event for the activity feed (best-effort)
-    try:
-        identity = get_identity(request)
-        timings = result.get("timings_ms") or {}
-        await record_event(
-            user_id=identity.user_id if identity else None,
-            event_type="chat_turn",
-            target_kind="conversation",
-            target_id=body.session_id,
-            payload={
-                "message": body.message[:200],
-                "message_id": appended.get("message_id") if isinstance(appended, dict) else None,
-                "tokens_in": timings.get("tokens_in"),
-                "tokens_out": timings.get("tokens_out"),
-                "latency_ms": timings.get("total"),
-                "reasoning_path": result.get("reasoning_path"),
-            },
-        )
-    except Exception:
-        _log.exception("execute_chat: record_event failed")
+    await _record_chat_turn(request, body, result, appended)
 
     # Final response — try fresh list_messages, fall back to a hand-rolled
     # message pair if DB read fails so the UI still shows both turns.
@@ -834,6 +838,9 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
     except Exception:
         _log.exception("execute_chat_stream: verbosity intent detection failed")
 
+    async def count(answer: dict, stored: dict) -> None:
+        await _record_chat_turn(request, body, answer, stored)
+
     async def event_generator():
         try:
             # Whole-document summary → map-reduce over the ENTIRE doc (covers
@@ -846,7 +853,8 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
             if _summary_title and _is_summary_request(body.message, _summary_title):
                 try:
                     async with aclosing(save_streamed_turn(
-                        _summary_stream(_summary_title), store, body.session_id, body.message, remember=False
+                        _summary_stream(_summary_title), store, body.session_id, body.message, remember=False,
+                        on_saved=count,
                     )) as turn:
                         async for frame in turn:
                             yield frame
@@ -870,7 +878,7 @@ async def execute_chat_stream(body: ExecuteChatRequest, request: Request):
                 verbosity=forced_verbosity,
             )
             async with aclosing(save_streamed_turn(
-                frames, store, body.session_id, body.message, suggest=True
+                frames, store, body.session_id, body.message, suggest=True, on_saved=count
             )) as turn:
                 async for frame in turn:
                     yield frame

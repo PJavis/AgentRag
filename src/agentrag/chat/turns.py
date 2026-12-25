@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any
 
@@ -124,6 +124,7 @@ async def save_streamed_turn(
     metadata: dict[str, Any] | None = None,
     suggest: bool = False,
     remember: bool = True,
+    on_saved: Callable[[dict[str, Any], dict[str, Any]], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Pass an agent's chat_stream on to the reader and save the turn it carries.
 
@@ -134,7 +135,8 @@ async def save_streamed_turn(
     app knows it is not complete. It gets no memory and no suggestions.
 
     `remember=False` is for the summary of a whole document: the chat memory would
-    only repeat what the search index holds already.
+    only repeat what the search index holds already. `on_saved` gets the `done` data and
+    the stored message of a complete answer.
     """
 
     async def save(answer: str, done: dict[str, Any]) -> dict | None:
@@ -181,6 +183,9 @@ async def save_streamed_turn(
                     said.clear()
                     if answer:
                         saved = await save(answer, done)
+                        if saved and on_saved:
+                            with anyio.CancelScope(shield=True):
+                                await on_saved(done, saved)
                 elif event == "error":
                     await save_unfinished()
                 yield frame

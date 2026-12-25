@@ -85,7 +85,7 @@ class PostgresStore:
         merged_ids: List[str] | None = None,
         document_id: uuid.UUID | None = None,
     ):
-        """Save one parsed file. Returns (document id, "ingested" | "skipped" | "deleted").
+        """Save one parsed file. Returns (document id, "ingested" | "replaced" | "skipped" | "deleted").
 
         `merged_ids`, when given, receives the ids of duplicate rows folded into
         the returned document: the caller must purge their Elasticsearch docs.
@@ -167,6 +167,7 @@ class PostgresStore:
                 # notebook links and insights, and left the old version's
                 # segments in Elasticsearch under an id nobody could delete.
                 keep = existing_docs[0]
+                other_file = keep.source_bytes_sha != doc_data.get("source_bytes_sha")
                 owner = getattr(keep, "user_id", None)
                 for extra in existing_docs[1:]:
                     # Legacy uploads used the bare filename as source_id, so
@@ -182,7 +183,7 @@ class PostgresStore:
                         merged_ids.append(str(extra.id))
                 await self._repopulate(session, keep, doc_data, chunks)
                 await session.commit()
-                return keep.id, "ingested"
+                return keep.id, "replaced" if other_file else "ingested"
             # Tạo Document mới
             doc = Document(
                 project_id=project_id,

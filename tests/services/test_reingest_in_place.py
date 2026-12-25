@@ -18,6 +18,7 @@ from sqlalchemy import delete, select
 from src.agentrag.adapter.db import AdapterNotebook, AdapterSourceInsight, adapter_notebook_sources
 from src.agentrag.database.models import Document, Project, Segment, User
 from src.agentrag.ingestion import dedupe_corpus, pipeline
+from src.agentrag.ingestion.connectors import folder
 from src.agentrag.ingestion.stores import elasticsearch_store
 from src.agentrag.services.document_service import delete_documents_in_session
 from tests.locks import somebody_waits_for
@@ -352,3 +353,18 @@ async def test_an_unchanged_file_whose_ingest_failed_is_read_again(db, ingest):
         await s.commit()
 
     assert (await ingest(ingest.old))["status"] == "ingested"
+
+
+async def test_a_file_that_took_the_place_of_another_is_named(ingest, monkeypatch, caplog):
+    """Two departments have a phac-do.md each. The second folder replaced the text of the first,
+    and the answer was the same "ingested" as for a new file."""
+    caplog.set_level("INFO")
+    first, other = await ingest(ingest.old), await ingest(ingest.new)
+    assert ("replaced" in first, other["status"], other["replaced"]) == (False, "ingested", True)
+    named = [r.message for r in caplog.records if ingest.source_id in r.message and "replaced" in r.message]
+    assert len(named) == 1
+
+    # The same file, read with other settings.
+    monkeypatch.setattr(folder, "_document_cache_key", lambda *_file: "other settings")
+    again = await ingest(ingest.new)
+    assert (again["status"], "replaced" in again) == ("ingested", False)

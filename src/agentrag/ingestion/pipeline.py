@@ -558,6 +558,10 @@ async def ingest_folder(
                 document_id=uuid.UUID(document_id) if document_id else None,
             )
             report["document_id"] = str(doc_id)
+            if status == "replaced":
+                # The same path is a new version. It can also be the file of another folder.
+                logger.info("%s replaced the older file of that name", doc["source_id"])
+                report["replaced"], status = True, "ingested"
             report["status"] = status
 
             if status == "skipped":

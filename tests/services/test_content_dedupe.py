@@ -214,6 +214,7 @@ class _Doc:
     def __init__(self, status, content_hash, id_="d"):
         self.graph_status = status
         self.content_hash = content_hash
+        self.source_bytes_sha = "older bytes"
         self.id = id_
 
 
@@ -276,7 +277,7 @@ def test_skeleton_populated_despite_hash_drift_but_not_an_inflight_run(monkeypat
     inflight = _Doc("pending", "older-key", "RUN")
     doc_id, status, decided = asyncio.run(run([inflight], has_segments=True))
     # Changed content: updated in place, so its owner, links and insights stay.
-    assert (doc_id, status) == ("RUN", "ingested") and "deleted" not in decided
+    assert (doc_id, status) == ("RUN", "replaced") and "deleted" not in decided
     assert inflight.content_hash == "worker-key"
 
     # a "done" twin under the same source_id must not short-circuit the skeleton

@@ -5,7 +5,7 @@ import logging
 
 from huggingface_hub import InferenceClient
 
-from .base import BaseEmbeddingProvider
+from .base import ANSWER_SECONDS, BaseEmbeddingProvider
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ def _is_transient_hf(exc: Exception) -> bool:
 class HFInferenceEmbeddingProvider(BaseEmbeddingProvider):
     def __init__(self, model: str, api_key: str, batch_size: int = 16):
         super().__init__(model=model, batch_size=batch_size)
-        self.client = InferenceClient(model=model, token=api_key)
+        self.client = InferenceClient(model=model, token=api_key, timeout=ANSWER_SECONDS)
         self._max_retries = 4
 
     async def _embed_batch(self, texts: list[str]) -> list[list[float]]:

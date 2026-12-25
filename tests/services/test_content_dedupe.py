@@ -57,7 +57,7 @@ def test_folder_ingest_skips_content_duplicates_before_parsing():
     skip = src.index('report["status"] = "duplicate"')
     # before any parse / progress write: a duplicate costs nothing
     assert skip < src.index("await _mark_ingest_progress(doc[\"source_id\"], 0, 0)")
-    assert skip < src.index("pdf_parser.parse(file_path)")
+    assert skip < src.index("pdf_parser.parse, file_path")
 
 
 def test_uploads_opt_out_of_folder_content_dedupe():

@@ -50,12 +50,9 @@ async def test_record_turn_memory_enqueues_chat_memory(pool):
     assert kw["turn_timestamp"].endswith("+00:00")
 
 
-@pytest.mark.parametrize(
-    "question,answer,failed",
-    [("q", "", False), ("q", "   ", False), ("", "a", False), ("q", "⚠️ Agent failed: X", True)],
-)
-async def test_no_memory_for_empty_or_failed_turns(pool, question, answer, failed):
-    assert await turns.record_turn_memory("c1", question, answer, failed=failed) is False
+@pytest.mark.parametrize("question,answer", [("q", ""), ("q", "   "), ("", "a")])
+async def test_no_memory_for_empty_turns(pool, question, answer):
+    assert await turns.record_turn_memory("c1", question, answer) is False
     assert pool.jobs == []
 
 
@@ -130,8 +127,3 @@ def test_regenerate_history_excludes_question_and_is_windowed():
     src = inspect.getsource(importlib.import_module(CHAT).regenerate_chat)
     assert "msgs[:user_idx][-settings.CHAT_HISTORY_WINDOW:]" in src
     assert "msgs[:user_idx + 1]" not in src
-
-
-def test_execute_chat_treats_error_path_as_failed():
-    src = inspect.getsource(importlib.import_module(CHAT).execute_chat)
-    assert 'result.get("reasoning_path") == "error"' in src

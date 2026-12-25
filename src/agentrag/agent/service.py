@@ -172,6 +172,7 @@ _EMPTY_CONTEXT_REFUSAL_VI = (
     "Tài liệu hiện có không có thông tin để trả lời câu hỏi này."
 )
 BUSY_MESSAGE = "Hệ thống đang bận, vui lòng thử lại sau giây lát."
+NO_ANSWER_MESSAGE = "Chưa tạo được câu trả lời, vui lòng thử lại."
 
 _EMPTY_CONTEXT_REFUSAL_EN = (
     "The available documents contain no information to answer this question."
@@ -937,8 +938,7 @@ class AgentService:
                     "highlights": answer.get("highlights") or [],
                 }
             else:
-                # Last resort: pull a coherent text field (reflection/reason/summary)
-                # or synthesize a graceful "not found" so UI never shows empty bubble.
+                # Last resort: pull a coherent text field (reflection/reason/summary).
                 fallback_text = ""
                 for k in ("reflection", "reason", "summary", "explanation", "response"):
                     v = answer.get(k)
@@ -946,13 +946,7 @@ class AgentService:
                         fallback_text = v.strip()
                         break
                 if not fallback_text:
-                    fallback_text = (
-                        "Tôi chưa tìm được thông tin chính xác cho câu hỏi này. Bạn có thể thử:\n\n"
-                        "- **\"Tóm tắt tài liệu\"** — xem tổng quan toàn bộ nội dung\n"
-                        "- Hỏi cụ thể hơn về một mục, trang, hoặc thuật ngữ\n"
-                        "- Dùng từ khoá có trong tài liệu (tên thuốc, chẩn đoán, hệ cơ quan)\n\n"
-                        "Tôi không tìm thấy thông tin đủ rõ trong tài liệu để trả lời câu hỏi này. "
-                        "Bạn có thể hỏi cụ thể hơn về một mục hoặc trang nào không?"
-                    )
+                    # Nothing was said about the documents, not even that they have no answer.
+                    raise RuntimeError(NO_ANSWER_MESSAGE)
                 answer = {"answer": fallback_text, "citations": answer.get("citations") or [], "highlights": []}
         return answer

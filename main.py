@@ -323,6 +323,8 @@ async def chat(body: ChatQuestion):
         return result
     except RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except RuntimeError as exc:  # no answer from the model
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 class MindmapRequest(BaseModel):

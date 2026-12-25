@@ -26,8 +26,9 @@ def _is_model_missing(exc: Exception) -> bool:
 def _loads_lenient(text: str | None) -> dict[str, Any] | None:
     """Best-effort parse of a JSON object from noisy LLM output. Handles leading
     prose, markdown code fences, and — the dominant gemini-2.5-flash-lite failure
-    — a valid object followed by trailing text (json.loads 'Extra data'). Returns
-    the first JSON object found, or None when none can be recovered."""
+    — a valid object followed by trailing text (json.loads 'Extra data'), and line
+    breaks that are not escaped inside a string (strict=False). Returns the first
+    JSON object found, or None when none can be recovered."""
     if not text:
         return None
     s = text.strip()
@@ -44,7 +45,7 @@ def _loads_lenient(text: str | None) -> dict[str, Any] | None:
     s = s[idx:]
     # 1) raw_decode parses the first JSON value and ignores trailing data.
     try:
-        obj, _end = json.JSONDecoder().raw_decode(s)
+        obj, _end = json.JSONDecoder(strict=False).raw_decode(s)
         if isinstance(obj, dict):
             return obj
     except json.JSONDecodeError:
@@ -70,7 +71,7 @@ def _loads_lenient(text: str | None) -> dict[str, Any] | None:
             depth -= 1
             if depth == 0:
                 try:
-                    obj = json.loads(s[: i + 1])
+                    obj = json.loads(s[: i + 1], strict=False)
                     return obj if isinstance(obj, dict) else None
                 except json.JSONDecodeError:
                     return None

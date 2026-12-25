@@ -63,17 +63,14 @@ async def record_turn_memory(
     conversation_id: str,
     question: str,
     answer: str,
-    *,
-    failed: bool = False,
 ) -> bool:
     """Enqueue the `chat_memory` job for a finished turn.
 
-    Returns True only when a job was actually enqueued. A failed turn (the
-    agent errored and `answer` is an error banner) is not memory, and neither is
-    an empty answer. Enqueue errors are logged, never raised: the answer has
-    already been produced and persisted by the time this runs.
+    Returns True only when a job was actually enqueued. An empty answer is not
+    memory. Enqueue errors are logged, never raised: the answer has already been
+    produced and persisted by the time this runs.
     """
-    if not settings.CHAT_STRUCTMEM_ENABLED or failed:
+    if not settings.CHAT_STRUCTMEM_ENABLED:
         return False
     if not (answer or "").strip() or not (question or "").strip():
         return False

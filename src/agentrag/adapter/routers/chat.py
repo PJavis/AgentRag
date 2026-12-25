@@ -33,6 +33,7 @@ from src.agentrag.adapter.models import (
     UpdateSessionRequest,
 )
 from src.agentrag.agent.factory import get_agent_service
+from src.agentrag.agent.service import NO_ANSWER_MESSAGE
 from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import (
     attach_follow_ups,
@@ -447,6 +448,19 @@ async def _save_question(store: ConversationStore, body: ExecuteChatRequest, his
                         {"source_ids": body.source_ids} if body.source_ids else None)
 
 
+async def _agent_answer(**turn) -> dict:
+    """agent.chat(), where a turn without an answer is a 503: nothing is stored that the
+    reader would take for one, and the question can be asked again."""
+    try:
+        result = await get_agent_service().chat(**turn)
+    except Exception as exc:
+        logger.exception("agent.chat failed")
+        raise HTTPException(503, str(exc)[:300] or type(exc).__name__) from None
+    if result.get("reasoning_path") in ("error", "timeout") or not (result.get("answer") or "").strip():
+        raise HTTPException(503, result.get("answer") or NO_ANSWER_MESSAGE)
+    return result
+
+
 @notebook_router.post("/execute")
 async def execute_chat(body: ExecuteChatRequest, request: Request):
     import logging
@@ -493,31 +507,15 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
 
     set_document_scope(turn_scope)
 
-    result: dict
-    agent_failed = False
-    agent = get_agent_service()
-    try:
-        result = await agent.chat(
-            question=body.message,
-            document_title=document_title,
-            chat_history=history,
-            conversation_id=body.session_id,
-            domain_filter=effective_domain_filter,
-            verbosity=forced_verbosity,
-            model_override=_picked_model(body.model_override),
-        )
-    except Exception as exc:
-        _log.exception("execute_chat: agent.chat failed")
-        agent_failed = True
-        result = {
-            "answer": f"⚠️ Agent failed: {type(exc).__name__}: {str(exc)[:300]}",
-            "citations": [],
-            "tool_trace": [],
-            "timings_ms": {},
-            "reasoning_path": "error",
-            "plan_subqueries": [],
-            "sql_query": None,
-        }
+    result = await _agent_answer(
+        question=body.message,
+        document_title=document_title,
+        chat_history=history,
+        conversation_id=body.session_id,
+        domain_filter=effective_domain_filter,
+        verbosity=forced_verbosity,
+        model_override=_picked_model(body.model_override),
+    )
 
     appended: dict | None = None
     try:
@@ -537,10 +535,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         )
     except Exception:
         _log.exception("execute_chat: append_message(assistant) failed")
-    await record_turn_memory(
-        body.session_id, body.message, result.get("answer", ""),
-        failed=agent_failed or result.get("reasoning_path") == "error",
-    )
+    await record_turn_memory(body.session_id, body.message, result.get("answer", ""))
 
     # B2 — Follow-up suggestions. Best-effort: log + ignore on failure.
     follow_ups: list[str] = []
@@ -694,9 +689,7 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             _log.exception("regenerate: map-reduce summary failed; falling back to agent")
 
     if result is None:
-      agent = get_agent_service()
-      try:
-        result = await agent.chat(
+        result = await _agent_answer(
             question=user_question,
             document_title=document_title,
             chat_history=history,
@@ -705,11 +698,6 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
             verbosity=forced_verbosity,
             model_override=_picked_model(body.model_override),
         )
-      except Exception as exc:
-        _log.exception("regenerate: agent.chat failed")
-        raise HTTPException(503, f"No new answer: {type(exc).__name__}: {str(exc)[:200]}") from None
-    if result.get("reasoning_path") in ("error", "timeout") or not (result.get("answer") or "").strip():
-        raise HTTPException(503, result.get("answer") or "No new answer. Try again.")
 
     appended = await store.append_message(
         body.session_id,
@@ -1107,7 +1095,7 @@ async def _direct_rag(
     except TimeoutError:
         raise TimeoutError(BUSY_MESSAGE) from None
     if not payload[0].strip():
-        raise RuntimeError("Chưa tạo được câu trả lời, vui lòng thử lại.")
+        raise RuntimeError(NO_ANSWER_MESSAGE)
     _DIRECT_RAG_CACHE[cache_key] = payload
     return payload
 

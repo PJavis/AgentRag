@@ -10,7 +10,8 @@ from src.agentrag.health.providers import collect_provider_health
 
 BASE = {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "e5", "EXTRACTION_PROVIDER": "openai",
         "EXTRACTION_MODEL": "gpt-4o-mini", "OPENAI_API_KEY": "k", "RETRIEVAL_RERANK_ENABLED": True,
-        "RETRIEVAL_RERANK_BACKEND": "tei", "AGENT_PROVIDER": None}
+        "RETRIEVAL_RERANK_BACKEND": "tei", "AGENT_PROVIDER": None,
+        "POSTGRES_USER": "u", "POSTGRES_PASSWORD": "p", "POSTGRES_DB": "d"}
 
 
 @pytest.fixture

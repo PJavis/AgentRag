@@ -296,7 +296,7 @@ class PipelineAgentService:
         verbose = _wants_detail(question, verbosity)
         system_prompt = answer_prompt(question, packed, verbose=verbose, as_json=False)
         user_prompt = self._inner._answer_payload(
-            question, packed, chat_history, memory_context, verbose,
+            question, packed, chat_history, memory_context,
             in_full=plan.question if plan.question != question else None,
         )
         images = _context_images(packed) if settings.VISION_ANSWER_MODEL else []

@@ -814,16 +814,16 @@ class AgentService:
         packed_context: list[dict[str, Any]],
         chat_history: list[dict[str, Any]] | None,
         memory_context: list[dict[str, Any]] | None,
-        verbose: bool,
         in_full: str | None = None,
     ) -> str:
         """User prompt of the answer step: question, history, context, memory.
         `in_full`: a follow-up with its subject filled in, next to what was typed."""
         history_view = self.summarize_history(chat_history, limit=10)
-        # When verbose follow-up and ChatStructMem suppressed the slidng window,
-        # surface the last 2 turns trimmed to 1200 chars each so 7B models don't
+        # When ChatStructMem suppressed the sliding window, the last 2 messages still
+        # go along: the memory learns of an answer only when a job in the background is
+        # done, and never of a picture. Trimmed to 1200 chars each so 7B models don't
         # blow their context budget (was 4 turns × 4000 chars = 16k).
-        if verbose and not history_view and chat_history:
+        if not history_view and chat_history:
             history_view = [
                 {
                     "role": item.get("role"),
@@ -877,7 +877,7 @@ class AgentService:
 
         verbose = _wants_detail(question, verbosity)
         system_prompt = answer_prompt(question, packed_context, verbose=verbose, as_json=True)
-        user_prompt = self._answer_payload(question, packed_context, chat_history, memory_context, verbose)
+        user_prompt = self._answer_payload(question, packed_context, chat_history, memory_context)
         picked = {"model": model} if model else {}
         # Debug: log payload sizes to diagnose summarization failures.
         import logging as _logging

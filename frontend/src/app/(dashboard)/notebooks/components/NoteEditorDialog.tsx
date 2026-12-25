@@ -11,6 +11,7 @@ import { MarkdownEditor } from '@/components/ui/markdown-editor'
 import { InlineEdit } from '@/components/common/InlineEdit'
 import { cn } from "@/lib/utils";
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { getApiErrorMessage } from '@/lib/utils/error-handler'
 
 const createNoteSchema = z.object({
   title: z.string().optional(),
@@ -32,7 +33,9 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
   const updateNote = useUpdateNote()
   const isEditing = Boolean(note)
 
-  const { data: fetchedNote, isLoading: noteLoading } = useNote(note?.id, { enabled: open })
+  const { data: fetchedNote, error: loadError, refetch } = useNote(note?.id, { enabled: open })
+  // No editor before the stored text is there: it would be empty, and saving it would replace the note.
+  const isMissing = isEditing && !fetchedNote
   const isSaving = isEditing ? updateNote.isPending : createNote.isPending
   const {
     handleSubmit,
@@ -56,12 +59,8 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
       return
     }
 
-    const source = fetchedNote ?? note
-    const title = source?.title ?? ''
-    const content = source?.content ?? ''
-
-    reset({ title, content })
-  }, [open, note, fetchedNote, reset])
+    reset({ title: fetchedNote?.title ?? '', content: fetchedNote?.content ?? '' })
+  }, [open, fetchedNote, reset])
 
   useEffect(() => {
     if (!open) return
@@ -118,9 +117,20 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
           {isEditing ? t('sources.editNote') : t('sources.createNote')}
         </DialogTitle>
         <form onSubmit={handleSubmit(onSubmit)} className={cn("flex flex-col min-w-0", isEditorFullscreen ? "h-full" : "max-h-[90vh]")}>
-          {isEditing && noteLoading ? (
-            <div className="flex-1 flex items-center justify-center py-10">
-              <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
+          {isMissing ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 py-10">
+              {loadError ? (
+                <>
+                  <p className="text-sm text-destructive">
+                    {`${t('common.error')}: ${getApiErrorMessage(loadError, (key) => t(key))}`}
+                  </p>
+                  <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
+                    {t('common.retry')}
+                  </Button>
+                </>
+              ) : (
+                <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
+              )}
             </div>
           ) : (
             <>
@@ -172,7 +182,7 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
             </Button>
             <Button
               type="submit"
-              disabled={isSaving || (isEditing && noteLoading)}
+              disabled={isSaving || isMissing}
             >
               {isSaving
                 ? isEditing ? `${t('common.saving')}...` : `${t('common.creating')}...`

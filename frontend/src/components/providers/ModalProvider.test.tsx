@@ -65,6 +65,21 @@ it('opens a note from the search page and saves it', async () => {
   expect(queryClient.getQueryState(['notes', 'its-notebook'])?.isInvalidated).toBe(true)
 })
 
+// The editor was empty then, and saving it replaced the note.
+it('offers no editor for a note that could not be loaded', async () => {
+  const note = stored[`/notes/${id}`]
+  delete stored[`/notes/${id}`]
+  show('note')
+  expect(await screen.findByText('common.error: Not found')).toBeInTheDocument()
+  expect(screen.queryByLabelText('content')).toBeNull()
+  expect(screen.getByRole('button', { name: 'sources.saveNote' })).toBeDisabled()
+
+  stored[`/notes/${id}`] = note
+  fireEvent.click(screen.getByRole('button', { name: 'common.retry' }))
+  await waitFor(() => expect(screen.getByLabelText('content')).toHaveValue('Khởi đầu 500 mg'))
+  expect(screen.getByRole('button', { name: 'sources.saveNote' })).toBeEnabled()
+})
+
 it('opens an insight', async () => {
   show('insight')
   expect(await screen.findByText('Chống chỉ định khi eGFR dưới 30')).toBeTruthy()

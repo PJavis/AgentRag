@@ -309,7 +309,7 @@ async def chat(body: ChatQuestion):
             conversation_id=cid,
         )
         assistant_content = result.get("answer", "")
-        await store.append_message(
+        stored = await store.append_message(
             conversation_id=cid,
             role="assistant",
             content=assistant_content,
@@ -318,7 +318,7 @@ async def chat(body: ChatQuestion):
             timings_ms=result.get("timings_ms", {}),
             extra_metadata={"document_title": document_title},
         )
-        await record_turn_memory(cid, question, assistant_content)
+        await record_turn_memory(cid, question, assistant_content, stored)
         result["conversation_id"] = cid
         return result
     except RateLimitError as exc:

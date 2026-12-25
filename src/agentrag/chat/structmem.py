@@ -25,7 +25,7 @@ from openai import AsyncOpenAI
 
 from src.agentrag.config import settings
 from src.agentrag.ingestion.embedders.factory import build_embedding_provider
-from src.agentrag.ingestion.stores.elasticsearch_store import with_id
+from src.agentrag.ingestion.stores.elasticsearch_store import _get_shared_es_client, with_id
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +97,9 @@ async def create_memory_index(es: AsyncElasticsearch, index: str, dims: int) -> 
                     "index": True,
                     "similarity": "cosine",
                 },
-                # Entry-only.
+                # The stored answer it is from (of a synthesis: whose job made it).
                 "turn_id": {"type": "keyword"},
+                # Entry-only.
                 "turn_timestamp": {"type": "date"},
                 "entry_type": {"type": "keyword"},
                 "subject": {"type": "keyword"},
@@ -124,7 +125,7 @@ class ChatMemoryService:
     """
 
     def __init__(self) -> None:
-        self._es = AsyncElasticsearch([settings.ELASTICSEARCH_URL])
+        self._es = _get_shared_es_client()
         # R4: single index, kind ∈ {entry, synthesis}.
         self._index = settings.CHAT_MEMORY_INDEX
         self._embedder = build_embedding_provider(settings)
@@ -358,8 +359,31 @@ class ChatMemoryService:
         except Exception:
             return 0
 
-    async def consolidate(self, conversation_id: str) -> None:
-        """Cross-turn consolidation: tổng hợp entries thành higher-level hypotheses."""
+    async def forget_since(self, conversation_id: str, since: str) -> None:
+        """Delete what was learned from the turns of a chat from `since` on, and what was
+        concluded after it. Older facts stay."""
+        await self._forget(conversation_id, {"bool": {"should": [
+            {"range": {"turn_timestamp": {"gte": since}}},
+            {"range": {"created_at": {"gte": since}}},
+        ]}})
+
+    async def forget_turn(self, conversation_id: str, turn_id: str) -> None:
+        """Delete what the job of one turn wrote."""
+        await self._forget(conversation_id, with_id("turn_id", [turn_id]))
+
+    async def _forget(self, conversation_id: str, which: dict[str, Any]) -> None:
+        # Entries written in the last second are not searchable yet, and
+        # delete_by_query only sees what is.
+        await self._es.indices.refresh(index=self._index, ignore_unavailable=True)
+        await self._es.delete_by_query(
+            index=self._index,
+            body={"query": {"bool": {"filter": [with_id("conversation_id", [conversation_id]), which]}}},
+            conflicts="proceed", refresh=True, ignore_unavailable=True,
+        )
+
+    async def consolidate(self, conversation_id: str, turn_id: str) -> None:
+        """Cross-turn consolidation: tổng hợp entries thành higher-level hypotheses.
+        `turn_id`: the turn whose job this is."""
         try:
             if not await self._es.indices.exists(index=self._index):
                 return
@@ -443,6 +467,7 @@ class ChatMemoryService:
                         body={
                             "kind": "synthesis",
                             "conversation_id": conversation_id,
+                            "turn_id": turn_id,
                             "content": entry.get("content", ""),
                             "hypothesis_type": entry.get("hypothesis_type", ""),
                             "supporting_entry_ids": entry.get("supporting_entry_ids", []),
@@ -468,3 +493,15 @@ class ChatMemoryService:
 
         except Exception as exc:
             logger.warning("ChatMemory.consolidate failed for %s: %s", conversation_id, exc)
+
+
+_SHARED: ChatMemoryService | None = None
+
+
+def chat_memory_service() -> ChatMemoryService:
+    """The one of this process. With clients of its own for each question and job, which nobody
+    closed, a new connection could hang for 10 seconds and the job was lost."""
+    global _SHARED
+    if _SHARED is None:
+        _SHARED = ChatMemoryService()
+    return _SHARED

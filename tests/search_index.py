@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime
 from types import SimpleNamespace
 
 from elasticsearch import ApiError, BadRequestError, NotFoundError
@@ -22,6 +23,9 @@ def _matches(row: dict, query: dict | list, as_text: bool = False) -> bool:
                 and (not should or sum(_matches(row, q, as_text) for q in should) >= needed))
     if kind in ("match_all", "match"):
         return True
+    if kind == "range":
+        (field, limits), = what.items()
+        return field in row and datetime.fromisoformat(row[field]) >= datetime.fromisoformat(limits["gte"])
     field = what["field"] if kind == "exists" else next(iter(what))
     name = field.removesuffix(".keyword")
     value = row.get(name)
@@ -86,6 +90,12 @@ class SearchIndex:
 
     async def close(self) -> None:
         pass
+
+    async def index(self, *, index, body, **_kw) -> None:
+        self.rows[index].append({"_id": f"{index}-{len(self.asked)}-{len(self.rows[index])}", **body})
+
+    async def update(self, *, index, id, body) -> None:
+        next(row for row in self.rows[index] if row["_id"] == id).update(body["doc"])
 
     async def bulk(self, *, body, **_kw):
         """Writes, deletes by id, and changes what `mark_entries_consolidated` marks."""

@@ -18,6 +18,10 @@ from src.agentrag.chat import turns
 from src.agentrag.config import settings
 
 
+#: What append_message() returns, as far as it matters here.
+STORED = {"message_id": str(uuid.uuid4()), "created_at": "2026-12-24T08:00:00+00:00"}
+
+
 class FakePool:
     def __init__(self, fail: bool = False):
         self.jobs: list[tuple[str, dict]] = []
@@ -41,24 +45,26 @@ def pool(monkeypatch):
 
 
 async def test_record_turn_memory_enqueues_chat_memory(pool):
-    assert await turns.record_turn_memory("c1", "q?", "answer") is True
+    assert await turns.record_turn_memory("c1", "q?", "answer", STORED) is True
     [(name, kw)] = pool.jobs
     assert name == "chat_memory"
     assert kw["conversation_id"] == "c1"
     assert kw["user_message"] == "q?" and kw["assistant_message"] == "answer"
-    uuid.UUID(kw["turn_id"])
-    assert kw["turn_timestamp"].endswith("+00:00")
+    # By these Regenerate finds what was remembered of the answers that it replaces.
+    assert kw["turn_id"] == STORED["message_id"] and kw["turn_timestamp"] == STORED["created_at"]
 
 
-@pytest.mark.parametrize("question,answer", [("q", ""), ("q", "   "), ("", "a")])
-async def test_no_memory_for_empty_turns(pool, question, answer):
-    assert await turns.record_turn_memory("c1", question, answer) is False
+@pytest.mark.parametrize("question,answer,stored", [
+    ("q", "", True), ("q", "   ", True), ("", "a", True), ("q", "a", False),
+])
+async def test_no_memory_for_empty_or_unsaved_turns(pool, question, answer, stored):
+    assert await turns.record_turn_memory("c1", question, answer, STORED if stored else None) is False
     assert pool.jobs == []
 
 
 async def test_disabled_flag_skips(pool, monkeypatch):
     monkeypatch.setattr(settings, "CHAT_STRUCTMEM_ENABLED", False)
-    assert await turns.record_turn_memory("c1", "q", "a") is False
+    assert await turns.record_turn_memory("c1", "q", "a", STORED) is False
     assert pool.jobs == []
 
 
@@ -68,7 +74,7 @@ async def test_enqueue_failure_does_not_raise(monkeypatch):
 
     monkeypatch.setattr(pool_mod, "get_pool", lambda: FakePool(fail=True))
     monkeypatch.setattr(settings, "CHAT_STRUCTMEM_ENABLED", True)
-    assert await turns.record_turn_memory("c1", "q", "a") is False
+    assert await turns.record_turn_memory("c1", "q", "a", STORED) is False
 
 
 async def test_load_history_uses_configured_window(monkeypatch):

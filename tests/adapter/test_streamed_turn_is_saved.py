@@ -54,7 +54,7 @@ def turn(monkeypatch):
     async def attach(_id, appended, follow_ups):
         log.append(("suggestions saved", appended["message_id"], follow_ups))
 
-    async def remember(_id, question, answer):
+    async def remember(_id, question, answer, _stored):
         log.append(("remembered", question, answer))
 
     async def nothing(*_a, **_kw):

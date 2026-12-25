@@ -572,9 +572,8 @@ class AgentService:
         if not settings.CHAT_STRUCTMEM_ENABLED or not conversation_id:
             return []
         try:
-            from src.agentrag.chat.structmem import ChatMemoryService
-            svc = ChatMemoryService()
-            return await svc.retrieve(conversation_id, question)
+            from src.agentrag.chat.structmem import chat_memory_service
+            return await chat_memory_service().retrieve(conversation_id, question)
         except Exception:
             return []
 

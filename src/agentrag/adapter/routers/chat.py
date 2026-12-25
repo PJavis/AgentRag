@@ -38,6 +38,7 @@ from src.agentrag.agent.service import NO_ANSWER_MESSAGE, _any_of
 from src.agentrag.chat.history import CHAT_UPLOADS, ConversationStore, chat_upload_dir
 from src.agentrag.chat.turns import (
     attach_follow_ups,
+    forget_turns_since,
     load_history,
     record_turn_memory,
     save_question,
@@ -575,7 +576,7 @@ async def execute_chat(body: ExecuteChatRequest, request: Request):
         )
     except Exception:
         _log.exception("execute_chat: append_message(assistant) failed")
-    await record_turn_memory(body.session_id, body.message, result.get("answer", ""))
+    await record_turn_memory(body.session_id, body.message, result.get("answer", ""), appended)
 
     # B2 — Follow-up suggestions. Best-effort: log + ignore on failure.
     follow_ups: list[str] = []
@@ -756,6 +757,9 @@ async def regenerate_chat(body: RegenerateChatRequest, request: Request):
     )
     for stale in msgs[target_idx:]:
         await store.delete_message(body.session_id, stale["message_id"])
+    await forget_turns_since(body.session_id, msgs[user_idx])
+    if result.get("reasoning_path") != "summary_mapreduce":  # see save_streamed_turn
+        await record_turn_memory(body.session_id, user_question, result["answer"], appended)
 
     # Follow-ups (best-effort, mirrors execute_chat)
     follow_ups: list[str] = []
@@ -1058,7 +1062,7 @@ async def send_message(
             pass
         # Persist follow_ups on the assistant turn so they survive a reload.
         await attach_follow_ups(session_id, appended, follow_ups)
-        await record_turn_memory(session_id, body.message, answer)
+        await record_turn_memory(session_id, body.message, answer, appended)
 
         on_sources = [
             {

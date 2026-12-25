@@ -95,6 +95,7 @@ async def test_memory_written_while_the_chat_was_being_deleted_is_removed(db, pu
         chat = Conversation(id=uuid.uuid4())
         s.add(chat)
         await s.commit()
+    answer = await ConversationStore().append_message(str(chat.id), "assistant", "a")
     turns: list[str] = []
 
     class _Memory:
@@ -106,9 +107,9 @@ async def test_memory_written_while_the_chat_was_being_deleted_is_removed(db, pu
         async def count_unconsolidated(self, _conversation_id):
             return 0
 
-    monkeypatch.setattr(structmem, "ChatMemoryService", _Memory)
+    monkeypatch.setattr(structmem, "chat_memory_service", _Memory)
     job = {"conversation_id": str(chat.id), "user_message": "q", "assistant_message": "a",
-           "turn_id": "t", "turn_timestamp": "now"}
+           "turn_id": answer["message_id"], "turn_timestamp": answer["created_at"]}
 
     await functions.chat_memory({}, **job)
     assert purged == [str(chat.id)]

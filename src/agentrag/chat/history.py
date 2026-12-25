@@ -176,6 +176,16 @@ class ConversationStore:
             for item in reversed(messages)
         ]
 
+    async def has_message(self, conversation_id: str, message_id: str) -> bool:
+        try:
+            conversation_uuid = uuid.UUID(conversation_id)
+            message_uuid = uuid.UUID(message_id)
+        except ValueError:
+            return False
+        async with AsyncSessionLocal() as session:
+            message = await session.get(ChatMessage, message_uuid)
+            return message is not None and message.conversation_id == conversation_uuid
+
     async def delete_message(self, conversation_id: str, message_id: str) -> bool:
         """Delete a single chat message by id. Used by regenerate flow to
         drop the stale assistant turn before re-running the agent."""

@@ -11,9 +11,9 @@ routes in main.py, and the adapter's notebook (`/chat/execute`,
   20 on notebook chat and 10 on source chat;
 - the follow-up persistence block was copy-pasted twice.
 
-Regenerate deliberately does NOT record memory: the original turn was already
-recorded and StructMem has no delete-by-turn, so recording again would store
-both answers.
+Regenerate forgets what was remembered from the question on, and then records
+the new answer like any other: otherwise the next question would be answered
+with facts of an answer that is gone.
 
 The chat in the terminal (cli/chat.py) takes its history from here as well.
 
@@ -27,7 +27,6 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from datetime import UTC, datetime
 from typing import Any
 
 import anyio
@@ -63,14 +62,16 @@ async def record_turn_memory(
     conversation_id: str,
     question: str,
     answer: str,
+    stored: dict | None,
 ) -> bool:
-    """Enqueue the `chat_memory` job for a finished turn.
+    """Enqueue the `chat_memory` job for a finished turn. `stored` is what
+    append_message() returned for the answer.
 
     Returns True only when a job was actually enqueued. An empty answer is not
-    memory. Enqueue errors are logged, never raised: the answer has already been
-    produced and persisted by the time this runs.
+    memory, nor is one that could not be stored. Enqueue errors are logged, never
+    raised: the answer has already been produced and persisted by the time this runs.
     """
-    if not settings.CHAT_STRUCTMEM_ENABLED:
+    if not settings.CHAT_STRUCTMEM_ENABLED or not stored:
         return False
     if not (answer or "").strip() or not (question or "").strip():
         return False
@@ -82,13 +83,26 @@ async def record_turn_memory(
             conversation_id=conversation_id,
             user_message=question,
             assistant_message=answer,
-            turn_id=str(uuid.uuid4()),
-            turn_timestamp=datetime.now(UTC).isoformat(),
+            turn_id=stored["message_id"],
+            turn_timestamp=stored["created_at"],
         )
         return True
     except Exception:
         logger.exception("record_turn_memory: enqueue chat_memory failed for %s", conversation_id)
         return False
+
+
+async def forget_turns_since(conversation_id: str, question: dict) -> None:
+    """The answer to this stored question and all that came later were replaced:
+    remove them from the chat memory. Best effort, the new answer is stored already."""
+    if not settings.CHAT_STRUCTMEM_ENABLED:
+        return
+    try:
+        from src.agentrag.chat.structmem import chat_memory_service
+
+        await chat_memory_service().forget_since(conversation_id, question["created_at"])
+    except Exception:
+        logger.exception("forget_turns_since: a replaced answer of %s is still remembered", conversation_id)
 
 
 def read_frame(frame: str) -> tuple[str, dict[str, Any]]:
@@ -179,7 +193,7 @@ async def save_streamed_turn(
             conversation_id, saved, await _suggest(question, answer, done.get("citations") or [])
         )
     if remember:
-        await record_turn_memory(conversation_id, question, answer)
+        await record_turn_memory(conversation_id, question, answer, saved)
 
 
 async def _suggest(question: str, answer: str, citations: list[dict[str, Any]]) -> list[str]:

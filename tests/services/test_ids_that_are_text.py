@@ -71,5 +71,5 @@ async def test_the_memory_of_a_chat(index):
 
     assert [hit["content"] for hit in await memory.retrieve(chat, "liều")] == [chat]
     assert await memory.count_unconsolidated(chat) == 1
-    await memory.consolidate(chat)
+    await memory.consolidate(chat, "turn")
     assert len(summed_up) == 1 and chat in summed_up[0]

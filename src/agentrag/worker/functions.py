@@ -138,16 +138,17 @@ async def chat_memory(
     turn_id: str,
     turn_timestamp: str,
 ) -> None:
-    """Extract dual-perspective memory entries from a chat turn and trigger consolidation if needed."""
+    """Extract dual-perspective memory entries from a chat turn and trigger consolidation if needed.
+    `turn_id` is the id of the stored answer: one that was deleted or replaced is not remembered."""
     from src.agentrag.chat.history import ConversationStore
-    from src.agentrag.chat.structmem import ChatMemoryService
+    from src.agentrag.chat.structmem import chat_memory_service
     from src.agentrag.config import settings
 
     store = ConversationStore()
-    if await store.get_conversation(conversation_id) is None:
-        logger.info("chat_memory: conversation %s was deleted; skipped", conversation_id)
+    if not await store.has_message(conversation_id, turn_id):
+        logger.info("chat_memory: answer %s of conversation %s is gone; skipped", turn_id, conversation_id)
         return
-    svc = ChatMemoryService()
+    svc = chat_memory_service()
     await svc.process_turn(
         conversation_id=conversation_id,
         user_message=user_message,
@@ -162,7 +163,9 @@ async def chat_memory(
             conversation_id,
             count,
         )
-        await svc.consolidate(conversation_id)
+        await svc.consolidate(conversation_id, turn_id)
+    # Deleted or replaced while this job ran: remove what it just wrote.
     if await store.get_conversation(conversation_id) is None:
-        # Deleted while this job ran: remove what it just wrote.
         await store.purge_artifacts([conversation_id])
+    elif not await store.has_message(conversation_id, turn_id):
+        await svc.forget_turn(conversation_id, turn_id)

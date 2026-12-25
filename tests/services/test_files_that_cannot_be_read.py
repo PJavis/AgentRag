@@ -91,6 +91,8 @@ async def test_the_files_after_a_bad_one_are_ingested(folder, monkeypatch, name,
 
     assert (files[name]["status"], "document_id" in files[name]) == ("failed", False)
     assert why in files[name]["skip_reason"]
+    # Readers see the reason. Where the server keeps its files is not for them.
+    assert str(folder.path) not in files[name]["skip_reason"]
     assert {r[0] for r in FakeES.rows} == {files["a.md"]["document_id"], files["c.md"]["document_id"]}
     assert [run[k] for k in ("status", "ingested", "failed", "total")] == ["partial", 2, 1, 3]
 
@@ -105,7 +107,7 @@ async def test_a_file_without_read_permission_is_named(folder):
     (folder.path / "b.md").chmod(0)
     _, files = await folder()
     assert [f["status"] for f in files.values()] == ["ingested", "failed", "ingested"]
-    assert "Permission denied" in files["b.md"]["skip_reason"]
+    assert files["b.md"]["skip_reason"].endswith("Permission denied: 'b.md'")
 
 
 @pytest.mark.needs_postgres

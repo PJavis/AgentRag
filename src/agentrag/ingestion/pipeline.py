@@ -806,7 +806,9 @@ async def ingest_folder(
                 await ingest_file(doc, report)
             except Exception as exc:  # noqa: BLE001 — a bad file must not stop the others
                 logger.exception("ingest of %r failed", doc["source_id"])
-                await _report_failure(report, str(exc) or type(exc).__name__)
+                # Readers see it: with the name of the file, not with its place on the server.
+                reason = str(exc).replace(doc["file_path"], Path(doc["file_path"]).name)
+                await _report_failure(report, reason or type(exc).__name__)
                 if isinstance(exc, _SERVER_AWAY):
                     stopped_by = report["skip_reason"]
 

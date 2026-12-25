@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from src.agentrag.config import settings
 from src.agentrag.database import AsyncSessionLocal
@@ -71,11 +71,13 @@ async def _outdated(job: GraphIngestJob) -> bool:
 
 async def _update_row(document_id: uuid.UUID, **values: Any) -> None:
     """What is "failed" stays that way. While this job runs, the vision job can find that nobody
-    can describe the pictures of a scan, and a delete that not all of the search index lets go."""
+    can describe the pictures of a scan, and a delete that not all of the search index lets go.
+    So does what Retry has put back to "pending": the next ingest would find it finished."""
     async with AsyncSessionLocal() as session:
         await session.execute(
             update(Document)
-            .where(Document.id == document_id, Document.graph_status.is_distinct_from("failed"))
+            .where(Document.id == document_id, or_(
+                Document.graph_status.is_(None), Document.graph_status.not_in(("failed", "pending", "parsing"))))
             .values(**values)
         )
         await session.commit()

@@ -417,21 +417,27 @@ async def test_facts_of_a_document_deleted_during_the_extraction_are_removed(db,
     assert memory.facts == []
 
 
-async def test_facts_do_not_hide_that_a_delete_was_refused(db, indexed, memory, monkeypatch, tmp_path):
-    """Its passages may be gone, and the source was listed as completed again."""
+@pytest.mark.parametrize("afterwards", ["failed", "pending", "parsing"])
+async def test_facts_do_not_hide_that_a_delete_was_refused(db, indexed, memory, monkeypatch, tmp_path, afterwards):
+    """Its passages may be gone, and the source was listed as completed again. After a click on
+    Retry too: the ingest then found a finished document, and skipped the file."""
     async def _refused(*_args, **_kw):
         return {"seg": 2, "mem": "error:ApiError"}
 
     async def _delete():
         with pytest.raises(SearchIndexDown):
             await delete_document(indexed)
+        if afterwards != "failed":
+            async with db() as s:
+                (await s.get(Document, indexed)).graph_status = afterwards
+                await s.commit()
 
     monkeypatch.setattr(memory, "delete_document", _refused)
     _Extractor.meanwhile = _delete
     await _extract_facts(db, indexed, tmp_path)
     async with db() as s:
         doc = await s.get(Document, indexed)
-    assert doc.graph_status == "failed" and "not completely deleted" in doc.graph_last_error
+    assert doc.graph_status == afterwards and "not completely deleted" in doc.graph_last_error
 
 
 @pytest.mark.parametrize("changed", ["before the job", "during the extraction", "not at all"])

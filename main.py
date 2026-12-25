@@ -113,7 +113,7 @@ async def config_validate():
 
 @app.get("/health/providers")
 async def provider_health():
-    report = collect_provider_health(settings)
+    report = await asyncio.to_thread(collect_provider_health, settings)
     if not report["ok"]:
         raise HTTPException(status_code=400, detail=report)
     return report

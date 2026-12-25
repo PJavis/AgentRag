@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
 from scripts.ops.stack_monitor import (
     FAIL,
     OK,
@@ -113,3 +123,55 @@ def test_tei_cpu_fallback_is_warn():
 
 def test_tei_on_gpu_is_ok():
     assert classify_tei_device("agentrag-tei", "Starting Bert model on Cuda(CudaDevice(DeviceId(1)))")[0] == OK
+
+
+# ── make health ──────────────────────────────────────────────────────────────
+
+UP = {"reachable": True}
+WELL = {"ok": True, "validation_error": None, "providers": {"agent": UP, "embedding": {"reachable": None}},
+        "infra": {"elasticsearch": UP}}
+NO_INDEX = {**WELL, "infra": {"elasticsearch": {"reachable": False}}}
+BAD_SETTINGS = {"detail": {**WELL, "ok": False, "validation_error": "EMBEDDING_MODEL is missing"}}
+
+
+@pytest.mark.parametrize("status, answer, token, expected", [
+    (200, WELL, "t", (0, "OK")),
+    (200, NO_INDEX, "t", (1, "elasticsearch")),
+    (400, BAD_SETTINGS, "t", (2, "EMBEDDING_MODEL is missing")),
+    (200, WELL, "", (2, "AGENTRAG_API_TOKEN")),
+    (None, None, "t", (2, "does not answer")),
+], ids=["all is well", "a service is away", "settings are wrong", "no token", "no api"])
+def test_health_is_green_only_when_everything_can_be_reached(status, answer, token, expected):
+    """It failed on a healthy installation without saying that a token is missing, and with
+    one it said ok while the search index was away."""
+
+    class Api(BaseHTTPRequestHandler):
+        def do_GET(self):
+            allowed = self.headers.get("Authorization") == "Bearer t"
+            self.send_response(status if allowed else 401)
+            self.end_headers()
+            self.wfile.write(json.dumps(answer if allowed else {"detail": "Unauthorized"}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Api)
+    url = f"http://127.0.0.1:{server.server_port}"
+    if status is None:
+        server.server_close()
+    else:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(__file__).resolve().parents[2]
+    run = subprocess.run([sys.executable, "scripts/ops/stack_monitor.py", "--api-only", "--api-url", url], cwd=root,
+                         env={**os.environ, "AGENTRAG_API_TOKEN": token, "OPEN_NOTEBOOK_PASSWORD": ""},
+                         capture_output=True, text=True, timeout=60)
+    if status is not None:
+        server.shutdown()
+        server.server_close()
+    code, said = expected
+    assert (run.returncode, said in run.stdout) == (code, True), run.stdout + run.stderr
+
+
+def test_make_health_uses_it():
+    lines = (Path(__file__).resolve().parents[2] / "Makefile").read_text(encoding="utf-8")
+    assert "stack_monitor.py --api-only" in lines.split("\nhealth:\n")[1].split("\n\n")[0]

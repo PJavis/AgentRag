@@ -4,7 +4,7 @@
 #   make install            docker up + uv sync + npm install + alembic migrate
 #   make seed-ontology      seed medical taxonomy + backfill ES tags  (S5)
 #   make dev                api + worker + frontend  (foreground, Ctrl+C all)
-#   make health             curl /config/validate + /on/api/auth/status
+#   make health             what the running API can reach (needs a token)
 #
 # RUN A SINGLE COMPONENT
 #   make api                FastAPI dev server   (reload)
@@ -363,12 +363,11 @@ deepclean: clean
 
 # ── Tests / health ────────────────────────────────────────────────────────────
 
+# Exit code 0 only when the API answers and reaches everything it needs. It asks with
+# AGENTRAG_API_TOKEN (environment or .env), else with OPEN_NOTEBOOK_PASSWORD.
 .PHONY: health
 health:
-	@# Root routes need a bearer token: AGENTRAG_API_TOKEN, else OPEN_NOTEBOOK_PASSWORD from .env.
-	@TOKEN="$${AGENTRAG_API_TOKEN:-$$(.venv/bin/python -c 'from src.agentrag.config import settings; print(settings.OPEN_NOTEBOOK_PASSWORD or "")' 2>/dev/null | tail -n 1)}"; \
-	curl -fsS -H "Authorization: Bearer $$TOKEN" http://127.0.0.1:$(API_PORT)/config/validate || (echo "API not reachable on :$(API_PORT), or token rejected"; exit 1)
-	@curl -fsS http://127.0.0.1:$(API_PORT)/on/api/auth/status
+	@uv run python scripts/ops/stack_monitor.py --api-only --api-url http://127.0.0.1:$(API_PORT)
 
 .PHONY: test
 test:

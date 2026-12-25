@@ -9,6 +9,7 @@ balance) and, with --chat, one real /chat turn whose PAYLOAD is validated —
     python scripts/ops/stack_monitor.py            # free checks only
     python scripts/ops/stack_monitor.py --chat     # + one real chat turn (costs one answer call)
     python scripts/ops/stack_monitor.py --json
+    python scripts/ops/stack_monitor.py --api-only   # `make health`: what the api itself can reach
 
 Exit code: 0 all OK, 1 at least one WARN, 2 at least one FAIL.
 Triage of known-benign warnings: .claude/skills/agentrag-stack-monitor/SKILL.md
@@ -223,26 +224,39 @@ def _timed(name: str, fn) -> Check:
 
 # ── probes ───────────────────────────────────────────────────────────────────
 
-def run_checks(settings, api_url: str, chat: bool, chat_question: str) -> list[Check]:
+def check_api(api_url: str, headers: dict) -> tuple[str, str]:
+    try:
+        status, body = _http("GET", f"{api_url}/health/providers", headers=headers, timeout=15)
+    except OSError as exc:
+        return FAIL, f"{api_url} does not answer: {exc}"
+    if status == 401:
+        return FAIL, ("api up, but only a signed-in user may ask what it can reach: put the token of a login "
+                      "(POST /on/api/auth/login) or OPEN_NOTEBOOK_PASSWORD into AGENTRAG_API_TOKEN")
+    report = body.get("detail", body) if isinstance(body, dict) else {}
+    if isinstance(report, dict) and report.get("validation_error"):
+        return FAIL, f"settings: {report['validation_error']}"
+    if status != 200:
+        return FAIL, f"HTTP {status}: {str(body)[:160]}"
+    # reachable=None means "not probed" (e.g. an API on the internet) — not down.
+    down = [k for part in ("providers", "infra") for k, v in (report.get(part) or {}).items()
+            if v.get("reachable") is False]
+    if down:
+        return WARN, f"api up, but it cannot reach: {', '.join(down)}"
+    return OK, "api up, providers/infra reachable from api"
+
+
+def run_checks(settings, api_url: str, chat: bool, chat_question: str, api_only: bool = False) -> list[Check]:
     checks: list[Check] = []
 
     def config():
         from src.agentrag.config_validation import validate_settings
         validate_settings(settings)
         return OK, "validate_settings passed (host .env)"
+    api = _timed("api", lambda: check_api(api_url, _api_headers(settings)))
+    if api_only:
+        return [api]
     checks.append(_timed("config", config))
-
-    def api():
-        status, body = _http("GET", f"{api_url}/health/providers", headers=_api_headers(settings))
-        if status != 200:
-            return FAIL, f"HTTP {status}: {str(body)[:160]}"
-        down = [k for k, v in (body.get("providers") or {}).items() if v.get("reachable") is False]
-        # reachable=None means "not probed" (e.g. no port inferable) — not down.
-        down += [k for k, v in (body.get("infra") or {}).items() if v.get("reachable") is False]
-        if down:
-            return WARN, f"api up, but it cannot reach: {down}"
-        return OK, "api up, providers/infra reachable from api"
-    checks.append(_timed("api", api))
+    checks.append(api)
 
     checks.append(_timed("postgres", lambda: _tcp(
         f"tcp://{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}", 5432)))
@@ -357,12 +371,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-url", default="http://127.0.0.1:8000")
     parser.add_argument("--chat", action="store_true", help="also run one real /chat turn (costs an answer call)")
     parser.add_argument("--chat-question", default=DEFAULT_CHAT_QUESTION)
+    parser.add_argument("--api-only", action="store_true", help="only ask the api what it can reach")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     from src.agentrag.config import settings
 
-    checks = run_checks(settings, args.api_url.rstrip("/"), args.chat, args.chat_question)
+    checks = run_checks(settings, args.api_url.rstrip("/"), args.chat, args.chat_question, args.api_only)
     worst = max((_SEVERITY[c.status] for c in checks), default=0)
 
     if args.json:

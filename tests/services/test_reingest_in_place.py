@@ -49,6 +49,9 @@ class FakeES:
         FakeES.rows += [(document_id, c["content"]) for c in chunks]
         FakeES.titles.add(title)
 
+    async def index_entries(self, entries):
+        assert entries == []  # nobody extracts facts here
+
 
 class _Chunker:
     def __init__(self, **_kw):

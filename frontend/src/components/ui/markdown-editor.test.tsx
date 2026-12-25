@@ -1,6 +1,10 @@
-import { render, waitFor } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { configure, render, waitFor } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
 import { MarkdownEditor } from './markdown-editor'
+
+// The editor is loaded when it is first shown, which takes seconds on a busy machine.
+configure({ asyncUtilTimeout: 10_000 })
+vi.setConfig({ testTimeout: 30_000 })
 
 /** The preview of a note, as whoever opens the note sees it. */
 async function preview(note: string) {

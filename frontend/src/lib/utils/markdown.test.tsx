@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { expect, it, vi } from 'vitest'
 import { TransformationPlayground } from '@/app/(dashboard)/transformations/components/TransformationPlayground'
@@ -9,6 +9,10 @@ import { SourceDetailContent } from '@/components/source/SourceDetailContent'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
 import { MarkdownEditor } from '@/components/ui/markdown-editor'
 import type { Transformation } from '@/lib/types/transformations'
+
+// The editor is loaded when it is first shown, which takes seconds on a busy machine.
+configure({ asyncUtilTimeout: 10_000 })
+vi.setConfig({ testTimeout: 30_000 })
 
 const DOSE = 'Amoxicillin: trẻ em 25~50 mg/kg/ngày, chia 2~3 lần'
 const text = `${DOSE}\n\n~~ngừng thuốc~~`

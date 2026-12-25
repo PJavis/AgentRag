@@ -352,6 +352,8 @@ export const zhTW = {
     readingTimeTitle: "預計閱讀時間",
     answerFailed: "無法產生回答",
     answerIncomplete: "此回答不完整",
+    regenerate: "重新產生回答",
+    regenerateDeletes: "對話將從新的回答繼續。將連同回答一起刪除的後續問題數：{count}",
     generationStopped: "已停止產生",
     sessions: "對話",
     sessionTitlePlaceholder: "在此輸入標題...",

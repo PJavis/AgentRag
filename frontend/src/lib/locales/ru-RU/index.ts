@@ -352,6 +352,8 @@ export const ruRU = {
     readingTimeTitle: "Примерное время чтения",
     answerFailed: "Не удалось сгенерировать ответ",
     answerIncomplete: "Этот ответ не завершён",
+    regenerate: "Сгенерировать ответ заново",
+    regenerateDeletes: "Разговор продолжится с нового ответа. Следующих вопросов, которые будут удалены вместе с ответами: {count}",
     generationStopped: "Генерация остановлена",
     sessions: "Сессии",
     sessionTitlePlaceholder: "Введите название...",

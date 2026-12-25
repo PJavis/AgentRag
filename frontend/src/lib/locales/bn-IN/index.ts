@@ -352,6 +352,8 @@ export const bnIN = {
     readingTimeTitle: "আনুমানিক পড়ার সময়",
     answerFailed: "উত্তর তৈরি করা যায়নি",
     answerIncomplete: "এই উত্তরটি অসম্পূর্ণ",
+    regenerate: "উত্তরটি আবার তৈরি করুন",
+    regenerateDeletes: "নতুন উত্তর থেকে কথোপকথন চলবে। পরের যতগুলো প্রশ্ন উত্তরসহ মুছে যাবে: {count}",
     generationStopped: "জেনারেশন থামানো হয়েছে",
     sessions: "সেশনগুলি",
     sessionTitlePlaceholder: "এখানে একটি শিরোনাম লিখুন...",

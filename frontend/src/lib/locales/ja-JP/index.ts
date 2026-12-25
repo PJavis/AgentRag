@@ -352,6 +352,8 @@ export const jaJP = {
     readingTimeTitle: "推定読了時間",
     answerFailed: "回答を生成できませんでした",
     answerIncomplete: "この回答は途中で終わっています",
+    regenerate: "回答をもう一度生成",
+    regenerateDeletes: "会話は新しい回答から続きます。回答とともに削除される以降の質問の数: {count}",
     generationStopped: "生成を停止しました",
     sessions: "セッション",
     sessionTitlePlaceholder: "タイトルを入力...",

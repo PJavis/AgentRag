@@ -18,6 +18,7 @@ import { DomainFilter } from './DomainFilter'
 import { VerbosityToggle } from './VerbosityToggle'
 import { TraceDialog } from './TraceDialog'
 import { Network } from 'lucide-react'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { ContextIndicator } from '@/components/common/ContextIndicator'
 import { SessionManager } from '@/components/source/SessionManager'
 import { MessageActions } from '@/components/source/MessageActions'
@@ -109,6 +110,9 @@ export function ChatPanel({
   const attachedPreview = attachedImage ? URL.createObjectURL(attachedImage) : null
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [traceMessage, setTraceMessage] = useState<ChatMessage | null>(null)
+  // The answer that is to be made again, and how many questions after it go with the old one
+  const [toRegenerate, setToRegenerate] = useState({ id: '', later: 0 })
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const { handleReferenceClick, handleCitationClick } = useReferenceClicks()
@@ -186,6 +190,9 @@ export function ChatPanel({
   const lastMessage = messages[messages.length - 1]
   const streamingMsgId =
     isStreaming && lastMessage?.type === 'ai' ? lastMessage.id : null
+
+  const regenerate = (messageId: string) =>
+    onRegenerateMessage?.(messageId, contextType === 'notebook' ? domainFilter : undefined, verbosity)
 
   // Fixed universal starters (instant, client-side). `q` is the prompt sent.
   const FIXED_STARTERS: { label: string; q: string }[] = [
@@ -416,15 +423,14 @@ export function ChatPanel({
                               size="icon"
                               className="h-7 w-7"
                               disabled={isStreaming}
-                              onClick={() =>
-                                onRegenerateMessage(
-                                  message.id,
-                                  contextType === 'notebook' ? domainFilter : undefined,
-                                  verbosity,
-                                )
-                              }
-                              title="Sinh lại câu trả lời"
-                              aria-label="Sinh lại câu trả lời"
+                              onClick={() => {
+                                const later = messages.slice(messageIndex).filter(m => m.type === 'human').length
+                                if (!later) return regenerate(message.id)
+                                setToRegenerate({ id: message.id, later })
+                                setConfirmRegenerate(true)
+                              }}
+                              title={t('chat.regenerate')}
+                              aria-label={t('chat.regenerate')}
                             >
                               <RefreshCcw className="h-3.5 w-3.5" />
                             </Button>
@@ -645,6 +651,14 @@ export function ChatPanel({
       open={!!traceMessage}
       onOpenChange={(v) => { if (!v) setTraceMessage(null) }}
       message={traceMessage as never}
+    />
+    <ConfirmDialog
+      open={confirmRegenerate}
+      onOpenChange={setConfirmRegenerate}
+      title={t('chat.regenerate')}
+      description={t('chat.regenerateDeletes').replace('{count}', String(toRegenerate.later))}
+      confirmVariant="destructive"
+      onConfirm={() => regenerate(toRegenerate.id)}
     />
     </>
   )

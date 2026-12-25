@@ -352,6 +352,8 @@ export const itIT = {
     readingTimeTitle: "Tempo di lettura stimato",
     answerFailed: "Impossibile generare una risposta",
     answerIncomplete: "Questa risposta è incompleta",
+    regenerate: "Genera di nuovo la risposta",
+    regenerateDeletes: "La conversazione riprende dalla nuova risposta. Domande successive che verranno eliminate con le relative risposte: {count}",
     generationStopped: "Generazione interrotta",
     sessions: "Sessioni",
     sessionTitlePlaceholder: "Digita un titolo qui...",

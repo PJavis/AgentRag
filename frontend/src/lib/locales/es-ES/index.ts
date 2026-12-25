@@ -352,6 +352,8 @@ export const esES = {
     readingTimeTitle: "Tiempo estimado de lectura",
     answerFailed: "No se pudo generar una respuesta",
     answerIncomplete: "Esta respuesta está incompleta",
+    regenerate: "Generar la respuesta de nuevo",
+    regenerateDeletes: "La conversación continúa a partir de la nueva respuesta. Preguntas posteriores que se eliminarán con sus respuestas: {count}",
     generationStopped: "Generación detenida",
     sessions: "Sesiones",
     sessionTitlePlaceholder: "Escribe un título aquí...",

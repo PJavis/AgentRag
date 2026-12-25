@@ -352,6 +352,8 @@ export const ptBR = {
     readingTimeTitle: "Tempo estimado de leitura",
     answerFailed: "Não foi possível gerar uma resposta",
     answerIncomplete: "Esta resposta está incompleta",
+    regenerate: "Gerar a resposta novamente",
+    regenerateDeletes: "A conversa continua a partir da nova resposta. Perguntas posteriores que serão excluídas com as respostas: {count}",
     generationStopped: "Geração interrompida",
     sessions: "Sessões",
     sessionTitlePlaceholder: "Digite um título aqui...",

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage } from '@/lib/types/api'
 import { ChatPanel } from './ChatPanel'
 
+vi.mock('@/lib/hooks/use-translation', () => ({
+  useTranslation: () => ({ t: (key: string) => key === 'chat.regenerateDeletes' ? `${key} {count}` : key }),
+}))
 vi.mock('@/lib/hooks/use-modal-manager', () => ({
   useModalManager: () => ({ openModal: vi.fn() }),
 }))
@@ -32,7 +35,7 @@ describe('an answer that was stopped or broke off', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByText('interrupted')).toBeNull()
     expect(screen.queryByLabelText('Helpful')).toBeNull()
-    fireEvent.click(screen.getByLabelText('Sinh lại câu trả lời'))
+    fireEvent.click(screen.getByLabelText('chat.regenerate'))
     expect(again).toHaveBeenCalledWith('a', undefined, null)
   })
 
@@ -41,6 +44,31 @@ describe('an answer that was stopped or broke off', () => {
     expect(screen.queryByText('chat.answerIncomplete')).toBeNull()
     expect(screen.getByLabelText('Helpful')).toBeInTheDocument()
   })
+})
+
+// Everything after the answer goes, and it went without a word.
+it('asks before an answer is made again to which the conversation goes on', () => {
+  const again = vi.fn()
+  const messages = [1, 2, 3].flatMap((n): ChatMessage[] => [
+    { id: `q${n}`, type: 'human', content: `Câu ${n}` }, { id: `a${n}`, type: 'ai', content: `Đáp ${n}` },
+  ])
+  show({ messages, onRegenerateMessage: again })
+  const buttons = screen.getAllByLabelText('chat.regenerate')
+
+  fireEvent.click(buttons[2])
+  expect(again.mock.calls).toEqual([['a3', undefined, null]])
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+
+  fireEvent.click(buttons[0])
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('chat.regenerateDeletes 2')
+  fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(again).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(buttons[1])
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('chat.regenerateDeletes 1')
+  fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }))
+  expect(again).toHaveBeenLastCalledWith('a2', undefined, null)
 })
 
 it('has the button for the conversations above the messages, not on them', () => {

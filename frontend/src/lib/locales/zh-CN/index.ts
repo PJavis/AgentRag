@@ -352,6 +352,8 @@ export const zhCN = {
     readingTimeTitle: "预计阅读时间",
     answerFailed: "无法生成回答",
     answerIncomplete: "此回答不完整",
+    regenerate: "重新生成回答",
+    regenerateDeletes: "对话将从新的回答继续。将连同回答一起删除的后续问题数：{count}",
     generationStopped: "已停止生成",
     sessions: "会话",
     sessionTitlePlaceholder: "在此输入标题...",

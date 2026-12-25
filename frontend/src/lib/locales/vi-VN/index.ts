@@ -352,6 +352,8 @@ export const viVN = {
     readingTimeTitle: "Thời gian đọc ước tính",
     answerFailed: "Không tạo được câu trả lời",
     answerIncomplete: "Câu trả lời này chưa hoàn chỉnh",
+    regenerate: "Sinh lại câu trả lời",
+    regenerateDeletes: "Cuộc trò chuyện sẽ tiếp tục từ câu trả lời mới. Số câu hỏi phía sau sẽ bị xóa cùng câu trả lời: {count}",
     generationStopped: "Đã dừng trả lời",
     sessions: "Cuộc trò chuyện",
     sessionTitlePlaceholder: "Nhập tiêu đề...",

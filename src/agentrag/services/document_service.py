@@ -220,13 +220,13 @@ async def _clear_search_index(refs: list[PurgeRef], others: _Others, *, must: bo
     return purged
 
 
-async def _clean_up(refs: list[PurgeRef], others: _Others, *, pictures: bool = True) -> None:
+async def _clean_up(refs: list[PurgeRef], others: _Others) -> None:
     """What else is left of documents whose rows are gone: their pictures, and cached answers
     that quote them. A new corpus version makes the cache forget those."""
     if not refs:
         return
     folders: set[str] = set()
-    for ref in refs if pictures else ():
+    for ref in refs:
         folders.update(ref.picture_folders)
         if ref.source_id and ref.source_id not in others.source_ids:
             folders.add(picture_folder(ref.source_id))
@@ -246,7 +246,7 @@ async def _clean_up(refs: list[PurgeRef], others: _Others, *, pictures: bool = T
         logger.warning("corpus version bump failed after delete: %s", exc)
 
 
-async def purge_document_artifacts(refs: list[PurgeRef], *, pictures: bool = True) -> dict[str, Any]:
+async def purge_document_artifacts(refs: list[PurgeRef]) -> dict[str, Any]:
     """Best-effort purge of what documents left behind (ES docs and images), when
     their Postgres rows are gone already. Bumps the corpus version once. Returns
     per-document results keyed by document id."""
@@ -254,7 +254,7 @@ async def purge_document_artifacts(refs: list[PurgeRef], *, pictures: bool = Tru
         others = await _names_of_others(session, refs)
     # Without a connection to the database: this takes 10 s for each document when the index refuses.
     purged = await _clear_search_index(refs, others, must=False)
-    await _clean_up(refs, others, pictures=pictures)
+    await _clean_up(refs, others)
     return purged
 
 
@@ -341,16 +341,14 @@ async def locked_version(session: AsyncSession, document_id: Any, content_hash: 
     return doc if doc is not None and content_hash in (None, doc.content_hash) else None
 
 
-async def purge_if_deleted(
-    document_id: Any, title: str, source_id: str | None = None, *, pictures: bool = False,
-) -> bool:
+async def purge_if_deleted(document_id: Any, title: str, source_id: str | None = None) -> bool:
     """For the same kind of work, after it wrote to the search index: what is written
     after somebody deleted the document would stay there, and no delete could reach it.
     Returns whether the document is gone.
 
-    `pictures` is for the ingest of the file, which took them out of it and holds its lock.
-    To anybody else they may not belong any more: when the same file is ingested again, its
-    pictures are there long before its new row."""
+    `source_id` also removes the pictures of the file. It is for the ingest of the file, which
+    took them out of it and holds its lock. To anybody else they may not belong any more: when
+    the same file is ingested again, its pictures are there long before its new row."""
     async with AsyncSessionLocal() as session:
         # The lock waits for a delete that is under way: it has cleared the index already,
         # and the row is there until it commits.
@@ -358,7 +356,7 @@ async def purge_if_deleted(
         if await session.scalar(alive):
             return False
     logger.info("document %s was deleted while it was being worked on; purged", document_id)
-    await purge_document_artifacts([PurgeRef(str(document_id), title, source_id)], pictures=pictures)
+    await purge_document_artifacts([PurgeRef(str(document_id), title, source_id)])
     return True
 
 

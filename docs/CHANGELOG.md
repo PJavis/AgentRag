@@ -8,10 +8,9 @@ Roadmap: `docs/superpowers/specs/2026-06-24-vital-improvement-roadmap-design.md`
 > CI green on GitHub Actions; `master` is the agentrag/VITAL line (the old `pam` project
 > retired to tag `archive/pam-master`).
 
-## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected 2026-12-24)
+## 🧹 Audit and clean-up, and a second chat flow (2026-12-23, corrected until 2026-12-25)
 84 findings of an audit, then a review of those changes. What was fixed is in the commit messages of
-these two days. About 17,000 lines of code and interface texts fewer, 10,000 lines of
-tests more.
+these days. About 17,000 lines of code and interface texts fewer, 10,000 lines of tests more.
 
 **When you update a running installation**, in this order. The commands are for Docker; without
 it, run the `python` ones in the project folder with `uv run` in front.
@@ -53,7 +52,8 @@ it, run the `python` ones in the project folder with `uv run` in front.
    - The API downloads the reranker (about 2 GB) once more, this time into a volume. Questions can end
      with "the system is busy" until `docker compose logs api` says that it is ready.
 4. With nginx: `docker compose restart nginx`. It reads `deploy/nginx.conf` and looks up the other
-   containers only when it starts; with the old file, the search page went to the API.
+   containers only when it starts; with the old file, the search page went to the API. With a file of
+   your own, set `client_max_body_size` to 110m: a book of exactly 100 MB is larger with its form.
 5. Clean the search index, in this order. Without `--apply` both only list what they would do:
    - `docker compose exec api python scripts/ops/backfill_document_ids.py --apply` tells passages
      from before 2026-11-09 which document they belong to.
@@ -145,6 +145,22 @@ it, run the `python` ones in the project folder with `uv run` in front.
 - An answer lost all its sources when it said that one detail is not mentioned in them.
 
 **What the web app lost or hid**
+- "25~50 mg/kg, chia 2~3 lần" was shown as "2550 mg/kg, chia 23 lần", struck out in the middle: in
+  answers, cited passages, documents, insights and notes. Only `~~` strikes text out now.
+- On the ask page, an answer could be saved under the question typed after it, and opening a cited
+  document asked once more and threw the answer away.
+- Regenerate under an earlier answer deleted all later questions without a word. It asks first, and
+  says how many go.
+- Escape or a click beside the window threw away what was typed in a note, a transformation or a new
+  document.
+- A file above 100 MB left "sending the document" on the screen for ten minutes. It is named before
+  anything is sent, the others of a batch go through, and those that fail are listed.
+- The dialog for deleting a notebook showed counts of up to five minutes ago: it said 1 document, and
+  3 were deleted.
+- The page of a document says that it is still being read, or why that failed.
+- Buttons out of reach: the end of a long answer on the ask page, conversations from the tenth on, the
+  editors on a laptop, the menus of the cards on a touch screen.
+- "Open original" broke the Vietnamese letters of `.md`, `.txt` and `.csv` files.
 - Every change to a note was refused, and lost. If you corrected a note lately, look whether the
   correction is there.
 - For up to five minutes a chat could lack its newest question and answer, on the page and in what the
@@ -191,6 +207,9 @@ it, run the `python` ones in the project folder with `uv run` in front.
   what a backup needs.
 
 **Privacy and limits**
+- Whoever opened a note ran the HTML in it, which could read the token of that person's sign-in. The
+  preview shows only harmless elements now. Colours and other styles written as HTML no longer show;
+  the stored text is unchanged.
 - Phoenix received the text of every question and passage through the embeddings, also with
   `OBSERVABILITY_CAPTURE_CONTENT=false`. It gets neither text nor vectors now.
 - Without nginx, all browsers shared one limit for signing in and for pictures. Each has its own, and

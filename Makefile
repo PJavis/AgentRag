@@ -20,7 +20,7 @@
 #   make stop               kill background servers
 #
 # S1 — COST & TOKEN DASHBOARD
-#   make cost-reset         clear in-memory LLM cost ledger
+#   make cost-reset         clear the LLM cost ledger
 #   make dashboard-open     open http://localhost:3000/cost in browser
 #
 # S5 — ONTOLOGY / DOMAIN PARTITION

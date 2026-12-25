@@ -269,7 +269,7 @@ VISION_BASE_URL=http://127.0.0.1:11434/v1/
 |---|---|
 | `make health` | Hỏi API đang chạy: Postgres, Elasticsearch, Valkey, model server nào không với tới được. Cần `AGENTRAG_API_TOKEN` (hoặc `OPEN_NOTEBOOK_PASSWORD`); exit code 0 chỉ khi mọi thứ ổn |
 | `make test` | `pytest -q` (full — cần Postgres + ES) |
-| `make cost-reset` | **S1** — clear in-memory LLM cost ledger |
+| `make cost-reset` | **S1** — clear the LLM cost ledger (the last 5,000 calls, in Valkey) |
 | `make dashboard-open` | **S1** — open `/cost` dashboard in browser |
 | `make clean` | Xoá `.cache`, `__pycache__`, `.next` |
 | `make deepclean` | `clean` + `node_modules` + `.venv` |
@@ -980,7 +980,7 @@ curl -X POST http://127.0.0.1:8000/chat/stream \
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/on/api/metrics/cost` | Per-task + per-model LLM cost ledger summary |
-| `POST` | `/on/api/metrics/cost/reset` | Clear in-memory cost ledger (admins only, when logins are on) |
+| `POST` | `/on/api/metrics/cost/reset` | Clear the cost ledger (admins only, when logins are on) |
 | `POST` | `/on/api/chat/feedback` | Upsert thumbs-up/down on assistant turn (body: `{turn_id, rating: +1\|-1, session_id?, comment?}`) |
 | `DELETE` | `/on/api/chat/account` | Delete current user's data (requires authenticated user) |
 | `GET` | `/on/api/models/defaults` | Models in use, as set in `.env` |
@@ -1479,7 +1479,9 @@ FRONTEND_URL=http://localhost:3000
 Khi `RATE_LIMIT_ENABLED=true`:
 - `RATE_LIMIT_PER_MIN_DEFAULT=120` per-user/min cho chat + search; các request chỉ đọc (GET) có hạn mức riêng, gấp 10 lần
 - `RATE_LIMIT_UPLOAD_PER_MIN=120` per-user/min cho upload
-- `UPLOAD_MAX_BYTES=104857600` (100 MB)
+- `UPLOAD_MAX_BYTES=104857600` (100 MB). Muốn cho file lớn hơn thì tăng cả ba: số này, `MAX_UPLOAD_MB` trong
+  `frontend/src/lib/upload-limit.ts` (rồi build lại web app) và `client_max_body_size` trong `deploy/nginx.conf`
+  (cao hơn khoảng 10 MB)
 - `UPLOAD_DEDUPE_BY_HASH=true` — skip re-ingest nếu đã thấy bytes
 
 Implementation: `src/agentrag/adapter/rate_limit.py` + `upload_dedupe.py` (Valkey INCR + EXPIRE 60s).

@@ -85,6 +85,18 @@ async def test_the_gray_band_gate_reaches_the_live_prompt(monkeypatch):
     assert LOW_RELEVANCE_RULE in await _live_prompt(just_over)
 
 
+async def test_the_answer_model_reads_a_passage_to_its_end(monkeypatch):
+    """A passage of 512 tokens has up to 2,500 characters in English. The prompt had the first 1,500."""
+    monkeypatch.setattr(settings, "RETRIEVAL_INCLUDE_RAW_QUERY", False)
+    monkeypatch.setattr(settings, "RETRIEVAL_RERANK_ENABLED", False)
+    passage = "Amiodarone interacts with warfarin. " * 60 + "Loading dose: 200 mg three times daily."
+    found = await ContextAssembler().assemble(QUESTION, [{"results": [_chunk(1, passage)]}])
+    service = AgentService()
+    service.llm_gateway = _Gateway()
+    await service._answer(QUESTION, found["packed_context"], [], None, None)
+    assert passage in service.llm_gateway.calls[0]["user_prompt"]
+
+
 # ── the model picker ─────────────────────────────────────────────────────────
 
 

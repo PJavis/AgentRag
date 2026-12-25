@@ -304,7 +304,7 @@ class ContextAssembler:
                 "context_text": item.get("context_text"),
                 "page_start": page_start,
                 "page_end": page_end,
-                "excerpt": (item.get("content") or "")[:1500],
+                "excerpt": item.get("content") or "",
                 # Preserve image_url so the answer node can pass bytes to a
                 # multimodal LLM (Gemini 2.5 Flash) for visual grounding.
                 "image_url": image_url,

@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from src.agentrag.config import settings
 from pathlib import Path
 from typing import Dict, List
+
+logger = logging.getLogger(__name__)
 
 # Mapping ext → source_type
 SOURCE_TYPE_BY_EXT: dict[str, str] = {
@@ -114,19 +117,31 @@ def content_cache_key(data: bytes, suffix: str) -> str:
     return digest.hexdigest()
 
 
+def _of_no_interest(name: Path) -> bool:
+    """What the system or an open Office program put there: nobody misses it in the search."""
+    return (any(part.startswith(".") for part in name.parts) or name.name.startswith("~$")
+            or name.name.lower() in ("thumbs.db", "desktop.ini"))
+
+
 class FolderConnector:
     """Scan thư mục đệ quy cho tất cả định dạng được hỗ trợ."""
 
     def __init__(self, folder_path: str, extensions: set[str] | None = None):
         self.folder_path = Path(folder_path).resolve()
         self.extensions = extensions or SUPPORTED_EXTENSIONS
+        #: Files of the last scan that cannot be read, because of their type.
+        self.left_out: list[str] = []
 
     def list_documents(self) -> List[Dict]:
         documents: list[dict] = []
+        self.left_out = []
         for path in sorted(self.folder_path.rglob("*")):
-            if path.suffix.lower() not in self.extensions:
-                continue
             if not path.is_file():
+                continue
+            if path.suffix.lower() not in self.extensions:
+                name = path.relative_to(self.folder_path)
+                if not _of_no_interest(name):
+                    self.left_out.append(str(name))
                 continue
             file_path = path.resolve()
             document = {
@@ -145,4 +160,7 @@ class FolderConnector:
             except OSError as exc:
                 document["error"] = exc  # the ingest reports it and goes on with the next file
             documents.append(document)
+        if self.left_out:
+            logger.warning("%d files in %s were left out, their type cannot be read: %s",
+                           len(self.left_out), self.folder_path, ", ".join(self.left_out))
         return documents

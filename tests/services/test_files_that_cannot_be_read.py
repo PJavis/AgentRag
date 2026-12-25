@@ -203,3 +203,16 @@ async def test_an_upload_that_fails_after_it_was_stored_is_logged_as_failed(ui, 
         await ui.post("/sources", files={"file": ("a.md", GUIDELINE.encode())}, data={"type": "upload"},
                       headers=patient.headers)
     assert sorted(await patient.events()) == (["source_uploaded"] if deleted else ["ingest_failed", "source_uploaded"])
+
+
+@pytest.mark.needs_postgres
+async def test_files_of_another_type_are_named(folder, caplog):
+    """Old Word files were left out, and the answer was "success" with a total that did not
+    count them. Whoever loads a folder of protocols believes that all of them can be searched."""
+    for name in ("Phác đồ cũ.doc", "2019/Sốc phản vệ.rtf", ".DS_Store", ".git/config", "~$Phác đồ cũ.doc", "2019/Thumbs.db"):
+        (folder.path / name).parent.mkdir(exist_ok=True)
+        (folder.path / name).write_bytes(b"x")
+    run, files = await folder()
+    left_out = [f"{folder.path.name}/2019/Sốc phản vệ.rtf", f"{folder.path.name}/Phác đồ cũ.doc"]
+    assert (run["left_out"], run["status"], list(files)) == (left_out, "success", ["a.md", "c.md"])
+    assert [r.message for r in caplog.records if all(name in r.message for name in left_out)]

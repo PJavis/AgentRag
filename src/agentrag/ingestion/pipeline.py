@@ -827,6 +827,7 @@ async def ingest_folder(
         "ingested": statuses.count("ingested"),
         "failed": failed,
         "total": len(documents),
+        "left_out": connector.left_out,
         "stopped_by": stopped_by,
         "corpus_version": corpus_version,
         "graph_ingest_mode": mode,

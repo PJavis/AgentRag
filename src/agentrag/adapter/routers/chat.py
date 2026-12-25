@@ -283,12 +283,16 @@ def _is_summary_request(message: str) -> bool:
 
 
 def _summary_section_to_markdown(sec: dict) -> str:
-    """Render one map-reduce span (heading + page range + summary + key points)."""
-    heading = (sec.get("heading") or "Phần").strip()
+    """Render one map-reduce span (heading + page range + summary + key points), or
+    say which pages are missing."""
     ps, pe = sec.get("page_start"), sec.get("page_end")
     tag = ""
     if ps is not None:
         tag = f" (trang {ps}–{pe})" if pe and pe != ps else f" (trang {ps})"
+    if sec.get("failed"):
+        return (f"\n\n**{'Phần' if tag else 'Phần này của tài liệu'}{tag}:** chưa tóm tắt được, "
+                'hãy bấm "Sinh lại câu trả lời" để thử lại.\n')
+    heading = (sec.get("heading") or "Phần").strip()
     out = [f"\n## {heading}{tag}\n"]
     body_text = sec.get("summary")
     if isinstance(body_text, str) and body_text.strip():
@@ -310,6 +314,7 @@ async def _summary_stream(document_title: str) -> AsyncGenerator[str, None]:
     from src.agentrag.generation.summary_service import SummaryService
 
     total = done = 0
+    missing = ""  # what failed before the first section
     yield _sse("status", {"step": "summary", "message": "Đang tóm tắt toàn văn tài liệu…"})
     try:
         async with aclosing(SummaryService().iter_sections(document_title)) as sections:
@@ -320,9 +325,12 @@ async def _summary_stream(document_title: str) -> AsyncGenerator[str, None]:
                                           "message": f"Tóm tắt {total} phần…"})
                     continue
                 md = _summary_section_to_markdown(payload)
+                if kind == "failed" and not done:
+                    missing += md
+                    continue
                 if not done:
-                    md = f"# Tóm tắt chi tiết: {document_title}\n{md}"
-                done += 1
+                    md = f"# Tóm tắt chi tiết: {document_title}\n{missing}{md}"
+                done += kind == "section"
                 for i in range(0, len(md), 400):
                     yield _sse("token", {"text": md[i:i + 400]})
                 yield _sse("status", {"step": "summary", "total": total, "done": done,
@@ -343,25 +351,14 @@ async def _summary_stream(document_title: str) -> AsyncGenerator[str, None]:
 def _summary_full_to_markdown(full: dict) -> str:
     """Render a SummaryService.generate_full() result — per-span sections with
     page ranges — into a long, structured Markdown summary."""
-    title = full.get("title") or "Tài liệu"
-    sections = full.get("sections") or []
-    parts: list[str] = [f"# Tóm tắt chi tiết: {title}\n"]
-    if sections:
-        parts.append(f"*Tóm tắt toàn văn — {len(sections)} phần, theo trình tự trang.*\n")
-    for sec in sections:
-        heading = (sec.get("heading") or "").strip()
-        ps, pe = sec.get("page_start"), sec.get("page_end")
-        page_tag = ""
-        if ps is not None:
-            page_tag = f" (trang {ps}–{pe})" if pe and pe != ps else f" (trang {ps})"
-        parts.append(f"\n## {heading or 'Phần'}{page_tag}\n")
-        body_text = sec.get("summary")
-        if isinstance(body_text, str) and body_text.strip():
-            parts.append(body_text.strip())
-        for kp in (sec.get("key_points") or []):
-            if isinstance(kp, str) and kp.strip():
-                parts.append(f"- {kp.strip().lstrip('-•* ').strip()}")
-    return "\n".join(parts).strip() or "Không trích xuất được tóm tắt từ tài liệu."
+    sections = full["sections"]
+    done = sum(not sec.get("failed") for sec in sections)
+    count = f"{done}/{len(sections)}" if done < len(sections) else done
+    return "\n".join([
+        f"# Tóm tắt chi tiết: {full['title']}\n",
+        f"*Tóm tắt toàn văn — {count} phần, theo trình tự trang.*\n",
+        *map(_summary_section_to_markdown, sections),
+    ]).strip()
 
 
 # ── Notebook chat sessions ─────────────────────────────────────────────────────

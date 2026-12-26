@@ -204,13 +204,15 @@ it.each([
   const { goTo } = show('note')
   await change('Khởi đầu 500 mg', 'Tối đa 2000 mg')
   const load = hold('get')
+  // Directly after the call of the router: the answer of the save is only kept until the next timer, and waitFor sets one.
+  const isOpenAgain = new Promise<void>((resolve) => address.push.mockImplementationOnce(resolve)).then(async () => {
+    goTo({})
+    await wait()
+    given.length = 0
+    goTo({ modal: 'note', id })
+  })
   save()
-  await waitFor(() => expect(address.push).toHaveBeenCalled())
-  goTo({})
-  await wait()
-
-  given.length = 0
-  goTo({ modal: 'note', id })
+  await waitFor(() => isOpenAgain)
   await moment()
   expect(screen.queryByLabelText<HTMLTextAreaElement>('content')?.value ?? 'still loading').toBe(beforeItIsLoaded)
   load()

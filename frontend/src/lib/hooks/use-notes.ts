@@ -1,10 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { notesApi } from '@/lib/api/notes'
 import { QUERY_KEYS } from '@/lib/api/query-client'
+import { showSaved, useIsSaving } from '@/lib/hooks/use-editor'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import { CreateNoteRequest, NoteResponse, UpdateNoteRequest } from '@/lib/types/api'
+import { CreateNoteRequest, UpdateNoteRequest } from '@/lib/types/api'
+
+const UPDATE_NOTE = ['updateNote']
 
 export function useNotes(notebookId?: string) {
   return useQuery({
@@ -54,24 +57,19 @@ export function useCreateNote() {
   })
 }
 
+export const useIsSavingNote = (id?: string) => useIsSaving(UPDATE_NOTE, id)
+
 export function useUpdateNote() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const { t } = useTranslation()
 
   return useMutation({
+    mutationKey: UPDATE_NOTE,
     mutationFn: ({ id, data }: { id: string; data: UpdateNoteRequest }) =>
       notesApi.update(id, data),
     onSuccess: (saved, { id }) => {
-      const queryKey = QUERY_KEYS.note(id)
-      const loaded = queryClient.getQueryData<NoteResponse>(queryKey)
-      if (!loaded) {
-        // An editor that is loading the note starts again: the text on its way can be from before the save.
-        queryClient.resetQueries({ queryKey })
-      } else if (loaded.updated < saved.updated) {
-        // An open editor gets the answer, unless it has a newer text: this answer can be a late one.
-        queryClient.setQueryData(queryKey, saved)
-      }
+      showSaved(queryClient, QUERY_KEYS.note(id), saved)
       // Every list: the search page does not know in which notebook the note is.
       queryClient.invalidateQueries({ queryKey: ['notes'] })
       toast({

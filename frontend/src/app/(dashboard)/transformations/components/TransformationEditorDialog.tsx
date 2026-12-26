@@ -10,10 +10,9 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { MarkdownEditor } from '@/components/ui/markdown-editor'
-import { useCreateTransformation, useUpdateTransformation, useTransformation } from '@/lib/hooks/use-transformations'
+import { NotLoaded } from '@/components/common/NotLoaded'
+import { useCreateTransformation, useIsSavingTransformation, useUpdateTransformation, useTransformation } from '@/lib/hooks/use-transformations'
 import { Transformation } from '@/lib/types/transformations'
-import { useQueryClient } from '@tanstack/react-query'
-import { TRANSFORMATION_QUERY_KEYS } from '@/lib/hooks/use-transformations'
 import { useTranslation } from '@/lib/hooks/use-translation'
 
 const transformationSchema = z.object({
@@ -38,12 +37,13 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
   const descriptionId = useId()
   const promptId = useId()
   const isEditing = Boolean(transformation)
-  const { data: fetchedTransformation, isLoading } = useTransformation(transformation?.id ?? '', {
-    enabled: open && Boolean(transformation?.id),
-  })
+  const { data: fetchedTransformation, error: loadError, refetch } = useTransformation(transformation?.id, { enabled: open })
+  // The text in the list can be from before the last save.
+  const isMissing = isEditing && !fetchedTransformation
   const createTransformation = useCreateTransformation()
   const updateTransformation = useUpdateTransformation()
-  const queryClient = useQueryClient()
+  const isUpdating = useIsSavingTransformation(transformation?.id)
+  const isSaving = isEditing ? isUpdating : createTransformation.isPending
 
   const {
     control,
@@ -66,18 +66,23 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
       return
     }
 
-    const source = fetchedTransformation ?? transformation
     reset({
-      name: source?.name ?? '',
-      title: source?.title ?? '',
-      description: source?.description ?? '',
-      prompt: source?.prompt ?? '',
+      name: fetchedTransformation?.name ?? '',
+      title: fetchedTransformation?.title ?? '',
+      description: fetchedTransformation?.description ?? '',
+      prompt: fetchedTransformation?.prompt ?? '',
     })
-  }, [open, transformation, fetchedTransformation, reset])
+  }, [open, fetchedTransformation, reset])
 
-  const onSubmit = async (data: TransformationFormData) => {
+  // A save that is still on its way when the window closes or shows another one has nothing to do with what comes next.
+  useEffect(() => createTransformation.reset, [createTransformation.reset, open, transformation?.id])
+  useEffect(() => updateTransformation.reset, [updateTransformation.reset, open, transformation?.id])
+
+  const onSubmit = (data: TransformationFormData) => {
+    // Not called any more after the reset of the mutation.
+    const close = { onSuccess: () => onOpenChange(false) }
     if (transformation) {
-      await updateTransformation.mutateAsync({
+      updateTransformation.mutate({
         id: transformation.id,
         data: {
           name: data.name,
@@ -85,19 +90,15 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
           description: data.description || '',
           prompt: data.prompt,
         },
-      })
-      queryClient.invalidateQueries({ queryKey: TRANSFORMATION_QUERY_KEYS.transformation(transformation.id) })
+      }, close)
     } else {
-      await createTransformation.mutateAsync({
+      createTransformation.mutate({
         name: data.name,
         title: data.title || data.name,
         description: data.description || '',
         prompt: data.prompt,
-      })
+      }, close)
     }
-
-    reset()
-    onOpenChange(false)
   }
 
   const handleClose = () => {
@@ -109,8 +110,6 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
   const keepUnsaved = (e: Event) => {
     if (isDirty) e.preventDefault()
   }
-
-  const isSaving = transformation ? updateTransformation.isPending : createTransformation.isPending
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -126,11 +125,12 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
            {isEditing ? t('common.editTransformation') : t('transformations.createNew')}
         </DialogDescription>
         <form onSubmit={handleSubmit(onSubmit)} className="flex max-h-[90vh] flex-col">
-          {isEditing && isLoading ? (
-            <div className="flex-1 flex items-center justify-center py-10">
-              <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
-            </div>
+          {isMissing ? (
+            <NotLoaded error={loadError} onRetry={refetch} />
           ) : (
+            // What is written while it is saved would be lost. The fields above the prompt are read-only, not disabled:
+            // Enter in the name or title saves, and a disabled field loses the focus. Shift+Tab then leads to the page
+            // behind the window.
             <>
               <div className="border-b px-6 py-4 space-y-4">
                 <div>
@@ -144,6 +144,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
                         <Input
                         id={nameId}
                         {...field}
+                        readOnly={isSaving}
                         placeholder={t('transformations.namePlaceholder')}
                         autoComplete="off"
                       />
@@ -165,6 +166,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
                       <Input
                          id={titleId}
                          {...field}
+                         readOnly={isSaving}
                          placeholder={t('transformations.titlePlaceholder')}
                          autoComplete="off"
                        />
@@ -183,6 +185,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
                       <Textarea
                          id={descriptionId}
                          {...field}
+                         readOnly={isSaving}
                          placeholder={t('transformations.descriptionPlaceholder')}
                          rows={2}
                          autoComplete="off"
@@ -198,16 +201,18 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
                   control={control}
                   name="prompt"
                   render={({ field }) => (
-                    <MarkdownEditor
-                      key={transformation?.id ?? 'new-transformation'}
-                      value={field.value}
-                      onChange={field.onChange}
-                      height={420}
-                      placeholder={t('transformations.promptPlaceholder')}
-                      className="rounded-md border"
-                      textareaId={promptId}
-                      name={field.name}
-                    />
+                    <fieldset disabled={isSaving} className="contents">
+                      <MarkdownEditor
+                        key={transformation?.id ?? 'new-transformation'}
+                        value={field.value}
+                        onChange={field.onChange}
+                        height={420}
+                        placeholder={t('transformations.promptPlaceholder')}
+                        className="rounded-md border"
+                        textareaId={promptId}
+                        name={field.name}
+                      />
+                    </fieldset>
                   )}
                 />
                 {errors.prompt && (
@@ -224,7 +229,7 @@ export function TransformationEditorDialog({ open, onOpenChange, transformation 
              <Button type="button" variant="outline" onClick={handleClose}>
                {t('common.cancel')}
              </Button>
-              <Button type="submit" disabled={isSaving || (isEditing && isLoading)}>
+              <Button type="submit" disabled={isSaving || isMissing}>
                 {isSaving
                   ? isEditing ? `${t('common.saving')}...` : `${t('common.creating')}...`
                   : isEditing

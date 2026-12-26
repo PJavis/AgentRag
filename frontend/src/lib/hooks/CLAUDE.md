@@ -18,6 +18,7 @@ React hooks for API data fetching, state management, and complex workflows (chat
 - **Local turn**: `useConversations` keeps the last question of each conversation and its answer in `chat-turns-store` until the server's list has them; `messagesOnScreen` joins the two. Not in the component: an answer goes on, with Stop, while the reader is in another conversation or on another page
 - **Cache invalidation**: Broad invalidation of query keys on mutations (e.g., `['sources']` catches all source queries)
 - **Auto-refetch on return**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
+- **Editors** (`use-editor.ts`, for notes and transformations): `showSaved` gives the answer of a save to the editor, unless it has a newer text; while `useIsSaving`, its fields are locked, also in a window that was opened after the save began
 - **Manual refetch controls**: Hooks return `refetch()` for parent components to trigger refresh
 - **SSE streaming pattern**: `useAsk` manually parses newline-delimited JSON from `/api/search/ask`; handles incomplete buffers
 - **Following an upload**: a list of sources asks again every 3s while one of its sources is `processing` (one request for the whole list), and `useIngestProgress` refreshes the lists after live events, at most once a second. Both count towards the user's request limit, so no card asks for itself

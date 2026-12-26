@@ -1,6 +1,7 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { AxiosError, type AxiosAdapter } from 'axios'
+import { startTransition, use, useEffect, useState } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { apiClient } from '@/lib/api/client'
 import { useDeleteNote, useUpdateNote } from '@/lib/hooks/use-notes'
@@ -56,9 +57,18 @@ function hold(method: string) {
 
 const moment = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)))
 
+/** What the router of Next does with a page: it stays until the next one is loaded, and Back gives that one up. */
+let loadNextPage: (loading?: Promise<void>) => void
+function Page() {
+  const [loading, setLoading] = useState<Promise<void>>()
+  useEffect(() => { loadNextPage = (loading) => startTransition(() => setLoading(loading)) }, [])
+  if (loading) use(loading)
+  return <ModalProvider />
+}
+
 function show(modal?: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const page = () => <QueryClientProvider client={queryClient}><ModalProvider /></QueryClientProvider>
+  const page = () => <QueryClientProvider client={queryClient}><Page /></QueryClientProvider>
   address.params = new URLSearchParams(modal ? { modal, id } : {})
   const { rerender } = render(page())
   return {
@@ -154,21 +164,34 @@ const elsewhere = <T,>(queryClient: QueryClient, hook: () => T) => renderHook(ho
   wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
 }).result
 
-// It went back to the text from before the save, and a second click on Save stored that.
-it('keeps the saved text while the window is still open', async () => {
+// It stayed until the page behind it was loaded, which can take a while, and what was typed by then was lost.
+// Before that the old text came back in it, and a second click on Save stored that.
+it.each(['sources.saveNote', 'common.cancel'])('closes at once after a click on %s, also when the page behind it is still loading', async (name) => {
   show('note')
+  address.push.mockImplementationOnce(() => loadNextPage(new Promise(() => {})))
   await change('Khởi đầu 500 mg', 'Tối đa 2000 mg')
-  fireEvent.click(screen.getByText('Liều metformin'))
-  fireEvent.change(screen.getByPlaceholderText('sources.addTitle'), { target: { value: 'Liều tối đa' } })
-  fireEvent.blur(screen.getByPlaceholderText('sources.addTitle'))
   given.length = 0
-  hold('get')
+  fireEvent.click(screen.getByRole('button', { name }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(address.push).toHaveBeenCalledTimes(1)
+  if (name === 'sources.saveNote') expect(given).not.toContain('Khởi đầu 500 mg')
+})
+
+// By Back after a link to a heading in its text, or by another click on it. Somebody else can have saved by then.
+it('opens again, as the note is now, when that comes before the page behind it', async () => {
+  show('note')
+  address.push.mockImplementationOnce(() => loadNextPage(new Promise(() => {})))
+  await change('Khởi đầu 500 mg', 'Tối đa 2000 mg')
   save()
-  await waitFor(() => expect(address.push).toHaveBeenCalled())
-  await moment()
-  expect(screen.getByText('Liều tối đa')).toBeInTheDocument()
-  expect(screen.getByLabelText('content')).toHaveValue('Tối đa 2000 mg')
-  expect(given).not.toContain('Khởi đầu 500 mg')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  Object.assign(stored[`/notes/${id}`], { content: 'Bản mới của đồng nghiệp', updated: now() })
+
+  given.length = 0
+  act(() => loadNextPage())
+  await waitFor(() => expect(screen.getByLabelText('content')).toHaveValue('Bản mới của đồng nghiệp'))
+  expect(given).not.toContain('Tối đa 2000 mg')
+  expect(screen.getByLabelText('content')).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'sources.saveNote' })).toBeEnabled()
 })
 
 // The text from before the save was in the editor, and saving it removed the new one.
@@ -223,7 +246,7 @@ it('opens a note as it is now when the last save ended while it was not open', a
 })
 
 // The answer of a save can be late, and somebody else can have saved before it came.
-it('leaves alone what is being written when an older save is answered', async () => {
+it('keeps the newer text when an older save is answered', async () => {
   const { queryClient, goTo } = show()
   const answer = hold('put')
   const other = elsewhere(queryClient, useUpdateNote)
@@ -231,12 +254,33 @@ it('leaves alone what is being written when an older save is answered', async ()
   await waitFor(() => expect(stored[`/notes/${id}`].content).toBe('Tối đa 2000 mg'))
   Object.assign(stored[`/notes/${id}`], { content: 'Bản mới của đồng nghiệp', updated: now() })
 
+  given.length = 0
   goTo({ modal: 'note', id })
-  await change('Bản mới của đồng nghiệp', 'Bản mới của đồng nghiệp, thêm một dòng')
+  await waitFor(() => expect(screen.getByLabelText('content')).toHaveValue('Bản mới của đồng nghiệp'))
   answer()
   await waitFor(() => expect(queryClient.isMutating()).toBe(0))
   await moment()
-  expect(screen.getByLabelText('content')).toHaveValue('Bản mới của đồng nghiệp, thêm một dòng')
+  expect(screen.getByLabelText('content')).toHaveValue('Bản mới của đồng nghiệp')
+  expect(given).not.toContain('Tối đa 2000 mg')
+})
+
+// The window that was open by then closed, and the page came back on which the save was started.
+it.each<[string, Record<string, string>]>([
+  ['another page', {}],
+  ['another note', { modal: 'note', id: 'another' }],
+  ['an insight', { modal: 'insight', id }],
+])('leaves somebody alone who has gone on to %s while a note is saved', async (_, params) => {
+  stored['/notes/another'] = { id: 'another', title: 'Theo dõi', content: 'Tái khám sau 2 tuần', updated: now() }
+  const { queryClient, goTo } = show('note')
+  await change('Khởi đầu 500 mg', 'Tối đa 2000 mg')
+  const answer = hold('put')
+  save()
+  await waitFor(() => expect(stored[`/notes/${id}`].content).toBe('Tối đa 2000 mg'))
+  goTo(params)
+  answer()
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0))
+  await moment()
+  expect(address.push).not.toHaveBeenCalled()
 })
 
 // The note was loaded again with the list, and what a colleague had saved replaced the text.

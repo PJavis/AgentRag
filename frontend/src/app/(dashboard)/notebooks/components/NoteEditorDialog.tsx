@@ -6,12 +6,12 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { useCreateNote, useUpdateNote, useNote } from '@/lib/hooks/use-notes'
+import { useCreateNote, useIsSavingNote, useUpdateNote, useNote } from '@/lib/hooks/use-notes'
 import { MarkdownEditor } from '@/components/ui/markdown-editor'
 import { InlineEdit } from '@/components/common/InlineEdit'
+import { NotLoaded } from '@/components/common/NotLoaded'
 import { cn } from "@/lib/utils";
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { getApiErrorMessage } from '@/lib/utils/error-handler'
 
 const createNoteSchema = z.object({
   title: z.string().optional(),
@@ -31,12 +31,13 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
   const { t } = useTranslation()
   const createNote = useCreateNote()
   const updateNote = useUpdateNote()
+  const isUpdating = useIsSavingNote(note?.id)
   const isEditing = Boolean(note)
 
   const { data: fetchedNote, error: loadError, refetch } = useNote(note?.id, { enabled: open })
   // No editor before the stored text is there: it would be empty, and saving it would replace the note.
   const isMissing = isEditing && !fetchedNote
-  const isSaving = isEditing ? updateNote.isPending : createNote.isPending
+  const isSaving = isEditing ? isUpdating : createNote.isPending
   const {
     handleSubmit,
     control,
@@ -72,26 +73,31 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
     return () => observer.disconnect()
   }, [open])
 
-  const onSubmit = async (data: CreateNoteFormData) => {
+  // A save that is still on its way when the window closes or shows another one has nothing to do with what comes next.
+  useEffect(() => createNote.reset, [createNote.reset, open, note?.id])
+  useEffect(() => updateNote.reset, [updateNote.reset, open, note?.id])
+
+  const onSubmit = (data: CreateNoteFormData) => {
+    // Not called any more after the reset of the mutation.
+    const close = { onSuccess: () => onOpenChange(false) }
     if (note) {
-      await updateNote.mutateAsync({
+      updateNote.mutate({
         id: note.id,
         data: { title: data.title, content: data.content },
-      })
+      }, close)
     } else {
       // Creating a note requires a notebookId
       if (!notebookId) {
         console.error('Cannot create note without notebook_id')
         return
       }
-      await createNote.mutateAsync({
+      createNote.mutate({
         title: data.title || undefined,
         content: data.content,
         note_type: 'human',
         notebook_id: notebookId,
-      })
+      }, close)
     }
-    onOpenChange(false)
   }
 
   const handleClose = () => {
@@ -117,22 +123,10 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
         </DialogTitle>
         <form onSubmit={handleSubmit(onSubmit)} className={cn("flex flex-col min-w-0", isEditorFullscreen ? "h-full" : "max-h-[90vh]")}>
           {isMissing ? (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 px-6 py-10">
-              {loadError ? (
-                <>
-                  <p className="text-sm text-destructive">
-                    {`${t('common.error')}: ${getApiErrorMessage(loadError, (key) => t(key))}`}
-                  </p>
-                  <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
-                    {t('common.retry')}
-                  </Button>
-                </>
-              ) : (
-                <span className="text-sm text-muted-foreground">{t('common.loading')}</span>
-              )}
-            </div>
+            <NotLoaded error={loadError} onRetry={refetch} />
           ) : (
-            <>
+            // What is written while the note is saved would be lost.
+            <fieldset disabled={isSaving} className="contents">
               <div className="border-b px-6 py-4">
                 <InlineEdit
                   id="note-title"
@@ -172,7 +166,7 @@ export function NoteEditorDialog({ open, onOpenChange, notebookId, note }: NoteE
                   <p className="text-sm text-red-600 mt-1">{errors.content.message}</p>
                 )}
               </div>
-            </>
+            </fieldset>
           )}
 
           <div className="border-t px-6 py-4 flex justify-end gap-2">

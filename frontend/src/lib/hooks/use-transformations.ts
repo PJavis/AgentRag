@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { transformationsApi } from '@/lib/api/transformations'
+import { showSaved, useIsSaving } from '@/lib/hooks/use-editor'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
@@ -12,8 +13,11 @@ import {
 // Add to QUERY_KEYS in query-client.ts
 export const TRANSFORMATION_QUERY_KEYS = {
   transformations: ['transformations'] as const,
-  transformation: (id: string) => ['transformations', id] as const,
+  // Not below `transformations`, as `QUERY_KEYS.note` is not below the notes.
+  transformation: (id: string) => ['transformation', id] as const,
 }
+
+const UPDATE_TRANSFORMATION = ['updateTransformation']
 
 export function useTransformations() {
   return useQuery({
@@ -58,17 +62,20 @@ export function useCreateTransformation() {
   })
 }
 
+export const useIsSavingTransformation = (id?: string) => useIsSaving(UPDATE_TRANSFORMATION, id)
+
 export function useUpdateTransformation() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const { t } = useTranslation()
 
   return useMutation({
+    mutationKey: UPDATE_TRANSFORMATION,
     mutationFn: ({ id, data }: { id: string; data: UpdateTransformationRequest }) =>
       transformationsApi.update(id, data),
-    onSuccess: (_, { id }) => {
+    onSuccess: (saved, { id }) => {
+      showSaved(queryClient, TRANSFORMATION_QUERY_KEYS.transformation(id), saved)
       queryClient.invalidateQueries({ queryKey: TRANSFORMATION_QUERY_KEYS.transformations })
-      queryClient.invalidateQueries({ queryKey: TRANSFORMATION_QUERY_KEYS.transformation(id) })
       toast({
         title: t('common.success'),
         description: t('transformations.updateSuccess'),

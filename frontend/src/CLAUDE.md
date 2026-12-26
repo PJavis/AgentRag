@@ -97,7 +97,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 ## Key Patterns & Cross-Layer Coordination
 
 ### Caching & Invalidation
-- **Query keys**: `QUERY_KEYS.notebook(id)`, `QUERY_KEYS.sources(notebookId)` — hierarchical structure; `QUERY_KEYS.note(id)` stands outside it, so that the note in the editor is not loaded again with the lists
+- **Query keys**: `QUERY_KEYS.notebook(id)`, `QUERY_KEYS.sources(notebookId)` — hierarchical structure; `QUERY_KEYS.note(id)` and the key of one transformation stand outside it, so that what is open in an editor is not loaded again with the lists
 - **Broad invalidation**: `['sources']` invalidates all source queries; trade-off between accuracy + performance
 - **Auto-refetch**: `refetchOnWindowFocus: true` on frequently-changing data (sources, notebooks)
 
@@ -144,7 +144,7 @@ User interactions trigger mutations/queries via hooks, which communicate with th
 - **Token storage**: Stored in localStorage under `auth-storage` key (Zustand persist); consumed by API interceptor
 - **Base URL discovery**: API client fetches base URL from runtime config on first request (async; can be slow on startup)
 - **Local chat turn**: Notebook chat never copies the server's messages into state. A question, and an answer that is running, stopped or broken, is one local turn that is joined to the server's list on render, so it stays on screen when a request fails
-- **Modal lifecycle**: Dialogs not auto-reset; parent must clear form state after submit. An editor clears it when it closes, not before: `reset()` brings back the text from before the save
+- **Modal lifecycle**: Dialogs not auto-reset; parent must clear form state after submit. An editor clears it when it closes, not before: `reset()` brings back the text from before the save. An editor stays on the page and opens for one thing after the other, so it closes in `mutate(…, { onSuccess })` and calls `reset()` of the mutation when it is closed or shows another one: what stands after `await mutateAsync()` closes the window that is open by then. `closeModal()` goes through the router, which may have to load the page behind the window first, so `ModalProvider` closes the note editor before that
 - **Focus management**: Dialog auto-focuses first input; can cause layout shifts if inputs are conditional
 - **Cache invalidation breadth**: Trade-off between precision + simplicity; broad invalidation simpler but may over-fetch
 

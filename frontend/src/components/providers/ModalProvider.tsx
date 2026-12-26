@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useTransition } from 'react'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { NoteEditorDialog } from '@/app/(dashboard)/notebooks/components/NoteEditorDialog'
 import { SourceInsightDialog } from '@/components/source/SourceInsightDialog'
@@ -18,9 +18,12 @@ import { SourceDialog } from '@/components/source/SourceDialog'
  * - insight: Source insight modal
  */
 export function ModalProvider() {
-  const { modalType, modalId, closeModal } = useModalManager()
-  // One object per note: with a new one the editor puts the stored text back.
-  const note = useMemo(() => (modalId ? { id: modalId, title: null, content: null } : undefined), [modalId])
+  const { closeModal, ...address } = useModalManager()
+  // The router may have to load the page without the note first. The window closes at once, as if the address did not
+  // name the note any more: what is written in it meanwhile would be lost.
+  const [isClosing, startClosing] = useTransition()
+  const { modalType, modalId } = isClosing ? { modalType: null, modalId: null } : address
+  const note = modalId ? { id: modalId, title: null, content: null } : undefined
 
   return (
     <>
@@ -37,7 +40,7 @@ export function ModalProvider() {
       <NoteEditorDialog
         open={modalType === 'note'}
         onOpenChange={(open) => {
-          if (!open) closeModal()
+          if (!open) startClosing(closeModal)
         }}
         notebookId="" // Will need to be fetched or handled in Phase 9
         note={note}

@@ -83,6 +83,9 @@ function _extFromAsset(s: SourceDetailResponse): string {
   return m ? m[1] : ''
 }
 
+/** Without the hash: a link inside the text does not lead away from it. */
+const address = () => window.location.pathname + window.location.search
+
 interface SourceDetailContentProps {
   sourceId: string
   showChatButton?: boolean
@@ -378,10 +381,12 @@ export function SourceDetailContent({
     if (!source) return
 
     if (confirm(t('sources.deleteSourceConfirm') || t('common.confirm'))) {
+      const from = address()
       try {
         await sourcesApi.delete(source.id)
-        toast.success(t('common.success'))
-        onClose?.()
+        toast.success(t('sources.sourceDeletedSuccess'))
+        // The answer can take a while. Whoever has gone on to another page or window by then stays there.
+        if (address() === from) onClose?.()
       } catch (error) {
         console.error('Failed to delete source:', error)
         toast.error(getApiErrorMessage(error, t, 'sources.failedToDeleteSource'))

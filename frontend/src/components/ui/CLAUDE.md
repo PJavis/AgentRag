@@ -44,6 +44,7 @@ Radix UI-based accessible component library with CVA styling, composed building 
 - **Focus management**: Dialog auto-focuses first input; can cause layout shifts if inputs conditionally rendered
 - **Z-index stacking**: Fixed elements (Dialog overlay, dropdown menus) use z-50; be careful with other fixed elements
 - **Click outside closes dropdown**: Radix dropdowns auto-close on outside click; may conflict with hover-triggered actions
+- **One copy of the layer package**: `@radix-ui/react-dismissable-layer` keeps the list of what is open, and switches the page off under it. A second copy has its own list: Escape then closes a window together with the list inside it, and the page takes no clicks until it is loaded again. Update the `@radix-ui/*` packages that use it (dialogs, menu, select, popover, hover card, tooltip) together; `open-layers.test.tsx` counts the copies. The entry in `overrides` of `package.json` puts 1.1.12 in the place of 1.1.11, which can lock the page as well, and can go when no package asks for 1.1.11 any more. Its key names both versions because npm before 11.2 (Node 20 and 22) would otherwise install 1.1.11 again
 - **SVG size inference**: Button uses `[&_svg:not([class*='size-'])]:size-4` to default unlabeled icons to 4x4; be explicit if different size needed
 - **CSS-in-JS conflicts**: Hardcoded Tailwind classes may conflict with global CSS; specificity matters
 - **Dark mode class**: Requires `dark` class on document root; not automatic with prefers-color-scheme alone

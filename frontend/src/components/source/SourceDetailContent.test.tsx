@@ -31,6 +31,7 @@ const refusal = (status: number, detail: string) => new AxiosError(`Request fail
 
 beforeEach(() => {
   vi.mocked(toast.error).mockClear()
+  vi.mocked(toast.success).mockClear()
   Object.values(api).forEach(route => route.mockReset().mockResolvedValue(undefined))
   vi.spyOn(console, 'error').mockImplementation(() => {})
   stored.mockReset()
@@ -93,7 +94,43 @@ it('has the lists loaded again after a delete', async () => {
   const { onClose, listIsOld } = show()
   await remove()
   await waitFor(() => expect(onClose).toHaveBeenCalled())
+  expect(toast.success).toHaveBeenCalledExactlyOnceWith('sources.sourceDeletedSuccess')
   expect(listIsOld()).toBe(true)
+})
+
+/** A delete that takes a while, started at this address, and what happens until its answer comes. */
+async function removeSlowly(from: string, meanwhile: (unmount: () => void) => void) {
+  window.history.replaceState(null, '', from)
+  let answer = () => {}
+  api.delete.mockReturnValue(new Promise<void>((resolve) => { answer = resolve }))
+  const { unmount, ...page } = show()
+  await remove()
+  meanwhile(unmount)
+  await act(async () => answer())
+  expect(toast.success).toHaveBeenCalledOnce()
+  expect(page.listIsOld()).toBe(true)
+  return page
+}
+
+const goTo = (address: string) => window.history.pushState(null, '', address)
+
+// The list of the documents came up, or the window that was open by then closed. A note that was being written was lost.
+it.each([
+  ['another page', '/sources/s', '/notebooks/n'],
+  ['the window of a note', '/search?q=a&modal=source&id=s', '/search?q=a&modal=note&id=n'],
+  ['the window of another document', '/notebooks/n?modal=source&id=s', '/notebooks/n?modal=source&id=t'],
+])('leaves somebody alone who has gone on to %s before the document is deleted', async (_, from, to) => {
+  const { onClose } = await removeSlowly(from, () => goTo(to))
+  expect(onClose).not.toHaveBeenCalled()
+})
+
+it.each<[string, string, (unmount: () => void) => void]>([
+  ['waits in its window', '/notebooks/n?modal=source&id=s', () => {}],
+  ['has come back to it', '/sources/s', (unmount) => { unmount(); goTo('/notebooks/n'); goTo('/sources/s') }],
+  ['has followed a link in its text', '/sources/s', () => goTo('/sources/s#user-content-fn-1')],
+])('does not leave somebody who %s with a document that is gone', async (_, from, meanwhile) => {
+  const { onClose } = await removeSlowly(from, meanwhile)
+  expect(onClose).toHaveBeenCalledOnce()
 })
 
 it('has the lists loaded again after a new title', async () => {

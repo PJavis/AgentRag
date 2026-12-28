@@ -62,6 +62,7 @@ import {
   MessageSquare,
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
+import { address } from '@/lib/utils/address'
 import { getDateLocale } from '@/lib/utils/date-locale'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { gfm } from '@/lib/utils/markdown'
@@ -82,9 +83,6 @@ function _extFromAsset(s: SourceDetailResponse): string {
   const m = p.toLowerCase().match(/\.([a-z0-9]+)$/)
   return m ? m[1] : ''
 }
-
-/** Without the hash: a link inside the text does not lead away from it. */
-const address = () => window.location.pathname + window.location.search
 
 interface SourceDetailContentProps {
   sourceId: string

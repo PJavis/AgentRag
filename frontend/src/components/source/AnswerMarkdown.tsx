@@ -10,6 +10,7 @@ import { InlineImageCitation } from '@/components/source/InlineImageCitation'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import type { Citation } from '@/lib/types/api'
+import { address } from '@/lib/utils/address'
 import { gfm } from '@/lib/utils/markdown'
 import { citationPage, openOriginalAtPage } from '@/lib/utils/open-original'
 import {
@@ -48,8 +49,10 @@ export function useReferenceClicks() {
   const handleCitationClick = useCallback(async (citation: Citation) => {
     const sourceId = citation.source_id
     if (!sourceId) return
+    const from = address()
     const opened = await openOriginalAtPage(String(sourceId), citationPage(citation), citation.source_type)
-    if (!opened) handleReferenceClick('source', String(sourceId))
+    // The download can take a while. Whoever has gone on to another page or window by then stays there.
+    if (!opened && address() === from) handleReferenceClick('source', String(sourceId))
   }, [handleReferenceClick])
 
   return { handleReferenceClick, handleCitationClick }
